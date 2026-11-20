@@ -1576,6 +1576,15 @@ final class TerminalStackController: NSViewController {
 
         // Holds the pane until the terminal is up (its exit handler holds it weakly).
         Task { [self] in
+            if controller.runsOnMac {
+                // Terminals on the Mac runner aren't there yet (xmas-sandshell-58g3.6).
+                pending.remove(id)
+                SbxClient.launchSettled(id)
+                surfaces.launchFailures[id] = "This folder runs its agents on this Mac, and Terminal mode doesn’t run on the "
+                    + "Mac yet: switch back to Chat, or run them in a sandbox (Settings ▸ General ▸ This Folder)."
+                surfaces.onLaunched(id)
+                return
+            }
             let containerName = await controller.ensureContainerReady(for: session.containerAgentKind)
             // The hold is for the launch itself, however long the sandbox took;
             // once the terminal's there, finding its exec ends it.
@@ -1741,7 +1750,9 @@ final class TerminalStackController: NSViewController {
                 pending.remove(id)
                 if chats[id] == nil { SbxClient.launchSettled(id) }
             }
-            let containerName = await controller.ensureContainerReady(for: session.containerAgentKind)
+            // The Mac runner has no sandbox to bring up.
+            let onMac = controller.runsOnMac
+            let containerName = onMac ? MacAgent.placeName : await controller.ensureContainerReady(for: session.containerAgentKind)
             // The hold is for the launch itself, however long the sandbox took.
             SbxClient.launchBegan(id)
             // The window closed while the sandbox came up: reap nothing (another
@@ -1768,38 +1779,55 @@ final class TerminalStackController: NSViewController {
                 resumeID = tid
             }
             Log.info(.workspace, "launching \(current.agent.rawValue) chat in “\(containerName)” at \(current.workdir)\(resumeID.map { " (resume \($0))" } ?? "")")
-            await reapLeftovers(id, in: containerName, forChat: true)
+            var macLaunch: MacAgent.Launch?
+            if onMac {
+                do {
+                    macLaunch = try await MacAgent.prepare(
+                        agent: current.agent, workdir: current.workdir,
+                        model: current.agent == .claude ? controller.claudeModel : nil,
+                        claudeConfigDir: controller.claudeAccount == nil ? nil
+                            : controller.claudeHome.appending(path: ".claude").path(percentEncoded: false),
+                        tag: nil, notifyDir: AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false),
+                        onInstall: { [weak self] message in self?.showStatus(message, busy: true) })
+                } catch {
+                    surfaces.launchFailures[id] = error.localizedDescription
+                    surfaces.onLaunched(id)
+                    return
+                }
+            } else {
+                await reapLeftovers(id, in: containerName, forChat: true)
+            }
             // Its own Claude account signs in itself: the Mac's sign-in isn't handed in.
             let ownAccount = controller.claudeAccount != nil
-            let proxyAuth = ownAccount ? false : await SbxClient.shared.hasAnthropicSecret(sandbox: containerName)
-            let unavailable = await Self.missingCredential(for: current.agent, container: containerName,
-                                                           home: controller.home)
+            let proxyAuth = ownAccount || onMac ? false : await SbxClient.shared.hasAnthropicSecret(sandbox: containerName)
+            let unavailable = onMac ? nil : await Self.missingCredential(for: current.agent, container: containerName,
+                                                                         home: controller.home)
             // The window closed (or the session went) while the sandbox came up.
             guard !surfaces.isTornDown, controller.session(id: id)?.isChat == true, chats[id] == nil else { return }
+            // Paths as the agent sees them: the Mac's own on the Mac runner.
+            let agentPath = { [controller] (path: String) in onMac ? path : controller.sandboxWorkdir(path, agent: current.containerAgentKind) }
             let chat = ChatSession(title: current.agent.displayName, agent: current.agent,
                                    containerName: containerName,
-                                   workdir: controller.sandboxWorkdir(current.workdir, agent: current.containerAgentKind),
+                                   workdir: agentPath(current.workdir),
                                    home: controller.launchHome(for: current.containerAgentKind).path,
                                    resumeID: resumeID, sbxProxyAuth: proxyAuth,
                                    sessionID: id, unavailable: unavailable,
                                    model: current.agent == .claude ? controller.claudeModel : nil,
                                    effort: current.agent == .claude ? controller.claudeEffort : nil,
-                                   designBoard: controller.boardFolder(of: current).map {
-                                       controller.sandboxWorkdir($0.path(percentEncoded: false), agent: current.containerAgentKind)
-                                   })
+                                   designBoard: controller.boardFolder(of: current).map { agentPath($0.path(percentEncoded: false)) })
+            chat.macLaunch = macLaunch
             // `&` runs in the session's folder on the Mac.
             chat.macFolder = current.workdir
             // Its own Claude account: sbx's proxy would put a global Anthropic
             // credential on its requests, over the sign-in inside. Say so.
-            if let account = controller.claudeAccount, current.containerAgentKind == .claude {
+            if !onMac, let account = controller.claudeAccount, current.containerAgentKind == .claude {
                 Task { [weak chat] in
                     let scopes = await SbxClient.shared.anthropicSecretScopes(sandbox: containerName)
                     guard scopes.global, !scopes.own, let chat else { return }
                     chat.warn(ClaudeAccounts.overriddenWarning(account: account, sandbox: containerName))
                 }
             }
-            chat.notifyDir = controller.sandboxWorkdir(AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false),
-                                                       agent: current.containerAgentKind)
+            chat.notifyDir = agentPath(AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false))
             chat.onSessionID = { [controller] sid in controller.setTranscriptID(id, sid) }
             chat.onClosed = { [controller] why in controller.setStopped(id, why) }
             chat.onUnexpectedExit = { [surfaces] in surfaces.onChatAgentExit(id) }

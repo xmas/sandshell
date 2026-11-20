@@ -48,14 +48,32 @@ final class SandboxStatusButton: NSControl {
         icon.contentTintColor = stateColor ?? tint
     }
 
+    private static func symbol(_ name: String) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.role(.meta))
+    }
+
     /// The focused session's sandbox: its name, state colour (nil: stopped
     /// or not made) and what to say about it. No sandbox: hidden.
     func setSandbox(name: String?, stateColor: NSColor?, tip: String?) {
         sandboxName = name
         isHidden = name == nil
+        icon.image = Self.symbol("cube.fill")
+        setAccessibilityLabel("Sandbox")
         self.stateColor = stateColor
         icon.contentTintColor = stateColor ?? restingTint
         toolTip = tip
+        setAccessibilityValue(tip)
+    }
+
+    /// The focused session runs on this Mac (the Mac runner): no sandbox.
+    func setOnMac(tip: String) {
+        sandboxName = MacAgent.placeName
+        isHidden = false
+        icon.image = Self.symbol("laptopcomputer")
+        stateColor = .systemOrange
+        icon.contentTintColor = .systemOrange
+        toolTip = tip
+        setAccessibilityLabel("On this Mac")
         setAccessibilityValue(tip)
     }
 

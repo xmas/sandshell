@@ -27,6 +27,17 @@ struct ThisFolderSection: View {
                         .foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                 }
             }
+            Picker(selection: Binding(get: { controller.runner }, set: { controller.setRunner($0) })) {
+                Text("In a sandbox").tag(AgentRunner.sandbox)
+                Text("On this Mac").tag(AgentRunner.mac)
+            } label: {
+                Text("Agents run")
+                Text(controller.runner == .mac
+                     ? "Chats run on this Mac as you, in this folder, with your own ~/.claude: no Docker or sandbox. "
+                        + "They can open and change anything you can. Needs Node.js. Claude chats only, for now."
+                     : "Chats run in this folder’s sbx sandbox, which sees only its mounts.")
+            }
+            .accessibilityIdentifier("general-agents-run")
             Toggle("Open this folder at launch", isOn: $opensAtLaunch)
                 .onChange(of: opensAtLaunch) { _, on in setOpensAtLaunch(on) }
                 .accessibilityIdentifier("general-open-at-launch")

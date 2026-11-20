@@ -1,8 +1,8 @@
 import Foundation
 
 /// One JSON-RPC 2.0 connection to an ACP (Agent Client Protocol) agent over the
-/// stdio of a child process — here `sbx exec -i … claude-agent-acp` running in
-/// the session's sandbox.
+/// stdio of a child process — `sbx exec -i … claude-agent-acp` running in the
+/// session's sandbox, or (the Mac runner) the adapter itself on this Mac.
 ///
 /// Lines are read with blocking `read(2)` on a dedicated thread (FileHandle's
 /// readability batching stalls under load — see Agate's ProcessRunner) and
@@ -48,10 +48,18 @@ final class ACPConnection: @unchecked Sendable {
     /// stdin closed (only touched on `writer`).
     nonisolated(unsafe) private var stdinClosed = false
 
-    init(executable: String, arguments: [String]) {
+    /// The agent runs on this Mac (not through `sbx exec`): ending it ends
+    /// its process group, the adapter's claude and the tools it started too.
+    private let endsGroup: Bool
+
+    /// `environment`/`directory`: the Mac runner's (nil: this app's, as for `sbx`).
+    init(executable: String, arguments: [String], environment: [String: String]? = nil, directory: String? = nil) {
         (incoming, yield) = AsyncStream.makeStream(of: Incoming.self)
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let environment { process.environment = environment }
+        if let directory { process.currentDirectoryURL = URL(filePath: directory, directoryHint: .isDirectory) }
+        endsGroup = environment != nil
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
@@ -138,7 +146,26 @@ final class ACPConnection: @unchecked Sendable {
             stdinClosed = true
             try? stdinPipe.fileHandleForWriting.close()
         }
-        if process.isRunning { process.terminate() }
+        guard process.isRunning else { return }
+        endsGroup ? signalGroup(SIGTERM) : process.terminate()
+    }
+
+    /// Kill it and its process group now (a reload that mustn't let it write on the way out).
+    func kill() {
+        writer.async { [self] in
+            stdinClosed = true
+            try? stdinPipe.fileHandleForWriting.close()
+        }
+        guard process.isRunning else { return }
+        endsGroup ? signalGroup(SIGKILL) : process.terminate()
+    }
+
+    /// Signal the agent's process group: Foundation's `Process` starts each
+    /// child as a group leader. One that isn't gets the signal alone.
+    private func signalGroup(_ signal: Int32) {
+        let pid = process.processIdentifier
+        guard pid > 0 else { return }
+        if getpgid(pid) == pid { killpg(pid, signal) } else { Darwin.kill(pid, signal) }
     }
 
     // MARK: - Private

@@ -189,6 +189,7 @@ final class MainWindowController: NSWindowController {
         }
         sandboxObserver = controller.$containerPhases.map { _ in () }
             .merge(with: controller.$sandboxBusy.map { _ in () })
+            .merge(with: NotificationCenter.default.publisher(for: WorkspaceController.runnerChanged).map { _ in () })
             .sink { [weak self] in
                 Task { @MainActor [weak self] in self?.updateSandboxStatus() }
             }
@@ -723,6 +724,10 @@ extension MainWindowController {
     /// session; else its sandbox, tinted by its state.
     func updateSandboxStatus() {
         guard detail != nil else { return }
+        if let workspace, workspace.runsOnMac {
+            guard focusedSandbox != nil else { return sandboxStatus.setSandbox(name: nil, stateColor: nil, tip: nil) }
+            return sandboxStatus.setOnMac(tip: "Runs on this Mac: no sandbox. Chats run as you, in this folder.")
+        }
         let box = focusedSandbox
         let phase = box.flatMap { workspace?.containerPhases[$0.agent] }
         let access = focusedSandboxAccess
@@ -814,6 +819,16 @@ extension MainWindowController {
     /// The menu under the sandbox's name in the title bar.
     private func sandboxMenu() -> NSMenu? {
         guard let workspace, let box = focusedSandbox else { return nil }
+        if workspace.runsOnMac {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let header = NSMenuItem("Agents Run on This Mac", action: nil, target: nil, symbol: "laptopcomputer")
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(.separator())
+            menu.addItem(NSMenuItem("Run Agents in a Sandbox") { [weak workspace] in workspace?.setRunner(.sandbox) })
+            return menu
+        }
         let stopped = workspace.containerPhases[box.agent] == .stopped
         let busy = workspace.sandboxBusy.contains(box.name)
         let menu = NSMenu()

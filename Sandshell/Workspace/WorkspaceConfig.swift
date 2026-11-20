@@ -41,6 +41,8 @@ struct WorkspaceConfig: Codable {
     /// sandboxes' Claude uses that folder instead of this Mac's `~/.claude`.
     /// nil = this Mac's.
     var claudeAccount: String?
+    /// Where its agents run (`AgentRunner`); nil = in its sandbox.
+    var runner: AgentRunner?
 
     static let defaultArchiveInterval: TimeInterval = 1800   // 30 min
 
@@ -70,7 +72,7 @@ struct WorkspaceConfig: Codable {
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, policy, primaryAgent, configured, archiveInterval, theme, kits
-        case imageChannel, customImage, claudeModel, claudeEffort, customAgents, sandshellKits, cloneRepo, claudeAccount
+        case imageChannel, customImage, claudeModel, claudeEffort, customAgents, sandshellKits, cloneRepo, claudeAccount, runner
     }
 
     init(from decoder: Decoder) throws {
@@ -98,6 +100,8 @@ struct WorkspaceConfig: Codable {
         sandshellKits = try c.decodeIfPresent([String].self, forKey: .sandshellKits)
         cloneRepo = try c.decodeIfPresent(Bool.self, forKey: .cloneRepo)
         claudeAccount = try c.decodeIfPresent(String.self, forKey: .claudeAccount).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
+        // One a newer Sandshell knows and this one doesn't: its sandbox.
+        runner = (try? c.decodeIfPresent(AgentRunner.self, forKey: .runner)) ?? nil
         // Builds before this field kept them in `kits`: move them over.
         let own = kits.filter(KitStore.isSandshellKit)
         if !own.isEmpty {

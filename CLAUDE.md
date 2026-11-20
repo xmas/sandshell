@@ -151,6 +151,7 @@ AppDelegate (@main)
 | `Diagnostics/AutomatedRun.swift` | Test-launch mode: nothing waits on a person |
 | `App/SelfTest.swift`, `App/UITestAX.swift` | DEBUG self-test scenarios; UI-test headless mode + file bridge (`ax` commands) |
 | `Sbx/WorkspaceController.swift` | Central `@MainActor` coordinator: container phases, session list, selection, runtimes — observed by sidebar, detail, and toolbar |
+| `Sbx/MacRunner.swift` | The Mac runner (`WorkspaceConfig.runner`, Settings ▸ General ▸ This Folder ▸ Agents run): a Claude chat's ACP adapter as a plain Mac process in the chat's folder — the bundled kit's `sandshell-acp.mjs` on the Mac's Node, driving the adapter `MacAgentInstaller` npm-installs once per pinned version under `~/Library/Application Support/Sandshell/agents`; no sbx, the user's own `~/.claude`. `ChatSession.macLaunch`; ending it ends its process group |
 | `Sbx/SbxClient.swift` | `actor`; all `sbx` CLI calls via `Process` (async/await). `sbx create` uses a temp file for stderr (not a pipe) to avoid stalling Foundation's FileHandle callback queue |
 | `Sbx/Models.swift` | `Sandbox`, `AgentKind`, `CreateOptions`, `CommandOutput` |
 | `Sbx/Workspace.swift` | `Workspace` value type + `MountSpec` parser/renderer |

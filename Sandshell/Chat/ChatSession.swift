@@ -266,6 +266,12 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// Remote Control's checks drive). Nothing is warmed or reaped for it.
     var launchOverride: (executable: String, arguments: [String])?
 
+    /// The Mac runner: the agent runs as this process on this Mac, in the
+    /// chat's folder, not through `sbx exec` (`MacAgent`). Nothing is warmed,
+    /// held or reaped through sbx for it; ending it ends its process group.
+    var macLaunch: MacAgent.Launch?
+    var runsOnMac: Bool { macLaunch != nil }
+
     /// Chats' agents keep running while Sandshell is away (quit, a window
     /// closed, a crash): a turn in progress finishes, and the next launch
     /// takes the chat up where it is (`sandshell-hold` in Sandshell's kits).
@@ -281,7 +287,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
 
     /// How this chat's agent runs (held, reattaching to this conversation's).
     private var hold: SbxCommand.Hold {
-        guard launchOverride == nil, Self.keepsRunning, SbxCommand.kitEntryPoints[agent] != nil else { return .off }
+        guard launchOverride == nil, macLaunch == nil, Self.keepsRunning, SbxCommand.kitEntryPoints[agent] != nil else { return .off }
         return .on(attach: resumeID)
     }
     /// The agent runs under the kit's supervisor (it said so): leaving it
@@ -367,9 +373,16 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         // A warm spare for the same sandbox, folder and settings, if one's ready
         // — for new conversations only: a spare started before another app
         // wrote to a conversation can load a stale copy of it.
-        let spare = resumeID == nil && launchOverride == nil ? ACPSparePool.shared.claim(args) : nil
+        let spare = resumeID == nil && launchOverride == nil && macLaunch == nil ? ACPSparePool.shared.claim(args) : nil
         let conn: ACPConnection
-        if let spare {
+        if let mac = macLaunch {
+            conn = ACPConnection(executable: mac.executable, arguments: mac.arguments,
+                                 environment: mac.environment, directory: mac.directory)
+            do { try conn.start() } catch {
+                phase = .closed("Couldn’t start \(agent.displayName) on this Mac: \(error.localizedDescription)")
+                return
+            }
+        } else if let spare {
             conn = spare.connection
             tag = spare.tag
         } else {
@@ -380,14 +393,21 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             }
         }
         connection = conn
-        let auth = agent == .claude ? (sbxProxyAuth ? "sbx proxy" : "~/.claude credentials") : "sbx proxy"
-        Log.info(.sbx, "chat: launched \(agent.rawValue) ACP agent in “\(containerName)” at \(workdir) (auth: \(auth))")
+        if runsOnMac {
+            Log.info(.sbx, "chat: launched \(agent.rawValue) ACP agent on this Mac at \(workdir)")
+        } else {
+            let auth = agent == .claude ? (sbxProxyAuth ? "sbx proxy" : "~/.claude credentials") : "sbx proxy"
+            Log.info(.sbx, "chat: launched \(agent.rawValue) ACP agent in “\(containerName)” at \(workdir) (auth: \(auth))")
+        }
         let launchedAt = Date.now
         isHeld = false; reattached = false; heldTurn = false
         // An agent that never answers (its sandbox restarted under it, say)
         // would leave the chat "Starting…" forever: give up on it, so the
         // pane offers Reconnect.
-        launchSeen = false
+        // On the Mac there's no `sbx exec` to get stuck on the way in.
+        launchSeen = runsOnMac
+        // It runs Sandshell's wrapper itself (in a sandbox the kit's launcher says so).
+        if runsOnMac, agent == .claude { hasExtras = true }
         Task { [weak self, weak conn] in
             var waited = 0
             while waited < 4 * 60 {
@@ -424,9 +444,10 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 let result = try await openSession(conn)
                 applyModes(result["modes"])
                 // New conversations start in Auto where the agent offers it;
-                // a resumed one keeps the mode it was in.
-                if !reattached, sessionID != resumeID, modes.contains(where: { $0.id == "auto" }),
-                   currentMode != "auto", let sid = sessionID {
+                // a resumed one keeps the mode it was in, a Mac one Claude's own.
+                if Self.startsInAuto(modes: modes.map(\.id), current: currentMode, onMac: runsOnMac,
+                                     taken: reattached || sessionID == resumeID),
+                   let sid = sessionID {
                     do {
                         _ = try await conn.request("session/set_mode", ["sessionId": .string(sid), "modeId": "auto"])
                         currentMode = "auto"
@@ -556,13 +577,18 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// forwards as `_claude/sdkMessage` notifications. And Sandshell's plugin,
     /// which the sandshell-claude kit builds in (its skills: Canvas) — loaded
     /// for the chat alone, not put in your ~/.claude.
-    static let claudeSessionMeta: JSONValue = [
-        "claudeCode": [
-            "options": ["promptSuggestions": true,
-                        "plugins": [["type": "local", "path": .string(sandshellPluginPath)]]],
-            "emitRawSDKMessages": [["type": "prompt_suggestion"]],
-        ],
-    ]
+    static let claudeSessionMeta: JSONValue = claudeSessionMeta(pluginPath: sandshellPluginPath)
+
+    /// The same, with the plugin at `pluginPath` (on the Mac: the bundled kit's).
+    static func claudeSessionMeta(pluginPath: String) -> JSONValue {
+        [
+            "claudeCode": [
+                "options": ["promptSuggestions": true,
+                            "plugins": [["type": "local", "path": .string(pluginPath)]]],
+                "emitRawSDKMessages": [["type": "prompt_suggestion"]],
+            ],
+        ]
+    }
 
     /// A design session's board (its folder, as the agent sees it).
     let designBoard: String?
@@ -570,7 +596,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// This chat's `_meta`: a design session's also tells the agent where its
     /// board is (appended to Claude Code's system prompt).
     var claudeMeta: JSONValue {
-        guard let designBoard, case .object(var meta) = Self.claudeSessionMeta else { return Self.claudeSessionMeta }
+        let base = runsOnMac ? Self.claudeSessionMeta(pluginPath: MacAgent.claudePluginPath ?? Self.sandshellPluginPath)
+            : Self.claudeSessionMeta
+        guard let designBoard, case .object(var meta) = base else { return base }
         meta["systemPrompt"] = ["append": .string(Self.designInstructions(board: designBoard))]
         return .object(meta)
     }
@@ -653,9 +681,17 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         ],
     ]
 
+    /// Whether a conversation that just opened is switched to Auto: a new
+    /// one in a sandbox, where the agent offers it (the sandbox is its fence).
+    /// On this Mac nothing fences it in, so it keeps the mode Claude starts in
+    /// (Ask, or what your own settings say); one taken up keeps its mode.
+    nonisolated static func startsInAuto(modes: [String], current: String?, onMac: Bool, taken: Bool) -> Bool {
+        !onMac && !taken && modes.contains("auto") && current != "auto"
+    }
+
     /// Have the next chat like this one start warm.
     private func warmSpare() {
-        guard launchOverride == nil else { return }
+        guard launchOverride == nil, macLaunch == nil else { return }
         let spareTag = SbxCommand.ProcessTag(session: UUID())
         // Held like a new chat's (no conversation to attach to), so it claims it.
         let spareHold: SbxCommand.Hold = hold == .off ? .off : .on(attach: nil)
@@ -699,7 +735,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         connection?.terminate()
         connection = nil
         // The adapter exits on stdin EOF; reap anyway (its claude child, tools).
-        if reap, wasRunning, launchOverride == nil { SbxClient.reapSessionProcesses(container: containerName, match: tag.pairs[1]) }
+        if reap, wasRunning, launchOverride == nil, macLaunch == nil { SbxClient.reapSessionProcesses(container: containerName, match: tag.pairs[1]) }
     }
 
     // MARK: User actions
@@ -1540,6 +1576,12 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         phase = .starting
         let container = containerName, match = tag.pairs[1]
         newLaunchTag()   // the reap below can't reach the relaunch
+        if runsOnMac {
+            // Its process group goes at once, with no chance to write on the way out.
+            old?.kill()
+            start()
+            return
+        }
         Task { [weak self] in
             // KILL first, before it sees its stdin close: a Claude Code process
             // that's allowed to exit rewrites its transcript's cost-state line
@@ -1899,6 +1941,11 @@ extension ChatSession {
         let itemID = ChatItem.tool(call).id
         let process = Process()
         switch command {
+        case .sandbox(let c) where runsOnMac:
+            // No sandbox: `!` runs where the agent does, in the chat's folder.
+            process.executableURL = URL(filePath: "/bin/zsh")
+            process.arguments = ["-lc", c]
+            process.currentDirectoryURL = URL(filePath: workdir, directoryHint: .isDirectory)
         case .sandbox(let c):
             process.executableURL = URL(filePath: PathFixer.sbxPath())
             process.arguments = ["exec", containerName, "bash", "-lc", "cd \(SbxCommand.shellQuote(workdir)) && \(c)"]
@@ -1958,6 +2005,7 @@ extension ChatSession {
             }
         }
         let place: [String: JSONValue] = switch command {
+        case .sandbox where runsOnMac: ["where": "mac", "folder": .string(workdir)]
         case .sandbox: ["where": "sandbox", "sandbox": .string(containerName), "folder": .string(workdir)]
         case .mac: ["where": "mac", "folder": .string(macFolder ?? "")]
         }

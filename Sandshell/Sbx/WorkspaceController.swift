@@ -749,6 +749,27 @@ final class WorkspaceController: ObservableObject {
         Log.info(.workspace, "clone mode → \(on)")
     }
 
+    // MARK: - Runner
+
+    /// Where this workspace's agents run: its sandbox, or this Mac (no sbx).
+    var runner: AgentRunner { config.runner ?? .sandbox }
+    var runsOnMac: Bool { runner == .mac }
+    /// Posted when a folder's runner changes (object: its standardized path):
+    /// every window on it shows the new one.
+    static let runnerChanged = Notification.Name("SandshellRunnerChanged")
+
+    /// Run this workspace's agents in its sandbox or on this Mac. Chats
+    /// already open keep running where they are until they're restarted.
+    func setRunner(_ runner: AgentRunner) {
+        guard runner != self.runner else { return }
+        config.runner = runner == .sandbox ? nil : runner
+        saveConfig()
+        objectWillChange.send()
+        Log.info(.workspace, "runner → \(runner.rawValue)")
+        NotificationCenter.default.post(name: Self.runnerChanged, object: workspace.rootURL.standardizedFileURL.path)
+        if runner == .sandbox { openPrimaryContainer() }
+    }
+
     // MARK: - Claude account
 
     /// The workspace's own Claude account (nil: this Mac's `~/.claude`).
@@ -970,6 +991,7 @@ final class WorkspaceController: ObservableObject {
     /// doesn't exist yet waits for the first session that needs it — building
     /// it (an image pull, kits) is too slow to do before anyone asked.
     func openPrimaryContainer() {
+        guard !runsOnMac else { return }
         bringUpIfMade(workspace.primaryAgent, onMismatch: .prompt)
     }
 
