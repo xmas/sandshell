@@ -200,7 +200,7 @@ AppDelegate (@main)
 - **Panes reparent live views.** After moving a libghostty view between panes call `setSurfaceVisible(false)` then `(true)` or it won't draw.
 - **libghostty terminal per session.** Each `TerminalSession` owns a `TerminalController` (one ghostty "app"). Command is set via a temp executable script — never via config-file quoting. Backend must be `.exec` (real PTY).
 - **PATH fix.** `PathFixer.patchProcessPath()` runs at launch; the fixed environment is inherited by libghostty's subprocesses too.
-- **Apple Event scripting API.** The companion CLI (`scripts/sandshell`) queries status as JSON and opens new sessions via custom Apple Events. The `sandshell://open?workspace=…&ro=…&rw=…` URL scheme is also handled in `AppDelegate`.
+- **Apple Event scripting API.** The companion CLI (`scripts/sandshell`) queries status as JSON and opens new sessions via custom Apple Events. The `sandshell://open?workspace=…&ro=…&rw=…[&runs=mac|sandbox][&chat=1][&prompt=…]` and `sandshell://chat[?prompt=…]` URL scheme (`SandshellLink`) is also handled in `AppDelegate` (`sandshell --mac -c .`, `sandshell chat …`): anyone can send one, so new mounts and running on the Mac are confirmed first and a prompt is only typed in, never sent. Other ways in: the Dock menu, the menu bar's New Chat / Open…, Finder ▸ Services ▸ Open in Sandshell, Shortcuts' New Chat in Folder.
 - **Appearance.** `UIDesignRequiresCompatibility = true` in Info.plist opts out of macOS 26 Tahoe Liquid Glass (renders as Sequoia style).
 - **XcodeGen is the source of truth.** `project.yml` controls everything: targets, build settings, `MARKETING_VERSION`, post-build copy of `scripts/sandshell` into the bundle.
 

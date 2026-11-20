@@ -307,26 +307,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return json
     }
 
-    /// Decode `sandshell://open?workspace=…&ro=…&rw=…`, configure the workspace
-    /// (random look for new folders, extra mounts merged in, setup wizard skipped),
-    /// then open or focus its window.
+    /// Decode `sandshell://open?workspace=…&ro=…&rw=…[&runs=mac|sandbox][&chat=1][&prompt=…]`,
+    /// configure the workspace (random look for new folders, extra mounts
+    /// merged in, setup skipped, its runner), then open or focus its window —
+    /// and start a chat in it, the prompt typed in (never sent: a link can come
+    /// from anywhere). `sandshell://chat[?prompt=…]` is the Welcome's Start Chatting.
     @MainActor private func openFromURL(_ url: URL) {
-        guard url.host == "open",
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let queryItems = components.queryItems else { return }
-
-        var workspacePath: String?
-        var roMounts: [URL] = []
-        var rwMounts: [URL] = []
-        for item in queryItems {
-            switch item.name {
-            case "workspace": workspacePath = item.value
-            case "ro": if let v = item.value { roMounts.append(URL(filePath: v, directoryHint: .checkFileSystem)) }
-            case "rw": if let v = item.value { rwMounts.append(URL(filePath: v, directoryHint: .checkFileSystem)) }
-            default: break
-            }
-        }
-        guard let path = workspacePath else { return }
+        let link = SandshellLink(url)
+        if case .chat(let prompt) = link { return startChattingFromLink(prompt: prompt) }
+        guard case .open(let path, let roMounts, let rwMounts, let runs, let chat, let prompt) = link else { return }
         let workspaceURL = URL(filePath: path, directoryHint: .checkFileSystem)
         let key = RootFolderStore.standardize(workspaceURL.path)
         let extras = roMounts.map { MountSpec(path: $0, readonly: true) }
@@ -342,9 +331,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let saved = (try? WorkspaceConfig.load(root: workspaceURL)) ?? nil
         let current = opened?.policy ?? saved?.policy ?? MountPolicy()
         let widened = (isNew ? [MountSpec(path: workspaceURL, readonly: false)] : []) + current.widened(by: extras)
-        if !widened.isEmpty {
+        // Running on this Mac reaches everything you can: that's the person's call too.
+        let currentRunner = opened?.runner ?? saved?.runner ?? .sandbox
+        let toMac = runs == .mac && (isNew || currentRunner != .mac)
+        if !widened.isEmpty || toMac {
             let list = widened.map { "\($0.path.path(percentEncoded: false).tildeAbbreviated) (\($0.readonly ? "read-only" : "read-write"))" }
-            guard Alerts.confirm("Give sandboxes access to these folders?",
+                + (toMac ? ["its agents running on this Mac, as you, with no sandbox"] : [])
+            guard Alerts.confirm(toMac ? "Open “\(workspaceURL.lastPathComponent)” this way?" : "Give sandboxes access to these folders?",
                                  "A link asked Sandshell to open “\(workspaceURL.lastPathComponent)” with:\n\n"
                                  + list.joined(separator: "\n")
                                  + "\n\nAllow this only if you started it.",
@@ -379,6 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .filter { $0.rootURL.standardizedFileURL.path == workspaceURL.standardizedFileURL.path }
         if let controller = open.first {
             controller.adoptPolicy(withExtras(controller.policy))
+            if let runs { controller.setRunner(runs) }
         } else {
             let (loaded, unreadable) = WorkspaceConfig.loadReportingProblems(root: workspaceURL, home: URL.homeDirectory)
             // An unreadable config.json was kept aside: the window says so, and
@@ -387,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var config = loaded
             config.policy = withExtras(config.policy)
             if unreadable == nil { config.configured = true }   // skip the mount-config setup wizard
+            if let runs { config.runner = runs == .sandbox ? nil : runs }
             do {
                 try config.save(root: workspaceURL)
             } catch {
@@ -396,7 +391,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        openWorkspace(workspaceURL)
+        let window = openWorkspace(workspaceURL)
+        if chat || prompt != nil { window?.newChat(draft: prompt ?? "", urls: [], send: false) }
+    }
+
+    /// `sandshell://chat[?prompt=…]` (`sandshell chat`): the Welcome's Start
+    /// Chatting, the prompt typed in. Making ~/Sandshell, or switching it, to
+    /// run on this Mac is asked first: a link can come from anywhere.
+    @MainActor private func startChattingFromLink(prompt: String?) {
+        let root = WorkspaceBootstrap.defaultRoot
+        let known = RootFolderStore.isKnown(root.path(percentEncoded: false))
+        if !known || WorkspaceConfig.peekRunner(root: root) != .mac {
+            guard Alerts.confirm("Start a chat on this Mac?",
+                                 "A link asked Sandshell to chat in \(root.path(percentEncoded: false).tildeAbbreviated), "
+                                 + "its agents running on this Mac, as you, with no sandbox.\n\nAllow this only if you started it.",
+                                 confirm: "Allow", cancel: "Don’t Open") else { return }
+        }
+        startChatting(draft: prompt ?? "")
     }
 
     /// A board's notes, to a chat in the window on its folder; false if none
@@ -700,7 +711,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The Welcome's Start Chatting: ~/Sandshell, its agents on this Mac (no
     /// sbx needed), opened at launch from now on, with a chat started in it.
-    @MainActor private func startChatting() {
+    @MainActor private func startChatting(draft: String = "") {
         let root = WorkspaceBootstrap.defaultRoot
         let path = root.path(percentEncoded: false)
         if RootFolderStore.isKnown(path) {
@@ -713,7 +724,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let window = openWorkspace(root), let workspace = window.workspaceController else { return }
         // Chosen for chatting on this Mac: an older ~/Sandshell does too.
         if workspace.runner != .mac { workspace.setRunner(.mac) }
-        window.newChat()
+        if draft.isEmpty { window.newChat() } else { window.newChat(draft: draft, urls: [], send: false) }
     }
 
     /// The Welcome's Set Up Sandboxes (sbx found): the setup sheet, a sandbox chosen.
@@ -871,6 +882,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         target.newChat(draft: draft, urls: urls, send: send)
     }
 
+    /// Shortcuts' New Chat in Folder: the folder as from the Open palette (one
+    /// never opened on defaults), its runner switched if asked, then a chat.
+    @MainActor func newChat(inFolder url: URL, runner: AgentRunner?, draft: String, send: Bool) {
+        NSApp.activate()
+        if !RootFolderStore.isKnown(url.path(percentEncoded: false)) {
+            let runs = runner ?? OpenPalette.defaultRunner()
+            createWorkspace(url, profile: RootProfile.makeDefault(path: SetupWizardView.plainPath(url)),
+                            policy: .makeDefault(home: URL.homeDirectory), kits: KitStore.defaultRefs,
+                            makeDefault: false, runner: runs)
+        }
+        guard let window = openWorkspace(url) else { return }
+        if let runner, let workspace = window.workspaceController, workspace.runner != runner { workspace.setRunner(runner) }
+        window.newChat(draft: draft, urls: [], send: send)
+    }
+
     /// Services ▸ New Sandshell Chat: selected text arrives quoted (type your
     /// question below it); selected files become attachments.
     @MainActor @objc func newChatFromService(_ pboard: NSPasteboard, userData: String?,
@@ -883,6 +909,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .map { "> " + $0 }.joined(separator: "\n") + "\n\n"
         }
         newChat(draft: draft, urls: urls, send: false)
+    }
+
+    /// Finder ▸ Services ▸ Open in Sandshell: a folder (or a file's folder)
+    /// opens as from the Open palette — one never opened on defaults.
+    @MainActor @objc func openFolderFromService(_ pboard: NSPasteboard, userData: String?,
+                                                error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = (pboard.readObjects(forClasses: [NSURL.self],
+                                       options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard let first = urls.first else { return }
+        let folder = OpenPalette.subfolders(first.path(percentEncoded: false)) != nil ? first : first.deletingLastPathComponent()
+        NSApp.activate()
+        openFromPalette(folder, .open)
+    }
+
+    // MARK: Dock menu
+
+    /// The Dock icon's menu: New Chat, Open…, and the folders opened last.
+    @MainActor func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem("New Chat") { [weak self] in self?.newChat(draft: "", urls: [], send: false) })
+        menu.addItem(NSMenuItem("Open…") { [weak self] in self?.showOpenPalette() })
+        let recents = RootFolderStore.byRecency().prefix(5)
+        if !recents.isEmpty {
+            menu.addItem(.separator())
+            for profile in recents { menu.addItem(profile.menuItem(action: #selector(openRecentFromDock(_:)), target: self)) }
+        }
+        return menu
+    }
+
+    @MainActor @objc private func openRecentFromDock(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSApp.activate()
+        openWorkspace(url)
     }
 
     // MARK: Panes (View menu)
@@ -1129,7 +1188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
-                openWorkspace(url)
+                // As from the Open palette: one never opened on defaults.
+                openFromPalette(url, .open)
             } else {
                 files.append(url)
             }

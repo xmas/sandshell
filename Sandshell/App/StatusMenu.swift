@@ -164,6 +164,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             menu.addItem(why)
         }
         menu.addItem(.separator())
+        // Start from here, whatever's in front.
+        menu.addItem(NSMenuItem("New Chat") { (NSApp.delegate as? AppDelegate)?.newChat(draft: "", urls: [], send: false) })
+        menu.addItem(NSMenuItem("Open…") { NSApp.activate(); (NSApp.delegate as? AppDelegate)?.showOpenPalette() })
         menu.addItem(NSMenuItem("Open Sandshell") {
             NSApp.activate()
             NSApp.windows.first { $0.isVisible && $0.canBecomeMain }?.makeKeyAndOrderFront(nil)

@@ -84,6 +84,16 @@ targets:
               - public.file-url
             NSSendFileTypes:
               - public.item
+          # Finder ▸ Services ▸ Open in Sandshell (a folder, as from the Open palette).
+          - NSMenuItem:
+              default: Open in Sandshell
+            NSMessage: openFolderFromService
+            NSPortName: Sandshell
+            NSRequiredContext: {}
+            NSSendTypes:
+              - public.file-url
+            NSSendFileTypes:
+              - public.folder
         CFBundleDocumentTypes:
           - CFBundleTypeName: All Documents
             CFBundleTypeRole: Viewer

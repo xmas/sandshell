@@ -1,12 +1,21 @@
 #!/bin/bash
-# sandshell — open Sandshell with a workspace and optional extra mounts.
+# sandshell — open Sandshell on a folder, start a chat, or both.
 #
 # Usage:
-#   sandshell                          # workspace = current directory
-#   sandshell /path/to/project         # explicit workspace
+#   sandshell                          # this folder
+#   sandshell /path/to/project         # that folder
 #   sandshell /project /data           # /data as extra read-only mount
 #   sandshell /project /ro -w /rw      # /ro read-only, /rw read-write
-#   sandshell /project -w /data        # /data as read-write mount
+#   sandshell --mac .                  # its agents run on this Mac (no sandbox)
+#   sandshell --sandbox .              # its agents run in its sbx sandbox
+#   sandshell -c .                     # and start a chat in it
+#   sandshell -p "fix the build" .     # a chat with that typed in (you send it)
+#   sandshell chat                     # a chat on this Mac, in ~/Sandshell
+#   sandshell chat sort my downloads   # …with that typed in
+#
+# A folder never opened before opens on defaults: its look from its name,
+# itself mounted, the default kits. What a link would newly allow (mounts,
+# running on the Mac) is confirmed in Sandshell first.
 #
 # Install:
 #   ln -sf "$(pwd)/scripts/sandshell" /usr/local/bin/sandshell
@@ -16,16 +25,58 @@ urlencode() {
     python3 -c "import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=''))" "$1"
 }
 
+# Which Sandshell: the installed release — the app this script ships in
+# (Homebrew links it from Sandshell.app/Contents/Resources), else
+# /Applications/Sandshell.app — never a Debug build from source, which shares
+# the bundle id and could otherwise take the sandshell:// URL.
+# SANDSHELL_APP=/path/to/Sandshell.app picks one explicitly.
+open_url() {
+    local app="${SANDSHELL_APP:-}"
+    if [[ -z "$app" ]]; then
+        local self
+        self="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
+        case "$self" in
+            */Sandshell.app/Contents/Resources/sandshell) app="${self%/Contents/Resources/sandshell}" ;;
+        esac
+    fi
+    if [[ -z "$app" && -d /Applications/Sandshell.app ]]; then app=/Applications/Sandshell.app; fi
+    if [[ -n "$app" ]]; then exec open -a "$app" "$1"; fi
+    exec open "$1"
+}
+
+# sandshell chat [prompt…]
+if [[ "$1" == "chat" ]]; then
+    shift
+    url="sandshell://chat"
+    if [[ $# -gt 0 ]]; then url="${url}?prompt=$(urlencode "$*")"; fi
+    open_url "$url"
+fi
+
 workspace=""
 ro_mounts=()
 rw_mounts=()
 write_mode=0
 first=1
+runs=""
+chat=0
+prompt=""
 
-for arg in "$@"; do
+while [[ $# -gt 0 ]]; do
+    arg="$1"; shift
     case "$arg" in
         -w|--write-folders)
             write_mode=1 ;;
+        --mac)
+            runs="mac" ;;
+        --sandbox)
+            runs="sandbox" ;;
+        -c|--chat)
+            chat=1 ;;
+        -p|--prompt)
+            [[ $# -gt 0 ]] || { echo "sandshell: $arg needs the prompt" >&2; exit 1; }
+            prompt="$1"; chat=1; shift ;;
+        -h|--help)
+            sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*)
             echo "sandshell: unknown flag: $arg" >&2; exit 1 ;;
         *)
@@ -65,21 +116,8 @@ for m in "${rw_mounts[@]}"; do
     url="${url}&rw=$(urlencode "$abs")"
 done
 
-# Which Sandshell: the installed release — the app this script ships in
-# (Homebrew links it from Sandshell.app/Contents/Resources), else
-# /Applications/Sandshell.app — never a Debug build from source, which shares
-# the bundle id and could otherwise take the sandshell:// URL.
-# SANDSHELL_APP=/path/to/Sandshell.app picks one explicitly.
-app="${SANDSHELL_APP:-}"
-if [[ -z "$app" ]]; then
-    self="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0")"
-    case "$self" in
-        */Sandshell.app/Contents/Resources/sandshell) app="${self%/Contents/Resources/sandshell}" ;;
-    esac
-fi
-if [[ -z "$app" && -d /Applications/Sandshell.app ]]; then app=/Applications/Sandshell.app; fi
+[[ -n "$runs" ]] && url="${url}&runs=${runs}"
+[[ "$chat" = "1" ]] && url="${url}&chat=1"
+[[ -n "$prompt" ]] && url="${url}&prompt=$(urlencode "$prompt")"
 
-if [[ -n "$app" ]]; then
-    exec open -a "$app" "$url"
-fi
-exec open "$url"
+open_url "$url"
