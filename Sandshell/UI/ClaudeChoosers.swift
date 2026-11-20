@@ -13,6 +13,12 @@ final class ClaudeChoosers: NSObject {
     var onEffortPicked: ((String?) -> Void)?
     /// The id "Other model id…" starts from.
     var currentModelID: () -> String? = { nil }
+    /// What "Default" is (the menus say "Default (Opus 5.5)"): nil, unknown.
+    var defaultModelName: String?
+    var defaultEffortName: String?
+
+    /// A Default row says what it is.
+    static func defaultTitle(_ name: String?) -> String { name.map { "Default (\($0))" } ?? "Default" }
 
     let modelButton = NSPopUpButton(frame: .zero, pullsDown: true)
     let effortButton = NSPopUpButton(frame: .zero, pullsDown: true)
@@ -91,7 +97,8 @@ final class ClaudeChoosers: NSObject {
                 return NSMenuItem(source.title) { [weak self] in self?.promptForModelID() }
             }
             let id = source.representedObject as? String
-            let item = NSMenuItem(source.title) { [weak self] in self?.onModelPicked?(id) }
+            let title = id == nil ? Self.defaultTitle(defaultModelName) : source.title
+            let item = NSMenuItem(title) { [weak self] in self?.onModelPicked?(id) }
             item.state = source.state
             item.toolTip = source.toolTip
             return item
@@ -102,7 +109,9 @@ final class ClaudeChoosers: NSObject {
     func effortMenuItems() -> [NSMenuItem] {
         effortButton.itemArray.dropFirst().map { source in
             let id = source.representedObject as? String
-            let item = NSMenuItem(source.title) { [weak self] in self?.onEffortPicked?(id) }
+            let item = NSMenuItem(id == nil ? Self.defaultTitle(defaultEffortName) : source.title) { [weak self] in
+                self?.onEffortPicked?(id)
+            }
             item.state = source.state
             return item
         }

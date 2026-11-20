@@ -70,3 +70,81 @@ struct ChatSteeringTests {
         #expect(userMessages(chat) == ["slow", "ping"])
     }
 }
+
+/// A chat's start, step by step: what shows when it's slow or fails.
+@MainActor
+struct ChatStartStepsTests {
+    private static let fakeAgent = URL(filePath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "remote/fake-acp-agent.py")
+
+    private func chat(_ executable: String, _ arguments: [String]) throws -> ChatSession {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "sandshell-start-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let chat = ChatSession(title: "Claude", agent: .claude, containerName: "start-test",
+                               workdir: dir.path, home: dir.path, sessionID: UUID())
+        chat.launchOverride = (executable, arguments)
+        return chat
+    }
+
+    private func wait(_ what: String, until done: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(10)
+        while !done() {
+            guard Date() < end else { Issue.record("Timed out waiting: \(what)"); throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    @Test func aGoodStartSaysEachStepToReady() async throws {
+        try #require(FileManager.default.fileExists(atPath: Self.fakeAgent.path(percentEncoded: false)))
+        let chat = try chat("/usr/bin/python3", ["-I", Self.fakeAgent.path(percentEncoded: false)])
+        defer { chat.close() }
+        chat.start()
+        try await wait("ready") { chat.phase == .ready }
+        let steps = chat.startSteps.map(\.text)
+        #expect(steps.first?.hasPrefix("Launching claude in “start-test”") == true)
+        #expect(steps.contains("The agent answered") && steps.contains("The conversation is open"))
+        #expect(steps.last?.hasPrefix("Ready (") == true)
+        #expect(chat.startedOnce)
+    }
+
+    @Test func aFailedStartSaysWhatTheLaunchSaid() async throws {
+        let chat = try chat("/bin/sh", ["-c", "echo 'sandshell: no sandbox called start-test' >&2; exit 3"])
+        defer { chat.close() }
+        chat.start()
+        try await wait("closed") { if case .closed = chat.phase { true } else { false } }
+        #expect(!chat.startedOnce)
+        #expect(chat.startSteps.contains { $0.text.contains("no sandbox called start-test") && $0.isError })
+        #expect(chat.startSteps.contains { $0.text.hasPrefix("The agent’s process ended (3)") && $0.isError })
+        #expect(chat.startDetails.contains("Claude in “start-test”"), "Copy Details says which chat, where")
+    }
+}
+
+/// Never just "Default": what Claude actually uses, by name.
+struct ClaudeDefaultNameTests {
+    @Test(arguments: [
+        ("claude-opus-5-5", "Opus 5.5"), ("Opus 5.5 · Most capable for complex work", "Opus 5.5"),
+        ("Use Sonnet 5 for everyday tasks", "Sonnet 5"), ("Opus", nil), ("", nil),
+    ] as [(String, String?)])
+    func aVersionedNameIsFoundInWhatTheAdapterSays(text: String, title: String?) {
+        #expect(ClaudeModelName.versionedTitle(in: text) == title)
+    }
+
+    @Test func theRecommendedModelNamesTheDefault() {
+        let option: JSONValue = [
+            "id": "model", "currentValue": "opus",
+            "_meta": ["jetbrains": ["air": ["version": 1, "recommendedValue": "opus"]]],
+            "options": [["value": "opus", "name": "Opus", "description": "Opus 5.5 · Most capable"],
+                        ["value": "sonnet", "name": "Sonnet", "description": "Sonnet 5.5 · Everyday"]],
+        ]
+        #expect(ChatSession.defaultModelTitle(option) == "Opus 5.5")
+        let legacy: JSONValue = ["id": "model", "options": [["value": "default", "name": "Default", "description": "claude-fable-5-2"]]]
+        #expect(ChatSession.defaultModelTitle(legacy) == "Fable 5.2", "an adapter that keeps a Default row says what it runs")
+        #expect(ChatSession.defaultModelTitle(["id": "model", "options": []]) == nil)
+    }
+
+    @MainActor @Test func aDefaultRowSaysWhatItIs() {
+        #expect(ClaudeChoosers.defaultTitle("Opus 5.5") == "Default (Opus 5.5)")
+        #expect(ClaudeChoosers.defaultTitle(nil) == "Default", "not known yet")
+    }
+}

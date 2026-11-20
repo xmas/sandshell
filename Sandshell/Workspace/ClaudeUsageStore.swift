@@ -58,6 +58,18 @@ enum ClaudeModelName {
         guard let family else { return id }
         return version.isEmpty ? family : "\(family) \(version.joined(separator: "."))"
     }
+
+    /// A versioned model name in text, as the chooser names models: an id
+    /// ("claude-opus-5-5" → "Opus 5.5") or a name ("Opus 5.5 · Most capable",
+    /// "Use Sonnet 5 for…"); nil if it names no version ("Opus").
+    static func versionedTitle(in text: String) -> String? {
+        if let id = text.firstMatch(of: /claude-[a-z]+(-\d+){1,2}/) {
+            let title = ClaudeModelChoice.title(forID: ClaudePriceBook.normalize(String(id.output.0)))
+            if title.contains(where: \.isNumber) { return title }
+        }
+        guard let name = text.firstMatch(of: /\b(Fable|Opus|Sonnet|Haiku|Mythos)\s+(\d+(\.\d+)?)\b/) else { return nil }
+        return "\(name.output.1) \(name.output.2)"
+    }
 }
 
 // MARK: - Pricing

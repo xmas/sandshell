@@ -42,6 +42,24 @@ enum ClaudeReadout {
     }
 }
 
+/// What "Default" is for Claude here: the model and effort it uses when the
+/// workspace doesn't choose — as the running chat's adapter said, else as
+/// last seen (remembered), else unknown.
+@MainActor
+enum ClaudeDefaults {
+    static var store: UserDefaults = .standard
+    private static let modelKey = "claudeDefaultModelTitle", effortKey = "claudeDefaultEffort"
+
+    static func resolve(_ session: ChatSession) -> (model: String?, effort: String?) {
+        let model = session.defaultModelTitle
+            ?? (session.launchModel == nil ? session.liveModel.map(ClaudeReadout.modelTitle) : nil)
+        let effort = session.defaultEffort.map(ClaudeReadout.effortTitle)
+        if let model { store.set(model, forKey: modelKey) }
+        if let effort { store.set(effort, forKey: effortKey) }
+        return (model ?? store.string(forKey: modelKey), effort ?? store.string(forKey: effortKey))
+    }
+}
+
 /// Which of the composer's controls a chat shows. Pieces that don't apply
 /// stay out: Claude's model/effort choosers only for Claude, the agent's own
 /// model list for the others, MCP only through Sandshell's adapter wrapper,
@@ -70,7 +88,7 @@ extension ChatSession {
         if let model = liveModel ?? launchModel {
             status.model = .init(id: model, displayName: ClaudeReadout.modelTitle(model))
         }
-        if let effort = launchEffort { status.effort = .init(level: effort) }
+        if let effort = launchEffort ?? agentEffort { status.effort = .init(level: effort) }
         if let usage, usage.size > 0 {
             status.contextWindow = .init(contextWindowSize: usage.size,
                                          usedPercentage: Double(usage.used) / Double(usage.size) * 100)

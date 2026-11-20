@@ -7,6 +7,8 @@ struct ClaudeStatsDetailView: View {
     var status: ClaudeSessionStatus?
     var defaultModel: String?
     var defaultEffort: String?
+    /// What Claude's own defaults are, where the workspace doesn't choose.
+    var claudeDefaults: (model: String?, effort: String?) = (nil, nil)
     /// The chat is waiting for you, so it can compact now.
     var canCompact = false
     /// Compact the conversation (nil: no button).
@@ -51,7 +53,8 @@ struct ClaudeStatsDetailView: View {
     private func rows(for s: ClaudeSessionStatus) -> some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
             ForEach(Self.rowData(for: s, conversation: s.sessionID.flatMap { usage.sessionTotals[$0] },
-                                 defaultModel: defaultModel, defaultEffort: defaultEffort)) { r in
+                                 defaultModel: defaultModel, defaultEffort: defaultEffort,
+                                 claudeDefaults: claudeDefaults)) { r in
                 row(r.label, r.value, detail: r.detail, gauge: r.gauge)
             }
         }
@@ -82,18 +85,21 @@ struct ClaudeStatsDetailView: View {
     /// Plain data for the grid — assembled outside the result builder so the
     /// string building can use ordinary statements.
     private static func rowData(for s: ClaudeSessionStatus, conversation: ClaudeUsageTotals?,
-                                defaultModel: String?, defaultEffort: String?) -> [Row] {
+                                defaultModel: String?, defaultEffort: String?,
+                                claudeDefaults: (model: String?, effort: String?) = (nil, nil)) -> [Row] {
         let f = ClaudeStatsFormat.self
         var rows: [Row] = []
         if let m = s.model {
             rows.append(Row(label: "Model", value: m.displayName, detail: m.id))
         } else {
-            rows.append(Row(label: "Model", value: ClaudeModelChoice.title(forID: defaultModel), detail: "workspace default"))
+            rows.append(defaultModel.map { Row(label: "Model", value: ClaudeModelChoice.title(forID: $0), detail: "workspace default") }
+                        ?? Row(label: "Model", value: claudeDefaults.model ?? "Not known yet", detail: "Claude’s default"))
         }
         if let level = s.effort?.level {
             rows.append(Row(label: "Effort", value: ClaudeEffortChoice.title(forID: level), detail: level))
         } else {
-            rows.append(Row(label: "Effort", value: ClaudeEffortChoice.title(forID: defaultEffort), detail: "workspace default"))
+            rows.append(defaultEffort.map { Row(label: "Effort", value: ClaudeEffortChoice.title(forID: $0), detail: "workspace default") }
+                        ?? Row(label: "Effort", value: claudeDefaults.effort ?? "Not known yet", detail: "Claude’s default"))
         }
         if let cw = s.contextWindow, let pct = cw.usedPercentage {
             let p = Int(pct.rounded(.down))

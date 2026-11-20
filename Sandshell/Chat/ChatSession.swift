@@ -517,6 +517,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 }
                 applyModels(result["models"])
                 applyConfig(result["configOptions"])
+                // Before the workspace's own: what Claude picks by itself.
+                if defaultEffort == nil { defaultEffort = agentEffort }
                 // An agent taken up as it was keeps its model and effort.
                 if !reattached { await applyRememberedCodexModel() }
                 // The workspace's effort, like a terminal's `--effort` (Claude).
@@ -767,7 +769,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             // Questions from the agent: forms (AskUserQuestion, Codex's
             // request_user_input, MCP forms) and links (an MCP server's sign-in).
             "elicitation": ["form": [:], "url": [:]],
-            "_meta": ["jetbrains": ["air": ["version": 1, "capabilities": ["asyncTasks", "agentFileChangeReport"]]]],
+            // recommendedValue: the Claude adapter reports (and applies) the
+            // model and effort Claude actually uses, never "default".
+            "_meta": ["jetbrains": ["air": ["version": 1, "capabilities": ["asyncTasks", "agentFileChangeReport", "recommendedValue"]]]],
         ],
     ]
 
@@ -1214,8 +1218,10 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         guard let conn = connection, let sid = sessionID else { return }
         Task {
             do {
+                // Default: the level Claude picked by itself ("default" for an
+                // adapter that doesn't name it).
                 let r = try await conn.request("session/set_config_option", [
-                    "sessionId": .string(sid), "configId": "effort", "value": .string(level ?? "default")])
+                    "sessionId": .string(sid), "configId": "effort", "value": .string(level ?? defaultEffort ?? "default")])
                 guard !isClosed, connection === conn else { return }
                 applyConfig(r["configOptions"])
             } catch {
@@ -1946,13 +1952,40 @@ final class ChatSession: ObservableObject, ChatFeedSource {
 
     /// Session config options (ACP); only the model selector is surfaced so far.
     private func applyConfig(_ options: JSONValue?) {
+        if let effort = options?.array?.first(where: { $0["id"]?.string == "effort" }) {
+            let value = effort["currentValue"]?.string
+            agentEffort = value == "default" ? nil : value
+        }
         guard let model = options?.array?.first(where: { $0["id"]?.string == "model" }) else { return }
+        if let title = Self.defaultModelTitle(model) { defaultModelTitle = title }
         models = (model["options"]?.array ?? []).compactMap {
             guard let id = $0["value"]?.string else { return nil }
             return Choice(id: id, name: $0["name"]?.string ?? id)
         }
         currentModel = model["currentValue"]?.string
         modelViaSetModel = false
+    }
+}
+
+extension ChatSession {
+    /// The model Claude uses for "Default", from the adapter's model option:
+    /// the one it recommends (a client that asked gets it in `_meta`), or the
+    /// "default" row's description of what it runs. Named as the chooser
+    /// names models ("Opus 5.5"); nil if the option doesn't say.
+    nonisolated static func defaultModelTitle(_ option: JSONValue) -> String? {
+        let options = option["options"]?.array ?? []
+        let recommended = option["_meta"]?["jetbrains"]?["air"]?["recommendedValue"]?.string
+        var sources: [String] = []
+        if let recommended, let entry = options.first(where: { $0["value"]?.string == recommended }) {
+            sources += [entry["description"]?.string, entry["name"]?.string, recommended].compactMap { $0 }
+        }
+        if let entry = options.first(where: { $0["value"]?.string == "default" }) {
+            sources += [entry["description"]?.string].compactMap { $0 }
+        }
+        for source in sources {
+            if let title = ClaudeModelName.versionedTitle(in: source) { return title }
+        }
+        return nil
     }
 }
 

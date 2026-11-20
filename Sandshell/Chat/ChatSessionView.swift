@@ -653,8 +653,14 @@ final class ChatSessionView: NSView {
             if rereading, let id = status.sessionID { ClaudeUsageStore.shared.refreshSession(id) }
             let cost = ClaudeReadout.cost(of: status)
             bar.readoutText = ClaudeReadout.text(cost: cost, percent: percent)
-            bar.claude.showModel(title: ClaudeReadout.modelTitle(displayedModel), id: displayedModel, color: .labelColor)
-            bar.claude.showEffort(title: ClaudeReadout.effortTitle(session.launchEffort), id: session.launchEffort,
+            // Never just "Default": the model and effort Claude actually uses.
+            let defaults = ClaudeDefaults.resolve(session)
+            bar.claude.defaultModelName = defaults.model
+            bar.claude.defaultEffortName = defaults.effort
+            let modelName = displayedModel.map { ClaudeReadout.modelTitle($0) } ?? defaults.model ?? "Model"
+            let effortName = session.launchEffort.map { ClaudeReadout.effortTitle($0) } ?? defaults.effort ?? "Effort"
+            bar.claude.showModel(title: modelName, id: displayedModel, color: .labelColor)
+            bar.claude.showEffort(title: effortName, id: session.launchEffort,
                                   color: .secondaryLabelColor)
             tip = [tip, cost.map { "Estimated cost: \(ClaudeStatsFormat.usd($0, fractionDigits: 4))" }, "Click for session details"]
                 .compactMap { $0 }.joined(separator: "\n")
@@ -669,7 +675,8 @@ final class ChatSessionView: NSView {
     /// `phase`: the one just reported, when `session.phase` may not have it yet.
     private func detailView(phase: ChatSession.Phase? = nil) -> ClaudeStatsDetailView {
         ClaudeStatsDetailView(status: session.claudeStatus, defaultModel: session.launchModel,
-                              defaultEffort: session.launchEffort, canCompact: (phase ?? session.phase) == .ready,
+                              defaultEffort: session.launchEffort, claudeDefaults: ClaudeDefaults.resolve(session),
+                              canCompact: (phase ?? session.phase) == .ready,
                               onCompact: { [weak self] in self?.compactFromDetails() })
     }
 
