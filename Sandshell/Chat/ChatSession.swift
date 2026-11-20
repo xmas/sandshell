@@ -713,7 +713,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// A chat with no board of its own still makes one when asked for a design.
     var lastBoardName: String? { Self.lastBoardName(in: items) }
 
-    static func lastBoardName(in items: [ChatItem]) -> String? {
+    nonisolated static func lastBoardName(in items: [ChatItem]) -> String? {
         for item in items.reversed() {
             let names: [String]
             switch item {
@@ -733,7 +733,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         as you write. When asked for a design, put it there, a page per question and a design per option: \
         board.json is {"title": "…", "pages": [{"id": "…", "title": "…", "designs": [{"id": "…", "title": "…", \
         "file": "screen.html", "width": 390, "height": 844}]}]} (a design of several screens has "screens": \
-        [{"id", "title", "file"}]), with one HTML file per screen in that folder; the sandshell:canvas skill has the rest.]
+        [{"id", "title", "file"}]), with one HTML file per screen in that folder; link what you made in your reply \
+        as [title](canvas://<board folder>/<page, design or screen id>); the sandshell:canvas skill has the rest.]
         """
     }
 
@@ -743,7 +744,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         screen there), and Sandshell shows it beside this chat, a page at a time, reloading as you write. Put \
         every design you make here on that board, following the sandshell:canvas skill: a page per question, \
         a design per option (A, B, C to compare), its states or steps as screens; keep the board's title \
-        fitting what it's become.
+        fitting what it's become. Link what you make in your replies, [A · title](canvas://<board folder>/<id>), \
+        so the user can click to see it.
         """
     }
 

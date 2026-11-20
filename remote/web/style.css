@@ -402,3 +402,6 @@ details[open] > summary::after { transform: rotate(90deg); }
 .artboard-strip .frame:hover .name { color: var(--text); }
 .artboard-strip iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; background: #fff; }
 .artboard-strip .name { display: block; max-width: 168px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* A link to something on a canvas: a small board mark before it. */
+.canvas-link::before { content: "▦ "; opacity: 0.7; }

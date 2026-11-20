@@ -579,6 +579,14 @@ function inline(s) {
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (m, text, url) => {
     const href = url.replace(/&amp;/g, "&");
+    // Something the agent put on a canvas (canvas://<board>/<page, design or
+    // screen>): opens it beside the chat. Only the Mac can show a canvas.
+    const canvas = href.match(/^canvas:\/\/([A-Za-z0-9][\w.-]*)\/([A-Za-z0-9][\w.~-]*)$/);
+    if (canvas) {
+      return transcriptOnly
+        ? `<a href="#" class="canvas-link" data-board="${canvas[1]}" data-id="${canvas[2]}" title="Show on the canvas">${text}</a>`
+        : `<span class="canvas-link">${text}</span>`;
+    }
     return /^(https?:|mailto:)/i.test(href) ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>` : m;
   });
   s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
@@ -1570,6 +1578,9 @@ function onTranscriptClick(e) {
   if (target.matches("a.file")) {
     e.preventDefault();
     tellMac("openFile", { path: target.dataset.path, line: target.dataset.line ? +target.dataset.line : null });
+  } else if (target.matches("a.canvas-link")) {
+    e.preventDefault();
+    tellMac("showCanvas", { board: target.dataset.board, id: target.dataset.id });
   } else if (target.matches("a[href]")) {
     e.preventDefault();
     tellMac("openURL", { url: target.href });

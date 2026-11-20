@@ -80,6 +80,17 @@ struct CanvasBoard: Equatable, Sendable {
     }
 
     func artboard(_ id: String) -> Artboard? { index[id].map { artboards[$0] } }
+
+    /// What an id names, as a place to show: a screen (its page, it), a
+    /// design (its page, its first screen), a page (it, the whole page).
+    func place(_ id: String) -> (page: String, artboard: String?)? {
+        if let a = artboard(id) { return (a.page, id) }
+        if pages.contains(where: { $0.id == id }) { return (id, nil) }
+        for page in pages {
+            if let design = page.designs.first(where: { $0.id == id }) { return (page.id, design.screens.first) }
+        }
+        return nil
+    }
     func page(_ id: String) -> Page? { pages.first { $0.id == id } }
     /// The page an artboard is on.
     func page(of artboardID: String) -> Page? { artboard(artboardID).flatMap { page($0.page) } }
@@ -363,6 +374,51 @@ struct CanvasBoard: Equatable, Sendable {
     /// Each artboard's frame on the canvas: placed ones where they say,
     /// the rest in a row to the right of everything placed, top-aligned.
     func frames() -> [String: CGRect] { Self.frames(artboards) }
+
+    /// When a page was made (its first screen's file) and last changed (its
+    /// latest file); nil where it has no files. `stat`: a file's created and
+    /// modified dates.
+    func dates(of page: Page, stat: (URL) -> (created: Date?, modified: Date?) = CanvasBoard.stat)
+        -> (created: Date?, updated: Date?) {
+        let files = page.screens.compactMap { artboard($0).flatMap(fileURL(of:)) }.map(stat)
+        return (files.compactMap(\.created).min(), files.compactMap(\.modified).max())
+    }
+
+    static func stat(_ url: URL) -> (created: Date?, modified: Date?) {
+        let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        return (values?.creationDate, values?.contentModificationDate)
+    }
+
+    /// The order the canvas's page menu lists its pages in.
+    enum PageOrder: String, CaseIterable {
+        case updated, created, board
+
+        var title: String {
+            switch self {
+            case .updated: "Last Updated"
+            case .created: "Date Created"
+            case .board: "Canvas Order"
+            }
+        }
+    }
+
+    /// Its pages in `order`, newest first (by when made or last changed);
+    /// pages with no files after the rest, in the canvas's order.
+    func pages(in order: PageOrder, dates: [String: (created: Date?, updated: Date?)]) -> [Page] {
+        guard order != .board else { return pages }
+        func key(_ page: Page) -> Date? { order == .created ? dates[page.id]?.created : dates[page.id]?.updated }
+        return pages.enumerated().sorted { a, b in
+            switch (key(a.element), key(b.element)) {
+            case let (x?, y?) where x != y: return x > y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.offset < b.offset
+            }
+        }.map(\.element)
+    }
+
+    /// Changed this recently, a page is being worked on now.
+    static let activeFor: TimeInterval = 10 * 60
 
     /// Where a page's artboards go, and the headings over its designs.
     struct PageLayout: Equatable {

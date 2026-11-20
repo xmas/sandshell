@@ -383,6 +383,29 @@ struct ChatWebTranscriptTests {
         #expect(width == 300, "the picture, loaded from the chat")
     }
 
+    @Test func aCanvasLinkInAReplyShowsWhatItNames() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "canvas-link-\(UUID().uuidString)")
+        let board = CanvasBoard.boardsFolder(root: root).appending(path: "design-6")
+        try FileManager.default.createDirectory(at: board, withIntermediateDirectories: true)
+        try Data(#"{"title": "D", "pages": []}"#.utf8).write(to: board.appending(path: CanvasBoard.fileName))
+        defer { try? FileManager.default.removeItem(at: root) }
+        session.debugApply(chunk("See [A · Switch](canvas://design-6/accounts-a) and [nope](canvas://../x)", messageID: "m1"))
+        let (web, window) = try await showing()
+        defer { window.orderOut(nil); window.close() }
+        web.boardRoot = root
+        var shown: (URL, String?)?
+        web.onShowArtboard = { shown = ($0, $1) }
+        #expect(try await transcript(web, contains: "A · Switch"))
+        let links = try await web.webView.evaluateJavaScript(
+            "[...document.querySelectorAll('a.canvas-link')].map(a => a.dataset.board + '/' + a.dataset.id)") as? [String]
+        #expect(links == ["design-6/accounts-a"], "a link that isn't a board name stays text")
+        _ = try await web.webView.evaluateJavaScript("document.querySelector('a.canvas-link').click(); true")
+        let end = Date().addingTimeInterval(5)
+        while shown == nil, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(shown?.0.standardizedFileURL == board.standardizedFileURL && shown?.1 == "accounts-a")
+        #expect(ChatWebTranscript.board(named: "..", root: root) == nil && ChatWebTranscript.board(named: "missing", root: root) == nil)
+    }
+
     @Test func aHiddenChatSkipsUpdatesAndCatchesUpWhenShown() async throws {
         let (web, window) = try await showing()
         defer { window.orderOut(nil); window.close() }

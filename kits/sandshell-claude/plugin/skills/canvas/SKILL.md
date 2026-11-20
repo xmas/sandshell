@@ -114,6 +114,21 @@ everywhere they might look:
 - Refer to options by their labels when you describe or recommend them, and
   when the user picks one, say which label you're building.
 
+## Link what you made
+
+Whenever you put designs on the canvas (or change them), say so in your
+reply with links the user can click to see them, beside the chat:
+
+- `canvas://<board>/<id>`, where `<board>` is the board's folder name and
+  `<id>` a page's, a design's or a screen's id. A page opens the whole page,
+  a design its first screen, a screen that screen.
+- Link the page first, then each design by its label:
+  `[Claude accounts](canvas://design-6/claude-accounts)`, then
+  `[A · Switch in the sidebar](canvas://design-6/accounts-a)`, one per line
+  or in a list — as you describe each option.
+- When you recommend one, link it again there. Never paste a file path or a
+  `file://` link for a design instead.
+
 ## Canvas notes
 
 The user can point at a screen and send a note. It arrives as a message

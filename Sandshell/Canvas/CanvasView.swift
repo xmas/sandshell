@@ -222,7 +222,7 @@ final class CanvasView: NSView {
             if !showsAllPages {
                 // The page it's on, while it's still there; else the one asked
                 // for, the one it was on last time, the first.
-                let next = [pageID, pendingReveal.flatMap { loaded.page(of: $0)?.id }, Self.lastPage[folder]]
+                let next = [pendingReveal.flatMap { loaded.place($0)?.page }, pageID, Self.lastPage[folder]]
                     .compactMap { $0 }.first { loaded.page($0) != nil } ?? loaded.pages.first?.id
                 if next != pageID {
                     clearPage()
@@ -361,10 +361,11 @@ final class CanvasView: NSView {
     }
 
     /// "Connections   2 designs · 21 screens"
-    static func pageSummary(_ page: CanvasBoard.Page, board: CanvasBoard) -> NSAttributedString {
+    static func pageSummary(_ page: CanvasBoard.Page, board: CanvasBoard, updated: Date? = nil) -> NSAttributedString {
         let text = NSMutableAttributedString(string: page.title, attributes: [
             .font: NSFont.role(.title), .foregroundColor: NSColor.labelColor])
-        text.append(NSAttributedString(string: "   " + count(page), attributes: [
+        let when = updated.map { " · " + Format.ago($0) } ?? ""
+        text.append(NSAttributedString(string: "   " + count(page) + when, attributes: [
             .font: NSFont.role(.meta), .foregroundColor: NSColor.secondaryLabelColor]))
         return text
     }
@@ -441,8 +442,10 @@ final class CanvasView: NSView {
         for view in cardViews { view.removeFromSuperview() }
         let columns = max(1, Int(Double(board.pages.count).squareRoot().rounded(.up)))
         let size = PageCard.size, gap: CGFloat = 40
-        cardViews = board.pages.enumerated().map { i, page in
-            let card = PageCard(page: page, board: board, current: page.id == pageID)
+        // In the page menu's order (newest first, unless chosen otherwise), each saying when it last changed.
+        let dates = Dictionary(board.pages.map { ($0.id, board.dates(of: $0)) }, uniquingKeysWith: { a, _ in a })
+        cardViews = board.pages(in: Self.pageOrder, dates: dates).enumerated().map { i, page in
+            let card = PageCard(page: page, board: board, current: page.id == pageID, updated: dates[page.id]?.updated)
             card.frame = NSRect(x: Self.margin + CGFloat(i % columns) * (size.width + gap),
                                 y: Self.margin + Self.pageHeaderHeight + CGFloat(i / columns) * (size.height + gap),
                                 width: size.width, height: size.height)
@@ -512,6 +515,13 @@ final class CanvasView: NSView {
     /// Bring one artboard into view, centered, as large as fits (never past
     /// 100 %); on another page, that page first.
     func reveal(_ id: String) {
+        // A page or a design named (a canvas:// link): that page, or the design's first screen.
+        if let board, board.artboard(id) == nil, let place = board.place(id) {
+            if let screen = place.artboard { return goTo(screen) }
+            if place.page != pageID || showsAllPages { return showPage(place.page) }
+            pendingReveal = nil
+            return showWholeBoard()
+        }
         if let board, let page = board.page(of: id), page.id != pageID || showsAllPages {
             return showPage(page.id, reveal: id)
         }
@@ -656,17 +666,43 @@ final class CanvasView: NSView {
     }
 
     /// The strip's menu (the canvas's half beside its chat): the pages.
-    func pagesMenu() -> NSMenu {
+    /// How the page menu sorts the pages (the app's choice, kept).
+    static var pageOrderDefaults: UserDefaults = .standard
+    static var pageOrder: CanvasBoard.PageOrder {
+        get { pageOrderDefaults.string(forKey: "canvasPageOrder").flatMap(CanvasBoard.PageOrder.init) ?? .updated }
+        set { pageOrderDefaults.set(newValue.rawValue, forKey: "canvasPageOrder") }
+    }
+
+    /// The strip's menu (the canvas's half beside its chat): the pages, newest
+    /// first (or as chosen), each with its size and when it last changed; one
+    /// being worked on now (changed in the last 10 minutes) marked.
+    func pagesMenu(now: Date = .now) -> NSMenu {
         let menu = NSMenu()
         guard let board, !board.pages.isEmpty else { return menu }
+        let order = Self.pageOrder
+        let dates = Dictionary(board.pages.map { ($0.id, board.dates(of: $0)) }, uniquingKeysWith: { a, _ in a })
         menu.addItem(.sectionHeader(title: "Pages"))
-        for page in board.pages {
+        for page in board.pages(in: order, dates: dates) {
             let item = NSMenuItem(page.title) { [weak self] in self?.showPage(page.id) }
             item.state = page.id == pageID && !showsAllPages ? .on : .off
-            item.badge = NSMenuItemBadge(string: Self.count(page))
+            let date = order == .created ? dates[page.id]?.created : dates[page.id]?.updated
+            let when = date.map { (order == .created ? "made " : "") + Format.ago($0, now: now) }
+            item.badge = NSMenuItemBadge(string: [Self.count(page), when].compactMap { $0 }.joined(separator: " · "))
+            if let updated = dates[page.id]?.updated, now.timeIntervalSince(updated) < CanvasBoard.activeFor {
+                item.image = Self.activeMark
+                item.toolTip = "Being worked on: changed \(Format.ago(updated, now: now))"
+            }
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        let sort = NSMenuItem("Sort By")
+        sort.submenu = NSMenu()
+        for choice in CanvasBoard.PageOrder.allCases {
+            let item = NSMenuItem(choice.title) { Self.pageOrder = choice }
+            item.state = choice == order ? .on : .off
+            sort.submenu?.addItem(item)
+        }
+        menu.addItem(sort)
         let all = NSMenuItem("All Pages") { [weak self] in self?.showAllPages() }
         all.state = showsAllPages ? .on : .off
         menu.addItem(all)
@@ -680,6 +716,17 @@ final class CanvasView: NSView {
         menu.addItem(previous)
         return menu
     }
+
+    /// A page being worked on now: a small dot in the session's working color.
+    private static let activeMark: NSImage = {
+        let image = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.sessionWorking.setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
+            return true
+        }
+        image.accessibilityDescription = "Being worked on"
+        return image
+    }()
 
     /// What the strip says beside its chat: "Canvas · Connections".
     var stripLabel: String {
@@ -1496,12 +1543,12 @@ final class PageCard: NSView {
     private let current: Bool
     private var thumbs: [NSImageView] = []
 
-    init(page: CanvasBoard.Page, board: CanvasBoard, current: Bool) {
+    init(page: CanvasBoard.Page, board: CanvasBoard, current: Bool, updated: Date? = nil) {
         self.current = current
         super.init(frame: NSRect(origin: .zero, size: Self.size))
         wantsLayer = true
         layer?.cornerRadius = 10
-        let title = NSTextField(labelWithAttributedString: CanvasView.pageSummary(page, board: board))
+        let title = NSTextField(labelWithAttributedString: CanvasView.pageSummary(page, board: board, updated: updated))
         title.lineBreakMode = .byTruncatingTail
         title.frame = NSRect(x: 16, y: 14, width: Self.size.width - 32, height: 20)
         addSubview(title)

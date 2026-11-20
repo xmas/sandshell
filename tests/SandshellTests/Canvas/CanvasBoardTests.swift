@@ -110,6 +110,41 @@ struct CanvasBoardTests {
         #expect(layout.frames["f2"] == CGRect(x: 100 + gap, y: top, width: 100, height: 50))
     }
 
+    @Test func aPageIsAsOldAsItsFirstFileAndAsNewAsItsLatest() throws {
+        let board = try parse("""
+            {"pages": [{"id": "p", "title": "P", "designs": [{"title": "A", "screens": [
+              {"id": "a1", "file": "a1.html"}, {"id": "a2", "file": "a2.html"}, {"id": "web", "url": "http://localhost:3000/"}]}]}]}
+            """)
+        let t = Date(timeIntervalSince1970: 1_000)
+        let dates = board.dates(of: board.pages[0]) { url in
+            url.lastPathComponent == "a1.html" ? (t, t.addingTimeInterval(50)) : (t.addingTimeInterval(10), t.addingTimeInterval(20))
+        }
+        #expect(dates.created == t && dates.updated == t.addingTimeInterval(50))
+    }
+
+    @Test(arguments: [(CanvasBoard.PageOrder.updated, ["b", "a", "c"]), (.created, ["a", "b", "c"]), (.board, ["a", "b", "c"])])
+    func pagesSortNewestFirstOrAsTheyAre(order: CanvasBoard.PageOrder, expected: [String]) throws {
+        let board = try parse(#"{"pages": [{"id": "a", "title": "A", "designs": []}, {"id": "b", "title": "B", "designs": []}, {"id": "c", "title": "C", "designs": []}]}"#)
+        let t = Date(timeIntervalSince1970: 1_000)
+        let dates: [String: (created: Date?, updated: Date?)] = [
+            "a": (t.addingTimeInterval(30), t.addingTimeInterval(40)),
+            "b": (t.addingTimeInterval(20), t.addingTimeInterval(90)),
+            "c": (nil, nil),   // no files: last
+        ]
+        #expect(board.pages(in: order, dates: dates).map(\.id) == expected)
+    }
+
+    @Test func anIdNamesAScreenADesignOrAPage() throws {
+        let board = try parse("""
+            {"pages": [{"id": "p", "title": "P", "designs": [
+              {"id": "a", "title": "A", "screens": [{"id": "a1", "file": "a1.html"}, {"id": "a2", "file": "a2.html"}]}]}]}
+            """)
+        #expect(board.place("a2")! == ("p", "a2"))
+        #expect(board.place("a")! == ("p", "a1"))
+        #expect(board.place("p")! == ("p", nil))
+        #expect(board.place("nope") == nil)
+    }
+
     @Test func aLongRowOfOptionsWraps() throws {
         let designs = (1...6).map { #"{"title": "Option \#($0)", "file": "o\#($0).html", "width": 1440, "height": 900}"# }
         let board = try parse(#"{"pages": [{"id": "p", "title": "P", "designs": [\#(designs.joined(separator: ","))]}]}"#)

@@ -487,6 +487,17 @@ struct CanvasPagesTests {
         #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "b2")
     }
 
+    @Test func aLinkToAPageOrADesignShowsIt() throws {
+        let (canvas, window, folder) = try canvas()
+        defer { close(canvas, window, folder) }
+        canvas.reveal("connections")
+        #expect(canvas.pageID == "connections" && canvas.stepIndex == nil, "a page: the whole page")
+        canvas.reveal("b")
+        #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "b1", "a design: its first screen")
+        canvas.reveal("p2")
+        #expect(canvas.pageID == "people", "a screen on another page: that page")
+    }
+
     @Test func theBarsMenuOpensTheShownDesignAndListsTheOtherPages() throws {
         let (canvas, window, folder) = try canvas()
         defer { close(canvas, window, folder) }
@@ -503,6 +514,28 @@ struct CanvasPagesTests {
         #expect(goTo[1].submenu?.items.map(\.title) == ["A · A connection picked", "B · A route picked"])
         #expect(goTo[0].submenu?.items.map(\.title) == ["A · Who is who", "B · Keeping up"], "one-screen designs: an item each")
         #expect(canvas.pagesMenu().items.filter { $0.state == .on }.map(\.title) == ["Connections"])
+    }
+
+    @Test func thePageMenuSaysWhenEachChangedAndMarksTheOneBeingWorkedOn() throws {
+        let suite = "canvas-order-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        CanvasView.pageOrderDefaults = defaults
+        defer { CanvasView.pageOrderDefaults = .standard; defaults.removePersistentDomain(forName: suite) }
+        let (canvas, window, folder) = try canvas()
+        defer { close(canvas, window, folder) }
+        // a.html (every screen's file) was just written: both pages changed now.
+        let menu = canvas.pagesMenu(now: Date().addingTimeInterval(5))
+        let pages = menu.items.filter { $0.action != nil && ["People", "Connections"].contains($0.title) }
+        #expect(pages.map(\.title) == ["People", "Connections"], "newest first, ties in the canvas's order")
+        #expect(pages.allSatisfy { $0.image != nil }, "changed just now: being worked on")
+        #expect(pages.first { $0.title == "Connections" }?.badge?.stringValue?.hasPrefix("2 designs · 5 screens · ") == true)
+        let later = canvas.pagesMenu(now: Date().addingTimeInterval(3600))
+        #expect(later.items.filter { $0.image != nil && $0.title == "People" }.isEmpty, "an hour on, not any more")
+        let sort = try #require(menu.items.first { $0.title == "Sort By" }?.submenu)
+        #expect(sort.items.map(\.title) == ["Last Updated", "Date Created", "Canvas Order"])
+        #expect(sort.items.filter { $0.state == .on }.map(\.title) == ["Last Updated"])
+        sort.items[2].target.map { _ = ($0 as AnyObject).perform(sort.items[2].action) }
+        #expect(CanvasView.pageOrder == .board)
     }
 
     @Test func allPagesShowsACardEachAndOneOpensItsPage() throws {

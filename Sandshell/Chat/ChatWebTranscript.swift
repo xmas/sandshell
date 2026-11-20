@@ -302,10 +302,24 @@ final class ChatWebTranscript: NSView {
         case "showArtboard":
             guard let strip = artboardStrip else { break }
             onShowArtboard?(strip.board, body["id"] as? String)
+        case "showCanvas":
+            // A canvas:// link in a reply: the workspace's board by its folder's name.
+            guard let root = boardRoot, let name = body["board"] as? String, let folder = Self.board(named: name, root: root)
+            else { break }
+            onShowArtboard?(folder, body["id"] as? String)
         default:
             return (nil, "Not a command: \(name)")
         }
         return ok()
+    }
+
+    /// A board in the workspace by its folder's name (`.sandshell/canvas/<name>`),
+    /// if it's one: a plain name, and a board.json in it.
+    static func board(named name: String, root: URL) -> URL? {
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/") else { return nil }
+        let folder = CanvasBoard.boardsFolder(root: root).appending(path: name, directoryHint: .isDirectory)
+        return FileManager.default.fileExists(atPath: folder.appending(path: CanvasBoard.fileName).path(percentEncoded: false))
+            ? folder : nil
     }
 
     /// The page's files, and the transcript's images at the addresses the page uses.
