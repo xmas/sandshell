@@ -669,13 +669,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌘⌥N / File ▸ Open Folder… — the Open palette, ready for a path.
     @MainActor @objc func openFolder(_ sender: Any?) { showOpenPalette(query: "~/") }
 
-    /// The setup wizard (folder, look, mounts, kits), starting at `folder`:
+    /// The setup sheet (folder, how it runs, mounts, kits, look), starting at `folder`:
     /// the palette's ⌘↩ on a folder never opened.
     @MainActor func showSetup(folder: URL? = nil) {
         if let setup = setupWindow, isUp(setup), folder == nil { return setup.present() }
         setupWindow?.close()
-        let wc = SetupWindowController(welcome: false, folder: folder, onCreate: { [weak self] url, profile, policy, kits in
-            self?.createWorkspace(url, profile: profile, policy: policy, kits: kits, makeDefault: false)
+        let wc = SetupWindowController(welcome: false, folder: folder, onCreate: { [weak self] url, profile, policy, kits, runner in
+            self?.createWorkspace(url, profile: profile, policy: policy, kits: kits, makeDefault: false, runner: runner)
         })
         setupWindow = wc
         wc.present()
@@ -692,8 +692,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let welcome = welcomeWindow, isUp(welcome) { return welcome.present() }
         let wc = SetupWindowController(
             welcome: true,
-            onCreate: { [weak self] url, profile, policy, kits in
-                self?.createWorkspace(url, profile: profile, policy: policy, kits: kits, makeDefault: true)
+            onCreate: { [weak self] url, profile, policy, kits, runner in
+                self?.createWorkspace(url, profile: profile, policy: policy, kits: kits, makeDefault: true, runner: runner)
             },
             onDefault: { [weak self] in self?.createWorkspaceDefault() })
         welcomeWindow = wc
