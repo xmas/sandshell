@@ -335,8 +335,10 @@ details[open] > summary::after { transform: rotate(90deg); }
 .transcript-only .item.text code, .transcript-only .item.text pre { font-family: var(--mono); }
 .transcript-only .user .bubble { font-family: var(--message-font, var(--font)); }
 .transcript-only .item { position: relative; }
+/* Above the reply, not over its first line: you're reading the row you hover.
+   (Touching its top, so the pointer can move onto it without letting go.) */
 .transcript-only .actions {
-  position: absolute; top: -12px; right: 0; display: none; gap: 2px; padding: 2px;
+  position: absolute; bottom: calc(100% - 2px); right: 0; display: none; gap: 2px; padding: 2px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
 }
 .transcript-only .item:hover > .actions { display: flex; }

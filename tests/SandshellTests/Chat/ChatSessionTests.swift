@@ -406,6 +406,29 @@ struct ChatWebTranscriptTests {
         #expect(ChatWebTranscript.board(named: "..", root: root) == nil && ChatWebTranscript.board(named: "missing", root: root) == nil)
     }
 
+    @Test func atTheEndItStaysAtTheEndAsWhatsThereGrows() async throws {
+        for i in 0..<40 { session.debugApply(chunk("Line \(i) of a long chat", messageID: "fill\(i)")) }
+        let (web, window) = try await showing()
+        defer { window.orderOut(nil); window.close() }
+        #expect(try await transcript(web, contains: "Line 39"))
+        func gap() async throws -> Double {
+            try await web.webView.evaluateJavaScript(
+                "(() => { const t = document.getElementById('transcript'); return t.scrollHeight - t.scrollTop - t.clientHeight })()") as? Double ?? -1
+        }
+        let grow = "(() => { const last = [...document.querySelectorAll('#transcript > .item')].pop(); const d = document.createElement('div'); d.style.height = '900px'; last.append(d); return true })()"
+        try await Task.sleep(for: .milliseconds(300))
+        // A pasted picture loading, a long message unfolding: the last item grows after it's drawn.
+        _ = try await web.webView.evaluateJavaScript(grow)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try await gap() < 5, "still at the end")
+        // Scrolled up: it's left where you are.
+        _ = try await web.webView.evaluateJavaScript("(() => { const t = document.getElementById('transcript'); t.scrollTop = 0; t.dispatchEvent(new Event('scroll')); return true })()")
+        try await Task.sleep(for: .milliseconds(100))
+        _ = try await web.webView.evaluateJavaScript(grow)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try await web.webView.evaluateJavaScript("document.getElementById('transcript').scrollTop") as? Double == 0)
+    }
+
     @Test func aHiddenChatSkipsUpdatesAndCatchesUpWhenShown() async throws {
         let (web, window) = try await showing()
         defer { window.orderOut(nil); window.close() }

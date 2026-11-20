@@ -253,6 +253,7 @@ function resetTranscript() {
   state.nodes = new Map();
   state.status = null;
   state.omitted = 0;
+  itemSizes.disconnect();
   el.transcript.replaceChildren();
   el.cards.replaceChildren();
   delete el.cards.dataset.key;   // emptied: the same card must be drawn again
@@ -270,7 +271,7 @@ function applyPatch(p) {
     const old = state.nodes.get(a.id);
     const node = renderItem(item);
     state.nodes.set(a.id, node);
-    if (old) old.replaceWith(node);
+    if (old) { itemSizes.unobserve(old); old.replaceWith(node); }
   }
   for (const item of p.upserts) {
     if (!state.items.has(item.id) && !p.order) state.order.push(item.id);
@@ -278,12 +279,12 @@ function applyPatch(p) {
     const old = state.nodes.get(item.id);
     const node = renderItem(item);
     state.nodes.set(item.id, node);
-    if (old) old.replaceWith(node);
+    if (old) { itemSizes.unobserve(old); old.replaceWith(node); }
   }
   if (p.order) {
     state.order = p.order;
     const keep = new Set(p.order);
-    for (const id of [...state.items.keys()]) if (!keep.has(id)) { state.items.delete(id); state.nodes.get(id)?.remove(); state.nodes.delete(id); settledReplies.delete(id); }
+    for (const id of [...state.items.keys()]) if (!keep.has(id)) { state.items.delete(id); const gone = state.nodes.get(id); if (gone) { itemSizes.unobserve(gone); gone.remove(); } state.nodes.delete(id); settledReplies.delete(id); }
   }
   // Put every node in order (cheap: only moves what's out of place). A turn's
   // artboard strip, after its last item, is stepped over, not displaced: the
@@ -309,6 +310,7 @@ function applyPatch(p) {
 
 function renderAll(scroll) {
   settledReplies.clear();
+  itemSizes.disconnect();
   const nodes = [];
   if (state.omitted > 0) {
     const o = document.createElement("div");
@@ -339,6 +341,9 @@ function renderAll(scroll) {
   if (scroll) scrollToBottom();
 }
 
+// Each item's size, to keep the end in view as items grow (`pinned`, below).
+const itemSizes = new ResizeObserver(() => keepAtEnd());
+
 function nearBottom() {
   const t = el.transcript;
   return t.scrollHeight - t.scrollTop - t.clientHeight < 120;
@@ -352,6 +357,7 @@ function renderItem(item) {
   const div = buildItem(item);
   if (transcriptOnly) decorate(item, div);
   if (div.querySelector(".bubble.folded")) requestAnimationFrame(() => unfoldIfShort(div));
+  itemSizes.observe(div);
   return div;
 }
 
@@ -1651,12 +1657,14 @@ function setUpTranscript() {
 
 // ---------- Start ----------
 
-// The window (or phone) changed size: what was at the end stays at the end.
-{
-  let pinned = true;
-  el.transcript.addEventListener("scroll", () => { pinned = nearBottom(); }, { passive: true });
-  new ResizeObserver(() => { if (pinned) el.transcript.scrollTop = el.transcript.scrollHeight; }).observe(el.transcript);
-}
+// At the end, the transcript stays at the end: when the window (or phone)
+// changes size, and when what's in it grows after it's drawn — a pasted
+// image loading, a long message unfolding, a reply streaming in. Scrolling
+// up lets go; scrolling back to the end takes hold again.
+let pinned = true;
+el.transcript.addEventListener("scroll", () => { pinned = nearBottom(); }, { passive: true });
+function keepAtEnd() { if (pinned) el.transcript.scrollTop = el.transcript.scrollHeight; }
+new ResizeObserver(keepAtEnd).observe(el.transcript);
 
 (async () => {
   if (transcriptOnly) setUpTranscript();
