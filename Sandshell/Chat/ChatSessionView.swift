@@ -35,6 +35,15 @@ final class ChatSessionView: NSView {
     /// Takes a finished plan down after a moment.
     private var planHide: Task<Void, Never>?
     private let permissionBar = NSStackView()
+    /// How the start's going, when it's slow or failed (`ChatStartDetailsView`).
+    private lazy var startDetails: NSView = {
+        let host = NSHostingView(rootView: ChatStartDetailsView(session: session) {
+            NSApp.sendAction(#selector(AppDelegate.showSandshellLog(_:)), to: nil, from: nil)
+        })
+        host.isHidden = true
+        return host
+    }()
+    private var startDetailsTimer: Task<Void, Never>?
     private let permissionLabel = NSTextField(wrappingLabelWithString: "")
     private let permissionButtons = NSStackView()
     /// The controls under the composer.
@@ -288,7 +297,7 @@ final class ChatSessionView: NSView {
         updatePieces()
 
         // Permission bar + composer stack: a hidden bar collapses (no blank band).
-        let bottom = NSStackView(views: [permissionBar, planView, queuedView, composer])
+        let bottom = NSStackView(views: [permissionBar, startDetails, planView, queuedView, composer])
         bottomStack = bottom
         bottom.orientation = .vertical
         bottom.alignment = .width
@@ -382,10 +391,15 @@ final class ChatSessionView: NSView {
             if self.emptyModel.phase != phase { self.emptyModel.phase = phase }
             if case .starting = phase {} else { self.showEmptyState(self.session.items.isEmpty) }
             self.showPhase(phase)
+            self.updateStartDetails(phase)
         }.store(in: &bag)
         // Usage (and, for Claude, the model it answered with) → the readout.
         session.$usage.dropFirst().sink { [weak self] _ in
             Task { [weak self] in self?.showUsage() }
+        }.store(in: &bag)
+        // What Claude's defaults turn out to be (the adapter says as it starts).
+        session.$defaultModelTitle.combineLatest(session.$agentEffort).dropFirst().sink { [weak self] _, _ in
+            Task { [weak self] in self?.showUsage(rereading: false) }
         }.store(in: &bag)
         session.$modes.combineLatest(session.$currentMode).sink { [weak self] modes, current in
             guard let self else { return }
@@ -485,6 +499,27 @@ final class ChatSessionView: NSView {
             composer.setEnabled(false)
         }
         statusLabel.toolTip = statusLabel.stringValue.isEmpty ? nil : statusLabel.stringValue
+    }
+
+    // MARK: A slow or failed start
+
+    /// The start's steps show once it's been starting 8 s (a quick start
+    /// shows nothing), and stay if it fails before it was ever ready.
+    private func updateStartDetails(_ phase: ChatSession.Phase) {
+        startDetailsTimer?.cancel()
+        switch phase {
+        case .starting:
+            startDetails.isHidden = true
+            startDetailsTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self, self.session.phase == .starting else { return }
+                self.startDetails.isHidden = false
+            }
+        case .closed:
+            startDetails.isHidden = session.startedOnce || session.startSteps.isEmpty
+        case .ready, .running:
+            startDetails.isHidden = true
+        }
     }
 
     // MARK: MCP

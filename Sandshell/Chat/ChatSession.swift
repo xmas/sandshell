@@ -172,8 +172,45 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     @Published private(set) var currentModel: String?
     /// Context window fill and session cost, from `usage_update`.
     @Published private(set) var usage: Usage?
+    /// What happened as the chat started, step by step: shown when it's slow
+    /// to start or doesn't (`ChatStartDetailsView`), so a stuck start says
+    /// where it's stuck and what sbx says, not just "Starting…".
+    struct StartStep: Equatable, Identifiable, Sendable {
+        let id = UUID()
+        let at: Date
+        let text: String
+        var detail: String?
+        var isError = false
+    }
+    @Published private(set) var startSteps: [StartStep] = []
+    /// When the start being described began; whether it got as far as ready.
+    private(set) var startBegan: Date?
+    @Published private(set) var startedOnce = false
+
+    private func step(_ text: String, detail: String? = nil, error: Bool = false) {
+        guard startSteps.count < 80 else { return }
+        startSteps.append(StartStep(at: .now, text: text, detail: detail, isError: error))
+    }
+
+    /// The steps as text, for Copy Details.
+    var startDetails: String {
+        let began = startBegan ?? startSteps.first?.at ?? .now
+        let lines = startSteps.map { s in
+            let t = String(format: "+%5.1fs", s.at.timeIntervalSince(began))
+            return "\(t)  \(s.isError ? "✗ " : "")\(s.text)" + (s.detail.map { "\n         \($0)" } ?? "")
+        }
+        return (["\(title) in “\(containerName)” at \(workdir)"] + lines).joined(separator: "\n")
+    }
+
     /// The model the agent last answered with (the adapter's `_claude/model`).
     private(set) var liveModel: String?
+    /// The effort Claude is using, as the adapter says (its effort option).
+    @Published private(set) var agentEffort: String?
+    /// What Claude's defaults are here, as the adapter first said: the effort
+    /// it chose itself (before the workspace's), and the model it picks for
+    /// "Default" — so neither ever shows as just "Default".
+    private(set) var defaultEffort: String?
+    @Published private(set) var defaultModelTitle: String?
     /// The workspace's model and effort this agent was launched with (Claude).
     let launchModel: String?
     private(set) var launchEffort: String?
@@ -355,6 +392,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     func start() {
         guard !isClosed else { return }
         launchError = nil
+        startBegan = .now
+        startSteps = []
+        startedOnce = false
         stopped = false   // a reload after a stopped turn replays every reply
         if let unavailable {
             notice(unavailable, isError: true)
@@ -375,6 +415,14 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         // wrote to a conversation can load a stale copy of it.
         let spare = resumeID == nil && launchOverride == nil && macLaunch == nil ? ACPSparePool.shared.claim(args) : nil
         let conn: ACPConnection
+        if let mac = macLaunch {
+            step("Starting \(agent.rawValue) on this Mac", detail: ([mac.executable] + mac.arguments).joined(separator: " "))
+        } else if spare != nil {
+            step("Took the warm \(agent.rawValue) agent already running in “\(containerName)”")
+        } else {
+            step("Launching \(agent.rawValue) in “\(containerName)” with sbx exec",
+                 detail: "sbx " + args.prefix(4).joined(separator: " ") + (args.count > 4 ? " …" : ""))
+        }
         if let mac = macLaunch {
             conn = ACPConnection(executable: mac.executable, arguments: mac.arguments,
                                  environment: mac.environment, directory: mac.directory)
@@ -414,11 +462,14 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 try? await Task.sleep(for: .seconds(10))
                 waited += 10
                 guard let self, let conn, self.connection === conn, self.phase == .starting else { return }
+                // Nothing from inside the sandbox yet: ask sbx what it sees.
+                if waited == 20, !self.launchSeen { Task { await self.checkSandbox() } }
                 // Not even the launch script's first line: `sbx exec` never got
                 // in (seen right after a sandbox's kit setup). Try once more.
                 if waited == 50, !self.launchSeen, self.stuckLaunchRetries == 0 {
                     self.stuckLaunchRetries += 1
                     Log.error(.sbx, "chat: sbx exec into “\(self.containerName)” hasn't started; launching again")
+                    self.step("sbx exec hasn’t got into “\(self.containerName)” after 50 s: launching again", error: true)
                     self.pumpTask?.cancel()
                     self.connection = nil
                     conn.terminate()
@@ -432,6 +483,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             }
             guard let self, let conn, self.connection === conn, self.phase == .starting else { return }
             Log.error(.sbx, "chat: \(self.agent.rawValue) agent didn't answer; giving up on it")
+            self.step("No answer from the agent in \(waited / 60) minutes: giving up", error: true)
             self.launchError = "The agent didn’t start (no answer in \(waited / 60) minutes)."
             conn.terminate()
         }
@@ -440,8 +492,14 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         }
         Task {
             do {
-                if spare == nil { _ = try await conn.request("initialize", Self.initializeParams) }
+                if spare == nil {
+                    step("Waiting for the agent to answer (initialize)")
+                    _ = try await conn.request("initialize", Self.initializeParams)
+                    step("The agent answered")
+                }
+                step(resumeID == nil ? "Starting a new conversation" : "Opening the conversation")
                 let result = try await openSession(conn)
+                step("The conversation is open")
                 applyModes(result["modes"])
                 // A new conversation on this Mac says where it runs, for your first few.
                 if runsOnMac, sessionID != resumeID, Self.takeMacIntro() { notice(Self.macIntro(folder: workdir), isError: false) }
@@ -484,6 +542,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 Log.info(.sbx, String(format: "chat: %@ ready %.1fs after launch%@", agent.rawValue,
                                       Date.now.timeIntervalSince(launchedAt), spare != nil ? " (warm)" : ""))
                 if reattached { Log.info(.sbx, "chat: took up \(agent.rawValue) agent left running\(heldTurn ? ", mid-turn" : "")") }
+                step(String(format: "Ready (%.1f s)", Date.now.timeIntervalSince(launchedAt)))
+                startedOnce = true
                 // Its turn ending sends what's queued (`phase`).
                 phase = heldTurn ? .running : .ready
                 warmSpare()
@@ -502,8 +562,36 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                     canReconnect = true
                     phase = .closed("Agent failed to start: \(launchError ?? error.localizedDescription)")
                 }
+                step("It didn’t start", detail: launchError ?? error.localizedDescription, error: true)
                 connection?.terminate()
             }
+        }
+    }
+
+    /// The launch has said nothing from inside the sandbox: what does sbx see?
+    /// Whether it lists the sandbox running, and whether a plain `sbx exec`
+    /// gets in (one that doesn't is a sandbox not letting new sessions in).
+    private func checkSandbox() async {
+        step("Nothing from inside “\(containerName)” yet: asking sbx")
+        do {
+            let boxes = try await SbxClient.shared.list()
+            if let box = boxes.first(where: { $0.name == containerName }) {
+                step("sbx ls: “\(containerName)” is \(box.status)", error: !box.isRunning)
+            } else {
+                step("sbx ls doesn’t list “\(containerName)”", error: true)
+            }
+        } catch {
+            step("sbx ls failed", detail: error.localizedDescription, error: true)
+            return
+        }
+        guard phase == .starting, !launchSeen else { return }
+        let began = Date.now
+        if await SbxClient.shared.exec(inSandbox: containerName, script: "echo ok") != nil {
+            step(String(format: "A plain sbx exec into “%@” got in (%.1f s)", containerName, Date.now.timeIntervalSince(began)))
+        } else {
+            step("A plain sbx exec into “\(containerName)” didn’t get in either (20 s)",
+                 detail: "The sandbox isn’t letting new sessions in. Restart it from the sandbox menu (Restart), or run sbx stop \(containerName), then Reconnect.",
+                 error: true)
         }
     }
 
@@ -1669,13 +1757,20 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         case .stderr(let line):
             Log.info(.sbx, "chat[acp]: \(line)")
             if line == SbxCommand.extrasMarker { hasExtras = true; return }
-            if line == SbxCommand.launchMarker { launchSeen = true; return }
+            if line == SbxCommand.launchMarker {
+                launchSeen = true
+                step("The launch script is running in the sandbox")
+                return
+            }
             if line.hasPrefix("sandshell: ") { launchError = String(line.dropFirst("sandshell: ".count)) }
+            // What the agent (or sbx) says while it starts.
+            if phase == .starting { step(line, error: line.hasPrefix("sandshell: ") || line.lowercased().contains("error")) }
         case .closed(let status):
             permission = nil; waitingPermissions = []
             question = nil; waitingQuestions = []
             if case .closed = phase { return }   // already explained (e.g. not signed in)
             let wasUp = phase == .ready || phase == .running
+            if !wasUp { step("The agent’s process ended (\(status))", detail: launchError, error: true) }
             canReconnect = true
             if let launchError {
                 phase = .closed(launchError.prefix(1).uppercased() + launchError.dropFirst())

@@ -261,3 +261,63 @@ private struct Keycap: View {
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.14)))
     }
 }
+
+/// How a chat's start went, step by step, above the composer while the start
+/// is slow (8 s and more) or once it's failed: where it's got to, what the
+/// agent and sbx said, what to do. Copy Details puts it on the pasteboard.
+struct ChatStartDetailsView: View {
+    @ObservedObject var session: ChatSession
+    var onShowLog: () -> Void
+    @State private var copied = false
+
+    private var failed: Bool { if case .closed = session.phase { true } else { false } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: failed ? "exclamationmark.triangle.fill" : "hourglass")
+                    .foregroundStyle(failed ? Color.red : Color.orange)
+                Text(failed ? "\(session.title) didn’t start" : "\(session.title) is taking a while to start")
+                    .font(.role(.bodyEmphasis))
+                Spacer()
+                Button(copied ? "Copied" : "Copy Details") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(session.startDetails, forType: .string)
+                    copied = true
+                }
+                Button("Show Log", action: onShowLog)
+            }
+            ScrollViewReader { scroller in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(session.startSteps) { step in row(step).id(step.id) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 150)
+                .onChange(of: session.startSteps.last?.id) { _, last in
+                    if let last { scroller.scrollTo(last, anchor: .bottom) }
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.1)))
+        .accessibilityIdentifier("chat-start-details")
+    }
+
+    private func row(_ step: ChatSession.StartStep) -> some View {
+        let began = session.startBegan ?? step.at
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(String(format: "+%.1fs", step.at.timeIntervalSince(began)))
+                .font(.role(.code)).foregroundStyle(.secondary)
+                .frame(width: 56, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(step.text).font(.role(.meta)).foregroundStyle(step.isError ? Color.red : Color.primary)
+                if let detail = step.detail {
+                    Text(detail).font(.role(.code)).foregroundStyle(.secondary)
+                }
+            }
+            .textSelection(.enabled)
+        }
+    }
+}
