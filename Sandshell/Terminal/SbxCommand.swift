@@ -156,7 +156,7 @@ enum SbxCommand {
 
     /// In-container program for an agent kind (`shell` → an interactive bash).
     /// When `resumeID` is set for claude, resume that prior conversation.
-    private static func program(for agent: AgentKind, resumeID: String?, claude: ClaudeOptions?) -> String {
+    static func program(for agent: AgentKind, resumeID: String?, claude: ClaudeOptions?) -> String {
         switch agent {
         case .shell: return "bash"
         case .claude:

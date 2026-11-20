@@ -1583,16 +1583,17 @@ final class TerminalStackController: NSViewController {
 
         // Holds the pane until the terminal is up (its exit handler holds it weakly).
         Task { [self] in
-            if controller.runsOnMac {
-                // Terminals on the Mac runner aren't there yet (xmas-sandshell-58g3.6).
+            // The Mac runner: the agent in your login shell here, no sandbox to bring up.
+            let onMac = controller.runsOnMac
+            if onMac, !session.agent.isBuiltin {
                 pending.remove(id)
                 SbxClient.launchSettled(id)
-                surfaces.launchFailures[id] = "This folder runs its agents on this Mac, and Terminal mode doesn’t run on the "
-                    + "Mac yet: switch back to Chat, or run them in a sandbox (Settings ▸ General ▸ This Folder)."
+                surfaces.launchFailures[id] = "\(session.agent.displayName) is a custom agent from a kit, so it only runs in "
+                    + "a sandbox, and this folder runs its agents on this Mac (Settings ▸ General ▸ This Folder)."
                 surfaces.onLaunched(id)
                 return
             }
-            let containerName = await controller.ensureContainerReady(for: session.containerAgentKind)
+            let containerName = onMac ? MacAgent.placeName : await controller.ensureContainerReady(for: session.containerAgentKind)
             // The hold is for the launch itself, however long the sandbox took;
             // once the terminal's there, finding its exec ends it.
             SbxClient.launchBegan(id)
@@ -1610,7 +1611,7 @@ final class TerminalStackController: NSViewController {
             // The session may have been closed while the container came up.
             guard controller.session(id: id) != nil, terminals[id] == nil else { return }
             // Leftovers from a crash/kill would share this conversation.
-            await reapLeftovers(id, in: containerName)
+            if !onMac { await reapLeftovers(id, in: containerName) }
 
             Log.info(.workspace, "launching \(session.agent.rawValue) terminal in “\(containerName)” at \(session.workdir)\(resumeID.map { " (resume \($0))" } ?? "")")
             // Claude: model/effort choice + the status feed (model/context/cost readout).
@@ -1624,25 +1625,31 @@ final class TerminalStackController: NSViewController {
                     statusScriptPath: script?.path(percentEncoded: false),
                     statusDir: script == nil ? nil : ClaudeStatusFeed.statusDir(root: root).path,
                     sessionID: id.uuidString,
-                    sbxProxyAuth: controller.claudeAccount == nil ? await SbxClient.shared.hasAnthropicSecret(sandbox: containerName) : false)
+                    sbxProxyAuth: controller.claudeAccount == nil && !onMac
+                        ? await SbxClient.shared.hasAnthropicSecret(sandbox: containerName) : false)
             }
             // Right before the terminal starts, so fewer other execs can show up beside its own.
-            await runtime.prepareLaunch(id, containerName: containerName)
+            if !onMac { await runtime.prepareLaunch(id, containerName: containerName) }
             // Closed meanwhile (window, session), or started by another launch.
             guard !surfaces.isTornDown, controller.session(id: id) != nil, terminals[id] == nil else { return }
+            // Paths as the agent sees them: the Mac's own on the Mac runner.
+            let agentPath = { [controller] (path: String) in
+                onMac ? path : controller.sandboxWorkdir(path, agent: session.containerAgentKind)
+            }
             let terminal = TerminalSession(
                 sessionID: id, containerName: containerName, agent: session.agent,
-                workdir: controller.sandboxWorkdir(session.workdir, agent: session.containerAgentKind),
+                workdir: agentPath(session.workdir),
                 theme: controller.theme,
                 resumeID: resumeID,
                 claude: claudeOptions,
-                notifyDir: controller.sandboxWorkdir(AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false),
-                                                     agent: session.containerAgentKind),
-                home: controller.launchHome(for: session.containerAgentKind).path(percentEncoded: false))
+                notifyDir: agentPath(AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false)),
+                home: controller.launchHome(for: session.containerAgentKind).path(percentEncoded: false),
+                macScript: onMac,
+                claudeConfigDir: onMac && controller.claudeAccount != nil
+                    ? controller.claudeHome.appending(path: ".claude").path(percentEncoded: false) : nil)
             // Not this pane's: the terminal moves to whichever pane shows it.
             if session.agent == .claude {
-                surfaces.watchFolderTrust(id, workdir: controller.sandboxWorkdir(session.workdir, agent: session.containerAgentKind),
-                                          terminal: terminal)
+                surfaces.watchFolderTrust(id, workdir: agentPath(session.workdir), terminal: terminal)
             }
             terminal.onProcessExit = { [weak surfaces = self.surfaces] in surfaces?.runtime.terminalDidExit(id) }
             // A file link opens in Files, as a chat's do — never in its default app.
@@ -1651,6 +1658,8 @@ final class TerminalStackController: NSViewController {
             }
             addTerminalView(terminal.view)
             terminals[id] = terminal
+            // No `sbx exec` to find on the Mac: it's up now.
+            if onMac { SbxClient.launchSettled(id) }
             runtime.terminalStarted(id)
             runtime.startTracking(session, resumeID: resumeID, launchTag: terminal.tag.pairs[1])
 

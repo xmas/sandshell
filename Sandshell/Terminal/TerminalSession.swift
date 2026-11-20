@@ -209,6 +209,9 @@ final class TerminalSession {
     private let controller: TerminalController
     private let scriptURL: URL
     private let containerName: String
+    /// It runs on this Mac (the Mac runner): no `sbx exec`, nothing to reap
+    /// in a sandbox (closing the PTY ends it).
+    let runsOnMac: Bool
     /// The env tags this launch's processes in the sandbox carry.
     let tag: SbxCommand.ProcessTag
     private let theme: ThemeController
@@ -226,17 +229,23 @@ final class TerminalSession {
          resumeID: String? = nil,
          claude: SbxCommand.ClaudeOptions? = nil,
          notifyDir: String? = nil,
-         home: String = NSHomeDirectory()) {
+         home: String = NSHomeDirectory(),
+         macScript: Bool = false,
+         claudeConfigDir: String? = nil) {
         self.sessionID = sessionID
         self.theme = theme
         self.containerName = containerName
         let tag = SbxCommand.ProcessTag(session: sessionID)
         self.tag = tag
 
-        let sbxPath = PathFixer.sbxPath()
-        let body = SbxCommand.sessionScript(
+        // On the Mac runner: the agent in your login shell, in its folder
+        // (the caller checked it can run there).
+        let mac = macScript ? MacAgent.terminalScript(agent: agent, workdir: workdir, resumeID: resumeID, claude: claude,
+                                                      tag: tag, notifyDir: notifyDir, claudeConfigDir: claudeConfigDir) : nil
+        runsOnMac = mac != nil
+        let body = mac ?? SbxCommand.sessionScript(
             containerName: containerName, workdir: workdir, agent: agent,
-            sbxPath: sbxPath, home: home, resumeID: resumeID, claude: claude, tag: tag, notifyDir: notifyDir)
+            sbxPath: PathFixer.sbxPath(), home: home, resumeID: resumeID, claude: claude, tag: tag, notifyDir: notifyDir)
 
         let scriptURL = Self.writeScript(body)
         self.scriptURL = scriptURL
@@ -381,7 +390,7 @@ final class TerminalSession {
         if let zoomObserver { NotificationCenter.default.removeObserver(zoomObserver) }   // a block observer stays until removed
         zoomObserver = nil
         try? FileManager.default.removeItem(at: scriptURL)
-        SbxClient.reapSessionProcesses(container: containerName, match: tag.pairs[1])
+        if !runsOnMac { SbxClient.reapSessionProcesses(container: containerName, match: tag.pairs[1]) }
     }
 }
 

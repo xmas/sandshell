@@ -82,6 +82,37 @@ enum MacAgent {
         return Launch(executable: node, arguments: [wrapper], environment: env, directory: workdir)
     }
 
+    /// A terminal session's launch script on this Mac (Terminal mode on the
+    /// Mac runner): the agent in your login shell, in its folder, as
+    /// `SbxCommand.program` spells it (resume, model, effort, the status
+    /// feed); `shell` is the login shell itself. Nil for a custom kit agent,
+    /// which only its sandbox has.
+    static func terminalScript(agent: AgentKind, workdir: String, resumeID: String? = nil,
+                               claude: SbxCommand.ClaudeOptions? = nil, tag: SbxCommand.ProcessTag? = nil,
+                               notifyDir: String? = nil, claudeConfigDir: String? = nil) -> String? {
+        guard agent.isBuiltin else { return nil }
+        let q = SbxCommand.shellQuote
+        var env: [(String, String)] = []
+        if let claudeConfigDir { env.append(("CLAUDE_CONFIG_DIR", claudeConfigDir)) }
+        if let dir = claude?.statusDir, let sid = claude?.sessionID {
+            env += [("SANDSHELL_STATUS_DIR", dir), ("SANDSHELL_SESSION_ID", sid)]
+        }
+        for pair in tag?.pairs ?? [] {
+            let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            if kv.count == 2 { env.append((kv[0], kv[1])) }
+        }
+        if let notifyDir { env.append(("SANDSHELL_NOTIFY_DIR", notifyDir)) }
+        let run = agent == .shell
+            ? #"exec "${SHELL:-/bin/zsh}" -l"#
+            : #"exec "${SHELL:-/bin/zsh}" -lc "# + q(SbxCommand.program(for: agent, resumeID: resumeID, claude: claude))
+        return (["#!/bin/sh",
+                 // A debug run's inserted dylibs (Xcode's) aren't for the agent.
+                 #"for v in $(env | sed -n 's/^\(DYLD_[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done"#,
+                 "cd \(q(workdir)) || exit 1"]
+                + env.map { "export \($0.0)=\(q($0.1))" }
+                + [run]).joined(separator: "\n") + "\n"
+    }
+
     /// The first executable called `name` on `path` (a PATH value).
     static func which(_ name: String, path: String?) -> String? {
         for dir in (path ?? "").split(separator: ":") where !dir.isEmpty {

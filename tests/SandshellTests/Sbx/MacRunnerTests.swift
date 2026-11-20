@@ -103,6 +103,66 @@ struct MacRunnerTests {
                                 workdir: "/", model: nil, base: [:]) == nil)
     }
 
+    // MARK: Terminal
+
+    @Test func aMacTerminalRunsTheAgentInYourLoginShellInItsFolder() throws {
+        let tag = SbxCommand.ProcessTag(session: UUID())
+        let claude = SbxCommand.ClaudeOptions(model: "claude-opus-5-5", effort: "high", statusScriptPath: nil,
+                                              statusDir: "/Users/me/app/.sandshell/status", sessionID: "S1")
+        let script = try #require(MacAgent.terminalScript(agent: .claude, workdir: "/Users/me/My App", resumeID: "abc",
+                                                          claude: claude, tag: tag, notifyDir: "/Users/me/My App/.sandshell/notify"))
+        let lines = script.split(separator: "\n").map(String.init)
+        #expect(lines.first == "#!/bin/sh")
+        #expect(lines.contains("cd '/Users/me/My App' || exit 1"))
+        #expect(lines.contains("export SANDSHELL_STATUS_DIR=/Users/me/app/.sandshell/status"))
+        #expect(lines.contains("export SANDSHELL_SESSION_ID=S1"))
+        #expect(lines.contains("export SANDSHELL_LAUNCH=\(tag.launch.uuidString)"))
+        #expect(lines.contains("export SANDSHELL_NOTIFY_DIR='/Users/me/My App/.sandshell/notify'"))
+        #expect(lines.last == #"exec "${SHELL:-/bin/zsh}" -lc 'claude --resume abc --model claude-opus-5-5 --effort high'"#)
+        #expect(!script.contains("sbx"), "nothing of sbx's")
+        #expect(!script.contains("CLAUDE_CONFIG_DIR"), "your own ~/.claude")
+    }
+
+    @Test func aMacShellIsYourLoginShell() throws {
+        let script = try #require(MacAgent.terminalScript(agent: .shell, workdir: "/tmp/x"))
+        #expect(script.hasSuffix(#"exec "${SHELL:-/bin/zsh}" -l"# + "\n"))
+    }
+
+    @Test func anAccountsTerminalUsesItsClaudeFolder() throws {
+        let script = try #require(MacAgent.terminalScript(agent: .claude, workdir: "/tmp/x",
+                                                          claudeConfigDir: "/Users/me/.sandshell/claude-accounts/home/.claude"))
+        #expect(script.contains("export CLAUDE_CONFIG_DIR=/Users/me/.sandshell/claude-accounts/home/.claude\n"))
+    }
+
+    @Test func aKitAgentHasNoMacTerminal() {
+        #expect(MacAgent.terminalScript(agent: AgentKind(rawValue: "berg-agent"), workdir: "/tmp/x") == nil)
+    }
+
+    /// The script really runs in /bin/sh: it gets to its folder and drops a debug run's dylib variables.
+    @Test func theScriptRunsInSh() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "macrunner-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let folder = dir.path(percentEncoded: false)
+        var script = try #require(MacAgent.terminalScript(agent: .shell, workdir: folder))
+        // In place of the shell: say where it is and what's set.
+        script = script.replacingOccurrences(of: #"exec "${SHELL:-/bin/zsh}" -l"#,
+                                             with: #"pwd -P; echo "dyld=${DYLD_INSERT_LIBRARIES:-none}""#)
+        let file = dir.appending(path: "launch.sh")
+        try Data(script.utf8).write(to: file)
+        let p = Process()
+        p.executableURL = URL(filePath: "/bin/sh")
+        p.arguments = [file.path(percentEncoded: false)]
+        p.environment = ["PATH": "/usr/bin:/bin", "DYLD_INSERT_LIBRARIES": "/x.dylib"]
+        let out = Pipe()
+        p.standardOutput = out
+        try p.run()
+        p.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(text.contains(URL(filePath: folder).resolvingSymlinksInPath().path(percentEncoded: false).trimmingCharacters(in: CharacterSet(charactersIn: "/"))))
+        #expect(text.contains("dyld=none"))
+    }
+
     // MARK: which
 
     @Test func whichFindsTheFirstExecutableOnPath() throws {
