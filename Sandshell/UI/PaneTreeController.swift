@@ -694,6 +694,27 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         guard let session = controller.session(id: id) else { return }
         controller.setBoardHidden(id, false)
         let existing = controller.boardFolder(of: session)
+        // A chat that drew on a board of its own choosing (the canvas skill
+        // names one) gets that board, not a new empty one; also when the one
+        // it has is still empty (where that's shown, the drawn one is instead).
+        if let name = surfaces.chats[id]?.session.lastBoardName,
+           let drawn = ChatWebTranscript.board(named: name, root: controller.rootURL),
+           drawn.standardizedFileURL != existing?.standardizedFileURL,
+           existing.map(Self.isEmptyBoard) ?? true,
+           controller.adoptBoard(drawn, for: id) {
+            let path = controller.sandboxWorkdir(drawn.path(percentEncoded: false), agent: session.containerAgentKind)
+            surfaces.chats[id]?.session.noteBoard(path)
+            if let old = existing,
+               let holder = panes.first(where: { $0.shownBoard?.standardizedFileURL == old.standardizedFileURL }) {
+                holder.showBoard(drawn)
+                return focus(holder)
+            }
+            guard let pane = panes.first(where: { $0.shownSession == id }) else {
+                controller.selection = .session(id)
+                return
+            }
+            return openBoard(drawn, beside: pane)
+        }
         guard let folder = existing ?? controller.addBoard(to: id) else { return }
         if existing == nil {
             // A chat that's already running was told nothing at launch.
@@ -705,6 +726,12 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             return
         }
         openBoard(folder, beside: pane)
+    }
+
+    /// A board with nothing on it yet (or one that can't be read).
+    private static func isEmptyBoard(_ folder: URL) -> Bool {
+        guard case .success(let board) = CanvasBoard.load(folder: folder) else { return true }
+        return board.artboards.isEmpty
     }
 
     /// View ▸ Open Board: beside a session, which it would otherwise replace.

@@ -111,6 +111,21 @@ struct CanvasBoard: Equatable, Sendable {
         return (folder, ".sandshell/canvas/\(name)")
     }
 
+    /// The board name a path is under (`…/.sandshell/canvas/<board>/…`), by
+    /// its text: a path in the sandbox or on the Mac alike.
+    static func boardName(inPath path: String) -> String? {
+        guard let range = path.range(of: "/.sandshell/canvas/", options: .backwards) else { return nil }
+        let rest = path[range.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        let name = String(rest[..<slash])
+        return name.isEmpty || name.hasPrefix(".") ? nil : name
+    }
+
+    /// The boards `canvas://<board>/…` links in `text` name, in order.
+    static func linkedBoardNames(in text: String) -> [String] {
+        text.matches(of: /canvas:\/\/([A-Za-z0-9._-]+)/).map { String($0.1) }.filter { !$0.hasPrefix(".") }
+    }
+
     /// The board a path is in (`<root>/.sandshell/canvas/<board>/…`, the folder
     /// itself included), if that board has a board.json.
     static func folder(containing url: URL, root: URL) -> URL? {

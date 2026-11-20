@@ -588,6 +588,25 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// A board was added while this chat runs: its launch instructions can't change.
     func noteBoard(_ board: String) { pendingBoardNotice = Self.boardNotice(board: board) }
 
+    /// The board this chat put designs on last, by name: files it wrote under
+    /// `.sandshell/canvas/<board>/`, or `canvas://<board>/` links in its replies.
+    /// A chat with no board of its own still makes one when asked for a design.
+    var lastBoardName: String? { Self.lastBoardName(in: items) }
+
+    static func lastBoardName(in items: [ChatItem]) -> String? {
+        for item in items.reversed() {
+            let names: [String]
+            switch item {
+            case .fileChanges(_, let paths, let restored): names = restored ? [] : paths.compactMap(CanvasBoard.boardName(inPath:))
+            case .tool(let call) where call.status != "failed": names = call.diffs.compactMap { CanvasBoard.boardName(inPath: $0.path) }
+            case .agentText(_, let text): names = CanvasBoard.linkedBoardNames(in: text)
+            default: names = []
+            }
+            if let last = names.last { return last }
+        }
+        return nil
+    }
+
     static func boardNotice(board: String) -> String {
         """
         [Sandshell: this session now has a Canvas board at \(board), shown beside this chat and reloading \

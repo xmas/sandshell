@@ -191,3 +191,44 @@ struct CanvasBoardLinkTests {
         #expect(CanvasBoard.written([path("a.html")], on: root).isEmpty, "not a board")
     }
 }
+
+/// The board a chat drew on, found in what it wrote and linked: what its
+/// Canvas toggle opens instead of a new empty board.
+struct ChatDrawnBoardTests {
+    @Test(arguments: [
+        ("/Users/me/w/.sandshell/canvas/anywhere/board.json", "anywhere"),
+        ("/w/.sandshell/canvas/design-6/a/b.html", "design-6"),
+        ("/w/.sandshell/canvas/anywhere", nil),
+        ("/w/.sandshell/canvas/.DS_Store/x", nil),
+        ("/w/src/canvas/anywhere/x.html", nil),
+    ] as [(String, String?)])
+    func boardNameInPath(path: String, name: String?) {
+        #expect(CanvasBoard.boardName(inPath: path) == name)
+    }
+
+    @Test func linkedBoardNames() {
+        let text = "See [How](canvas://anywhere/how), then [A](canvas://design-6/accounts-a) and canvas://.hidden/x."
+        #expect(CanvasBoard.linkedBoardNames(in: text) == ["anywhere", "design-6"])
+    }
+
+    func write(_ path: String, status: String = "completed") -> ChatItem {
+        .tool(.init(id: UUID().uuidString, title: "Write", kind: "edit", status: status, output: "",
+                    diffs: [.init(path: path, oldText: nil, newText: "<html>")]))
+    }
+
+    @Test func lastBoardIsTheLatestWrittenOrLinked() {
+        #expect(ChatSession.lastBoardName(in: []) == nil)
+        #expect(ChatSession.lastBoardName(in: [.agentText(id: "1", text: "No designs here.")]) == nil)
+        let items: [ChatItem] = [
+            write("/w/.sandshell/canvas/old/a.html"),
+            write("/w/.sandshell/canvas/anywhere/how-places.html"),
+            write("/w/.sandshell/canvas/failed/a.html", status: "failed"),
+        ]
+        #expect(ChatSession.lastBoardName(in: items) == "anywhere")
+        #expect(ChatSession.lastBoardName(in: items + [.agentText(id: "2", text: "[A](canvas://linked/a)")]) == "linked")
+        #expect(ChatSession.lastBoardName(in: items + [.fileChanges(turn: "t", paths: ["/w/.sandshell/canvas/reported/x.html"],
+                                                                     restored: false)]) == "reported")
+        #expect(ChatSession.lastBoardName(in: items + [.fileChanges(turn: "t", paths: ["/w/.sandshell/canvas/undone/x.html"],
+                                                                     restored: true)]) == "anywhere")
+    }
+}

@@ -2245,6 +2245,18 @@ extension WorkspaceController {
         }
     }
 
+    /// Make a board the chat already drew on (`folder`, in this workspace's
+    /// `.sandshell/canvas`) its own. False if it's another session's.
+    func adoptBoard(_ folder: URL, for id: UUID) -> Bool {
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }),
+              designSession(forBoard: folder).map({ $0 == id }) ?? true else { return false }
+        state.sessions[index].board = ".sandshell/canvas/\(folder.lastPathComponent)"
+        if state.sessions[index].designColor == nil { state.sessions[index].designColor = nextDesignColor() }
+        state.sessions[index].boardHidden = false
+        saveState()
+        return true
+    }
+
     /// The color a new design session gets: the one fewest others have.
     private func nextDesignColor() -> DesignColor {
         DesignColor.next(after: state.sessions.compactMap(\.designTint))
