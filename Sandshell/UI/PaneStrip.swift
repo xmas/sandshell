@@ -95,6 +95,8 @@ final class PaneStripView: NSView {
     var onRestartSession: (() -> Void)?
     /// Remote Control (its popover goes below the view passed).
     var onRemote: ((NSView) -> Void)?
+    /// The "Mac" chip's Run Agents in a Sandbox.
+    var onRunInSandbox: (() -> Void)?
     /// A board pane's "Open in Full Screen Window".
     var onBoardWindow: (() -> Void)?
     /// A session's Open Designer (its board).
@@ -111,6 +113,9 @@ final class PaneStripView: NSView {
     private let crumbs = NSView()
     private let nameCrumb = StripCrumb(symbol: nil, role: .title)
     private let branchCrumb = StripCrumb(symbol: "arrow.triangle.branch", role: .code, padding: 6)
+    /// The session runs on this Mac, not in a sandbox (the Mac runner): an
+    /// amber "Mac" chip before the name (just its laptop when narrow).
+    private let macCrumb = StripCrumb(symbol: "laptopcomputer", role: .meta, padding: 6)
     private let viewSwitch = ViewModeSwitch()
     /// Everything that isn't on the bar.
     private let moreButton = StripIconButton()
@@ -152,6 +157,11 @@ final class PaneStripView: NSView {
     private var name: String?
     private var hovering = false
     private(set) var condensing = PaneStripCondensing()
+
+    /// The session runs on this Mac (no sandbox): the "Mac" chip shows, and ⋯ says so.
+    var runsOnMac = false {
+        didSet { if runsOnMac != oldValue { macCrumb.isHidden = !runsOnMac; needsLayout = true } }
+    }
 
     /// The pane has focus: the strip takes its fill.
     var isFocusedPane = true { didSet { updateEmphasis() } }
@@ -228,6 +238,12 @@ final class PaneStripView: NSView {
         branchCrumb.onPress = { [weak self] crumb in self?.branchMenu().popUp(below: crumb) }
         branchCrumb.setAccessibilityIdentifier("context-branch")
         branchCrumb.isHidden = true
+        macCrumb.set(title: "Mac", tip: Self.macTip)
+        macCrumb.setAccessibilityLabel("Runs on this Mac")
+        macCrumb.setAccessibilityIdentifier("pane-runs-on-mac")
+        macCrumb.onPress = { [weak self] crumb in self?.macMenu().popUp(below: crumb) }
+        macCrumb.isHidden = true
+        content.addSubview(macCrumb)
         content.addSubview(viewSwitch)
         viewSwitch.onPick = { [weak self] mode in self?.onPickView?(mode) }
         viewSwitch.isHidden = true
@@ -388,6 +404,27 @@ final class PaneStripView: NSView {
 
     private var branchName: String { git.branch ?? "detached" }
 
+    static let macTip = "Runs on this Mac, not in a sandbox: as you, in this folder, with your own ~/.claude. "
+        + "It can open and change anything you can, so it asks before edits and commands."
+
+    /// The "Mac" chip's menu (and ⋯'s Runs on This Mac): what that means,
+    /// and the way back to a sandbox.
+    private func macMenuItems() -> [NSMenuItem] {
+        let what = NSMenuItem("Runs on This Mac, as You", symbol: "laptopcomputer")
+        what.isEnabled = false
+        what.toolTip = Self.macTip
+        let back = NSMenuItem("Run This Folder’s Agents in a Sandbox") { [weak self] in self?.onRunInSandbox?() }
+        back.image = NSImage(systemSymbolName: "cube", accessibilityDescription: nil)
+        return [what, .separator(), back]
+    }
+
+    private func macMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.items = macMenuItems()
+        return menu
+    }
+
     private func restyleBranch() {
         let title = NSMutableAttributedString(string: branchName, attributes: [
             .font: NSFont.role(.code), .foregroundColor: colors.stripCrumb])
@@ -481,6 +518,9 @@ final class PaneStripView: NSView {
             crumb.hoverColor = c.stripHover
         }
         branchCrumb.restingColor = c.stripTrack
+        macCrumb.tint = .systemOrange
+        macCrumb.restingColor = NSColor.systemOrange.withAlphaComponent(0.14)
+        macCrumb.hoverColor = NSColor.systemOrange.withAlphaComponent(0.24)
         for b in [moreButton, closeButton, remoteButton, boardWindowButton, designButton, sidebarButton, filesButton] {
             b.contentTintColor = c.stripCrumb
             b.hoverColor = c.stripHover
@@ -568,6 +608,13 @@ final class PaneStripView: NSView {
             let side: CGFloat = mark === designBadge ? 18 : 15
             mark.frame = NSRect(x: leading + 2, y: ((height - side) / 2).rounded(), width: side, height: side)
             leading += side + 9
+        }
+        // Runs on this Mac: its chip, before the name (narrow: just the laptop).
+        if runsOnMac {
+            macCrumb.showsLabel = condensing.branch
+            let w = macCrumb.naturalWidth
+            macCrumb.frame = NSRect(x: leading, y: ((height - StripCrumb.height) / 2).rounded(), width: w, height: StripCrumb.height)
+            leading += w + Self.chipGap
         }
         // The name, then the branch chip while there's room; the chip gives way first.
         let crumbsWidth = max(x - Self.crumbsGap - leading, 0)
@@ -765,7 +812,11 @@ final class PaneStripView: NSView {
         }
         // Where it runs.
         separate()
-        if let access {
+        if runsOnMac {
+            let item = NSMenuItem("Runs on This Mac", symbol: "laptopcomputer", submenu: macMenuItems())
+            item.submenu?.autoenablesItems = false
+            menu.addItem(item)
+        } else if let access {
             add("Sandbox “\(access.sandbox)”…", symbol: "cube") { [weak self] in
                 guard let self else { return }
                 self.showSandbox(below: self.moreButton)

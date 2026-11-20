@@ -795,6 +795,8 @@ final class TerminalStackController: NSViewController {
 
     /// The strip names what the pane shows: it's the title bar (there's no other).
     private func updateStripName() {
+        // A session on the Mac runner says so (a board, or nothing, runs nowhere).
+        titleStrip.runsOnMac = shownBoard == nil && activeSessionID.flatMap(controller.session(id:)) != nil && controller.runsOnMac
         if let board = shownBoard {
             return titleStrip.setName(canvas.board?.title ?? board.lastPathComponent)
         }
@@ -933,6 +935,11 @@ final class TerminalStackController: NSViewController {
         titleStrip.onSplitRight = { [weak self] in self?.onSplit?(.trailing) }
         titleStrip.onSplitDown = { [weak self] in self?.onSplit?(.bottom) }
         titleStrip.onClose = { [weak self] in self?.onClosePane?() }
+        titleStrip.onRunInSandbox = { [weak self] in self?.controller.setRunner(.sandbox) }
+        NotificationCenter.default.publisher(for: WorkspaceController.runnerChanged)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateStripName() }
+            .store(in: &cancellables)
         // Only the canvas goes: the pane's ✕ in a pair closed both.
         titleStrip.onHideCanvas = { [weak self] in
             guard let self, let board = self.shownBoard, let id = self.controller.designSession(forBoard: board) else { return }

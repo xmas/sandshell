@@ -173,6 +173,17 @@ struct MacRunnerTests {
         #expect(!ChatSession.startsInAuto(modes: modes, current: current, onMac: false, taken: taken))
     }
 
+    @MainActor @Test func yourFirstFewMacChatsSayWhereTheyRun() throws {
+        let suite = "mac-intro-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        ChatSession.macIntroDefaults = defaults
+        defer { ChatSession.macIntroDefaults = .standard; defaults.removePersistentDomain(forName: suite) }
+        let shown = (0..<(ChatSession.macIntroLimit + 3)).map { _ in ChatSession.takeMacIntro() }
+        #expect(shown == Array(repeating: true, count: ChatSession.macIntroLimit) + [false, false, false])
+        let intro = ChatSession.macIntro(folder: NSHomeDirectory() + "/Code/app")
+        #expect(intro.contains("~/Code/app") && intro.contains("asks before edits"))
+    }
+
     @MainActor @Test func aMacChatLoadsTheBundledPlugin() throws {
         let meta = ChatSession.claudeSessionMeta(pluginPath: "/App/kits/sandshell-claude/plugin")
         let plugins = try #require(meta["claudeCode"]?["options"]?["plugins"])

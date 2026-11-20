@@ -443,6 +443,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 if spare == nil { _ = try await conn.request("initialize", Self.initializeParams) }
                 let result = try await openSession(conn)
                 applyModes(result["modes"])
+                // A new conversation on this Mac says where it runs, for your first few.
+                if runsOnMac, sessionID != resumeID, Self.takeMacIntro() { notice(Self.macIntro(folder: workdir), isError: false) }
                 // New conversations start in Auto where the agent offers it;
                 // a resumed one keeps the mode it was in, a Mac one Claude's own.
                 if Self.startsInAuto(modes: modes.map(\.id), current: currentMode, onMac: runsOnMac,
@@ -680,6 +682,26 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             "_meta": ["jetbrains": ["air": ["version": 1, "capabilities": ["asyncTasks", "agentFileChangeReport"]]]],
         ],
     ]
+
+    /// Told at the top of your first few new conversations on this Mac.
+    static func macIntro(folder: String) -> String {
+        "This chat runs on this Mac, not in a sandbox: as you, in \(folder.tildeAbbreviated), with your own ~/.claude. "
+            + "It can open and change anything you can, so it asks before edits and commands."
+    }
+
+    /// How many new Mac conversations get `macIntro`.
+    static let macIntroLimit = 5
+    /// Where the count is kept (tests: a suite of their own).
+    static var macIntroDefaults: UserDefaults = .standard
+    private static let macIntroKey = "macChatIntrosShown"
+
+    /// Whether this new Mac conversation gets the intro (counting it if so).
+    static func takeMacIntro() -> Bool {
+        let shown = macIntroDefaults.integer(forKey: macIntroKey)
+        guard shown < macIntroLimit else { return false }
+        macIntroDefaults.set(shown + 1, forKey: macIntroKey)
+        return true
+    }
 
     /// Whether a conversation that just opened is switched to Auto: a new
     /// one in a sandbox, where the agent offers it (the sandbox is its fence).

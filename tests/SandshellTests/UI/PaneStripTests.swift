@@ -270,3 +270,44 @@ struct PairedCanvasStripTests {
         #expect(!name.isHiddenOrHasHiddenAncestor)
     }
 }
+
+/// A session on the Mac runner: an amber "Mac" chip before its name.
+@MainActor
+struct MacRunnerStripTests {
+    private func find<T: NSView>(_ id: String, in view: NSView) -> T? {
+        if view.accessibilityIdentifier() == id, let v = view as? T { return v }
+        for sub in view.subviews { if let found: T = find(id, in: sub) { return found } }
+        return nil
+    }
+
+    private func strip(width: CGFloat, onMac: Bool) -> PaneStripView {
+        let strip = PaneStripView(frame: NSRect(x: 0, y: 0, width: width, height: PaneStripView.height))
+        strip.setName("Fix the printer")
+        strip.runsOnMac = onMac
+        strip.layoutSubtreeIfNeeded()
+        return strip
+    }
+
+    @Test func aMacSessionsStripSaysMacBeforeItsName() throws {
+        let s = strip(width: 720, onMac: true)
+        let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: s))
+        let name: NSView = try #require(find("pane-name", in: s))
+        #expect(!chip.isHidden && !chip.label.isHidden)
+        #expect(chip.label.stringValue == "Mac")
+        #expect(chip.convert(chip.bounds, to: s).maxX <= name.convert(name.bounds, to: s).minX, "before the name")
+    }
+
+    @Test func narrowItKeepsJustTheLaptop() throws {
+        let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: strip(width: 300, onMac: true)))
+        #expect(!chip.isHidden && chip.label.isHidden)
+    }
+
+    @Test func aSandboxSessionHasNoChip() throws {
+        let s = strip(width: 720, onMac: false)
+        let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: s))
+        #expect(chip.isHidden)
+        s.runsOnMac = true
+        s.layoutSubtreeIfNeeded()
+        #expect(!chip.isHidden, "switched on, it shows")
+    }
+}
