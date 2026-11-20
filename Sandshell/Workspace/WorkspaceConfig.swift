@@ -126,6 +126,16 @@ struct WorkspaceConfig: Codable {
         return try JSONDecoder().decode(WorkspaceConfig.self, from: Data(contentsOf: url))
     }
 
+    /// Where a folder's agents run, read from its config.json alone (none
+    /// written yet, or unreadable: in its sandbox). For lists of folders: no
+    /// debug-profile seeding, no report.
+    static func peekRunner(root: URL) -> AgentRunner {
+        guard let data = try? Data(contentsOf: url(root: root)),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let raw = dict["runner"] as? String else { return .sandbox }
+        return AgentRunner(rawValue: raw) ?? .sandbox
+    }
+
     /// Load the config or build a default one seeded from `home` — and, for a
     /// root that has never been configured, with the registry's default kits —
     /// also saying when config.json was there but couldn't be read. Pass that

@@ -608,16 +608,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         createWindow(root: root, restoresLayout: false)
     }
 
-    /// ⌘O / File ▸ Open… — open the recent workspaces browser.
-    @MainActor @objc func openWorkspaceBrowser(_ sender: Any?) {
-        if let open = openWindow, isUp(open) { return open.present() }
+    /// ⌘O / File ▸ Open… — the Open palette: folders opened before, or any
+    /// folder by its path.
+    @MainActor @objc func openWorkspaceBrowser(_ sender: Any?) { showOpenPalette() }
+
+    /// The Open palette, starting from `query` (⌥⌘N: "~/", ready for a path).
+    @MainActor func showOpenPalette(query: String = "") {
+        if let open = openWindow, isUp(open), query.isEmpty { return open.present() }
+        openWindow?.close()
         let wc = OpenWindowController(
-            onOpen: { [weak self] url in self?.openWorkspace(url) },
-            onOpenNew: { [weak self] in self?.openFolder(nil) })
+            initialQuery: query,
+            onOpen: { [weak self] url, intent in self?.openFromPalette(url, intent) },
+            onChoose: { [weak self] in self?.chooseFolderToOpen() })
         openWindow = wc
         wc.present()
     }
     private var openWindow: OpenWindowController?
+
+    /// A folder picked in the Open palette. One opened before opens; a new
+    /// one opens on defaults (no wizard), running where `OpenPalette.defaultRunner`
+    /// says. ⌥ (`otherRunner`) runs it the other way from now on; ⌘
+    /// (`customize`) sets a new one up in the wizard first.
+    @MainActor func openFromPalette(_ url: URL, _ intent: OpenPalette.Intent) {
+        let known = RootFolderStore.isKnown(url.path(percentEncoded: false))
+        if !known, intent == .customize { return showSetup(folder: url) }
+        if !known {
+            let runner = OpenPalette.defaultRunner()
+            createWorkspace(url, profile: RootProfile.makeDefault(path: SetupWizardView.plainPath(url)),
+                            policy: .makeDefault(home: URL.homeDirectory),
+                            kits: KitStore.defaultRefs, makeDefault: false,
+                            runner: intent == .otherRunner ? runner.other : runner)
+            return
+        }
+        guard let window = openWorkspace(url), intent == .otherRunner, let workspace = window.workspaceController else { return }
+        workspace.setRunner(workspace.runner.other)
+    }
+
+    /// The palette's Choose a Folder…: the Open panel, then that folder as from the palette.
+    @MainActor private func chooseFolderToOpen() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open"
+        panel.message = "Choose the folder you want to work in."
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openFromPalette(url, .open)
+    }
 
     /// Whether `controller`'s window is up, on screen or minimized. Another
     /// Open or setup window comes forward instead of a new one: replacing the
@@ -627,10 +666,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window.isVisible || window.isMiniaturized
     }
 
-    /// ⌘⌥N / File ▸ Open Folder… — the setup wizard (folder, look, mounts, kits).
-    @MainActor @objc func openFolder(_ sender: Any?) {
-        if let setup = setupWindow, isUp(setup) { return setup.present() }
-        let wc = SetupWindowController(welcome: false, onCreate: { [weak self] url, profile, policy, kits in
+    /// ⌘⌥N / File ▸ Open Folder… — the Open palette, ready for a path.
+    @MainActor @objc func openFolder(_ sender: Any?) { showOpenPalette(query: "~/") }
+
+    /// The setup wizard (folder, look, mounts, kits), starting at `folder`:
+    /// the palette's ⌘↩ on a folder never opened.
+    @MainActor func showSetup(folder: URL? = nil) {
+        if let setup = setupWindow, isUp(setup), folder == nil { return setup.present() }
+        setupWindow?.close()
+        let wc = SetupWindowController(welcome: false, folder: folder, onCreate: { [weak self] url, profile, policy, kits in
             self?.createWorkspace(url, profile: profile, policy: policy, kits: kits, makeDefault: false)
         })
         setupWindow = wc
@@ -660,7 +704,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Create a workspace from the wizard: persist its look + mounts + kits so the
     /// window opens already-configured (no first-run prompt), then open it.
     @MainActor private func createWorkspace(_ url: URL, profile: RootProfile,
-                                            policy: MountPolicy, kits: [String], makeDefault: Bool) {
+                                            policy: MountPolicy, kits: [String], makeDefault: Bool,
+                                            runner: AgentRunner? = nil) {
         RootFolderStore.upsert(profile)
         if makeDefault {
             RootFolderStore.defaultPath = RootFolderStore.standardize(url.path)
@@ -677,6 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         config.kits = kits.filter { !KitStore.isSandshellKit($0) }
         config.sandshellKits = kits.filter(KitStore.isSandshellKit)
         config.configured = true   // wizard collected mounts → skip first-run sheet
+        if let runner { config.runner = runner == .sandbox ? nil : runner }
         do {
             try config.save(root: url)
         } catch {

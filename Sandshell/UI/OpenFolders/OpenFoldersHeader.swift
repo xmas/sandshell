@@ -1,50 +1,50 @@
 import SwiftUI
 
-/// The Open Workspace browser's header: title, sort, and the search field
-/// (Return opens the selected folder, ↑/↓ move the selection).
+/// The Open palette's header: the search field, and the sort of the folders
+/// opened before. Return opens the selected row (⌥: with the other runner,
+/// ⌘: set a new folder up first), ↑/↓ move the selection, ⇥ completes a path.
 struct OpenFoldersHeader: View {
     @Binding var sort: OpenFoldersView.Sort
     @Binding var query: String
+    /// The field's selection: the caret at the end of what's typed (not all
+    /// of it selected), so ⌥⌘N's "~/" is gone on, not typed over.
+    @Binding var selection: TextSelection?
     var searchFocused: FocusState<Bool>.Binding
-    let onSubmit: () -> Void
+    let onSubmit: (OpenPalette.Intent) -> Void
     let onMove: (Int) -> KeyPress.Result
+    let onComplete: () -> KeyPress.Result
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Open Workspace").font(.role(.title))
-                Spacer()
-                Picker("Sort", selection: $sort) {
-                    ForEach(OpenFoldersView.Sort.allCases) { Text($0.rawValue).tag($0) }
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").font(.role(.title)).foregroundStyle(.secondary)
+            TextField("Open a folder: its name, or a path like ~/Code", text: $query, selection: $selection)
+                .textFieldStyle(.plain)
+                .font(.role(.title))
+                .focused(searchFocused)
+                .onKeyPress(keys: [.return]) { press in
+                    onSubmit(press.modifiers.contains(.option) ? .otherRunner
+                             : press.modifiers.contains(.command) ? .customize : .open)
+                    return .handled
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 150)
-                .accessibilityIdentifier("open-workspace-sort")
+                .onKeyPress(.upArrow) { onMove(-1) }
+                .onKeyPress(.downArrow) { onMove(1) }
+                .onKeyPress(.tab) { onComplete() }
+                .accessibilityIdentifier("open-workspace-search")
+            if !query.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") { query = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("Clear Search")
             }
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Type to search folders", text: $query)
-                    .textFieldStyle(.plain)
-                    .focused(searchFocused)
-                    .onSubmit(onSubmit)
-                    .onKeyPress(.upArrow) { onMove(-1) }
-                    .onKeyPress(.downArrow) { onMove(1) }
-                    .accessibilityIdentifier("open-workspace-search")
-                if !query.isEmpty {
-                    Button("Clear Search", systemImage: "xmark.circle.fill") { query = "" }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .help("Clear Search")
-                }
+            Picker("Sort", selection: $sort) {
+                ForEach(OpenFoldersView.Sort.allCases) { Text($0.rawValue).tag($0) }
             }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color(nsColor: .textBackgroundColor))
-                    .stroke(Color(nsColor: .separatorColor))
-            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 130)
+            .help("Sort the folders opened before")
+            .accessibilityIdentifier("open-workspace-sort")
         }
-        .padding(16)
+        .padding(.horizontal, 16).padding(.vertical, 14)
     }
 }

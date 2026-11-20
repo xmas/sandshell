@@ -45,7 +45,7 @@ struct ThisFolderSection: View {
             Text("This Folder")
         } footer: {
             Text("Used only when Sandshell has no windows to restore at launch. "
-                 + "Other folders live in the Open Workspace browser (⌘O).")
+                 + "Other folders are in the Open palette (⌘O).")
                 .font(.role(.meta)).foregroundStyle(.secondary)
         }
     }

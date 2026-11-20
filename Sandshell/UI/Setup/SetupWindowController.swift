@@ -3,7 +3,7 @@ import SwiftUI
 /// Hosts the setup wizard in its own window (first launch + Open Folder).
 @MainActor
 final class SetupWindowController: NSWindowController {
-    init(welcome: Bool,
+    init(welcome: Bool, folder: URL? = nil,
          onCreate: @escaping (URL, RootProfile, MountPolicy, [String]) -> Void,
          onDefault: @escaping () -> Void = {}) {
         let window = NSWindow(
@@ -16,7 +16,7 @@ final class SetupWindowController: NSWindowController {
         super.init(window: window)
         let view = SetupWizardView(
             welcome: welcome,
-            defaultRoot: WorkspaceBootstrap.defaultRoot,
+            defaultRoot: folder ?? WorkspaceBootstrap.defaultRoot,
             onCreate: { [weak self] url, profile, policy, kits in
                 onCreate(url, profile, policy, kits); self?.close()
             },

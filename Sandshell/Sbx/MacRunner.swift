@@ -4,6 +4,9 @@ import Foundation
 /// plain processes on this Mac, with no sbx and no Docker (the Mac runner).
 enum AgentRunner: String, Codable, Sendable, CaseIterable {
     case sandbox, mac
+
+    /// The other one (⌥↩ in the Open palette).
+    var other: AgentRunner { self == .mac ? .sandbox : .mac }
 }
 
 /// A chat's ACP agent on this Mac: Sandshell's wrapper (the bundled
