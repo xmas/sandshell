@@ -687,19 +687,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// File ▸ Welcome to Sandshell… — re-run the first-launch setup on demand.
     @MainActor @objc func runFirstLaunchSetup(_ sender: Any?) { showWelcome() }
 
-    /// First-launch Welcome (Default = today's ~/Sandshell; Advanced = wizard).
+    /// First-launch Welcome: start chatting on this Mac, or set sandboxes up.
     @MainActor private func showWelcome() {
         if let welcome = welcomeWindow, isUp(welcome) { return welcome.present() }
+        let wc = WelcomeWindowController(
+            onStartChatting: { [weak self] in self?.startChatting() },
+            onSetUpSandboxes: { [weak self] in self?.setUpSandboxes() })
+        welcomeWindow = wc
+        wc.present()
+    }
+    private var welcomeWindow: WelcomeWindowController?
+
+    /// The Welcome's Start Chatting: ~/Sandshell, its agents on this Mac (no
+    /// sbx needed), opened at launch from now on, with a chat started in it.
+    @MainActor private func startChatting() {
+        let root = WorkspaceBootstrap.defaultRoot
+        let path = root.path(percentEncoded: false)
+        if RootFolderStore.isKnown(path) {
+            RootFolderStore.defaultPath = RootFolderStore.standardize(path)
+        } else {
+            createWorkspace(root, profile: RootProfile.makeDefault(path: SetupWizardView.plainPath(root)),
+                            policy: .makeDefault(home: URL.homeDirectory), kits: KitStore.defaultRefs,
+                            makeDefault: true, runner: .mac)
+        }
+        guard let window = openWorkspace(root), let workspace = window.workspaceController else { return }
+        // Chosen for chatting on this Mac: an older ~/Sandshell does too.
+        if workspace.runner != .mac { workspace.setRunner(.mac) }
+        window.newChat()
+    }
+
+    /// The Welcome's Set Up Sandboxes (sbx found): the setup sheet, a sandbox chosen.
+    @MainActor private func setUpSandboxes() {
+        setupWindow?.close()
         let wc = SetupWindowController(
-            welcome: true,
+            welcome: true, runner: .sandbox,
             onCreate: { [weak self] url, profile, policy, kits, runner in
                 self?.createWorkspace(url, profile: profile, policy: policy, kits: kits, makeDefault: true, runner: runner)
             },
             onDefault: { [weak self] in self?.createWorkspaceDefault() })
-        welcomeWindow = wc
+        setupWindow = wc
         wc.present()
     }
-    private var welcomeWindow: SetupWindowController?
 
     /// Create a workspace from the wizard: persist its look + mounts + kits so the
     /// window opens already-configured (no first-run prompt), then open it.

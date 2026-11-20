@@ -3,7 +3,7 @@ import SwiftUI
 /// Hosts the setup sheet in its own window (first launch, and ⌘↩ on a new folder in the Open palette).
 @MainActor
 final class SetupWindowController: NSWindowController {
-    init(welcome: Bool, folder: URL? = nil,
+    init(welcome: Bool, folder: URL? = nil, runner: AgentRunner? = nil,
          onCreate: @escaping (URL, RootProfile, MountPolicy, [String], AgentRunner) -> Void,
          onDefault: @escaping () -> Void = {}) {
         let window = NSWindow(
@@ -26,7 +26,8 @@ final class SetupWindowController: NSWindowController {
                 Log.info(.app, "setup: \(url.path(percentEncoded: false)) is a known workspace — opening directly")
                 (NSApp.delegate as? AppDelegate)?.openWorkspace(url)
                 self?.close()
-            })
+            },
+            runner: runner ?? OpenPalette.defaultRunner())
         window.contentViewController = NSHostingController(rootView: view)
         window.center()
     }
