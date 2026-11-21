@@ -282,6 +282,9 @@ enum MainMenu {
         let backgroundTasks = windowMenu.addItem(withTitle: "Background Tasks",
                                                  action: #selector(AppDelegate.showBackgroundTasks(_:)), keyEquivalent: "b")
         backgroundTasks.keyEquivalentModifierMask = [.command, .option]
+        // Chats not tied to a folder you opened (ChatsHome).
+        windowMenu.addItem(NSMenuItem("Chats", action: #selector(AppDelegate.showChats(_:)), symbol: "bubble.left.and.bubble.right",
+                                      key: "c", modifiers: [.command, .option]))
         windowMenu.addItem(.separator())
         windowMenu.addItem(withTitle: "Bring All to Front",
                            action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")

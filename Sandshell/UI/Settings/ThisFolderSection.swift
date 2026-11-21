@@ -27,6 +27,7 @@ struct ThisFolderSection: View {
                         .foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                 }
             }
+            if !controller.isChats {
             Picker(selection: Binding(get: { controller.runner }, set: { controller.setRunner($0) })) {
                 Text("In a sandbox").tag(AgentRunner.sandbox)
                 Text("On this Mac").tag(AgentRunner.mac)
@@ -38,6 +39,7 @@ struct ThisFolderSection: View {
                      : "Chats run in this folder’s sbx sandbox, which sees only its mounts.")
             }
             .accessibilityIdentifier("general-agents-run")
+            }
             Toggle("Open this folder at launch", isOn: $opensAtLaunch)
                 .onChange(of: opensAtLaunch) { _, on in setOpensAtLaunch(on) }
                 .accessibilityIdentifier("general-open-at-launch")

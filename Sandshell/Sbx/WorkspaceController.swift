@@ -751,8 +751,12 @@ final class WorkspaceController: ObservableObject {
 
     // MARK: - Runner
 
+    /// The Chats window (`ChatsHome`): chats each in a folder of their own.
+    var isChats: Bool { ChatsHome.isChats(workspace.rootURL) }
+
     /// Where this workspace's agents run: its sandbox, or this Mac (no sbx).
-    var runner: AgentRunner { config.runner ?? .sandbox }
+    /// The Chats window's always on this Mac.
+    var runner: AgentRunner { isChats ? .mac : config.runner ?? .sandbox }
     var runsOnMac: Bool { runner == .mac }
     /// Posted when a folder's runner changes (object: its standardized path):
     /// every window on it shows the new one.
@@ -761,7 +765,7 @@ final class WorkspaceController: ObservableObject {
     /// Run this workspace's agents in its sandbox or on this Mac. Chats
     /// already open keep running where they are until they're restarted.
     func setRunner(_ runner: AgentRunner) {
-        guard runner != self.runner else { return }
+        guard runner != self.runner, !isChats else { return }
         config.runner = runner == .sandbox ? nil : runner
         saveConfig()
         objectWillChange.send()
@@ -2110,8 +2114,11 @@ extension WorkspaceController {
     /// (when it differs from `agent`) attaches this session to another agent's
     /// sandbox — e.g. a shell inside the claude/codex container.
     @discardableResult
+    /// `makeWorkdir`: a new session's own folder (the Chats window's scratch
+    /// folder), made only when a new one is (not when a pristine one is reused).
     func addSession(folderID: UUID, agent: AgentKind, name: String? = nil,
-                    containerAgent: AgentKind? = nil, chat: Bool = false) -> Session? {
+                    containerAgent: AgentKind? = nil, chat: Bool = false,
+                    makeWorkdir: (() -> String?)? = nil) -> Session? {
         guard let folder = folder(id: folderID) else { return nil }
         // Normalize away a no-op override so it doesn't split reuse buckets.
         let override = (containerAgent == agent) ? nil : containerAgent
@@ -2139,7 +2146,7 @@ extension WorkspaceController {
             agent: agent,
             name: name ?? defaultName,
             order: nextSessionOrder(in: folderID),
-            workdir: workdir(for: folder),
+            workdir: makeWorkdir?() ?? workdir(for: folder),
             containerAgent: override,
             isChat: chat)
         SbxClient.sessionCreated(session.id)
@@ -2165,7 +2172,7 @@ extension WorkspaceController {
         // Chat is the default for agents that have one; the pane's switch flips it.
         let chat = containerAgent == nil && SbxCommand.supportsACP(agent)
         guard let s = addSession(folderID: folderID, agent: agent,
-                                 containerAgent: containerAgent, chat: chat) else { return nil }
+                                 containerAgent: containerAgent, chat: chat, makeWorkdir: newChatsWorkdir) else { return nil }
         selection = .session(s.id)
         return s
     }
@@ -2216,9 +2223,16 @@ extension WorkspaceController {
         } else {
             return nil
         }
-        guard let s = addSession(folderID: folderID, agent: agent, chat: true) else { return nil }
+        guard let s = addSession(folderID: folderID, agent: agent, chat: true, makeWorkdir: newChatsWorkdir) else { return nil }
         selection = .session(s.id)
         return s
+    }
+
+    /// In the Chats window, a new session's folder: a scratch folder of its own
+    /// (nil elsewhere: its folder's).
+    private var newChatsWorkdir: (() -> String?)? {
+        guard isChats else { return nil }
+        return { ChatsHome.makeScratchFolder().map(SetupWizardView.plainPath) }
     }
 
     /// A design session: a Claude chat with a new Canvas board of its own
@@ -2473,6 +2487,8 @@ extension WorkspaceController {
     func closeSession(_ id: UUID) {
         guard let index = state.sessions.firstIndex(where: { $0.id == id }) else { return }
         let closed = state.sessions.remove(at: index)
+        // A chat's scratch folder nothing was made in goes with it (Reopen makes it again).
+        if isChats { ChatsHome.removeIfEmpty(closed.workdir) }
         recentlyClosed.append(closed)
         if recentlyClosed.count > 20 { ComposerDrafts.forget(recentlyClosed.removeFirst().id) }
         clearSelectionIfGone()
@@ -2530,6 +2546,10 @@ extension WorkspaceController {
         // The copy kept for Reopen Closed follows folder renames (an undo's doesn't).
         var restored = recentlyClosed.last { $0.id == session.id } ?? session
         recentlyClosed.removeAll { $0.id == session.id }
+        // Its empty scratch folder went when it closed: make it again.
+        if ChatsHome.isScratch(restored.workdir) {
+            try? FileManager.default.createDirectory(atPath: restored.workdir, withIntermediateDirectories: true)
+        }
         // Its folder went meanwhile: the root folder holds it.
         if folder(id: restored.folderID) == nil, let root = folders.first { restored.folderID = root.id }
         // Its directory went too (renamed, trashed): it works in its folder's.

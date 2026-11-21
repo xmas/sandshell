@@ -787,6 +787,7 @@ enum RecentRoots {
 
     /// Record `root` as the most recently opened workspace.
     static func record(_ root: URL) {
+        guard !ChatsHome.isChats(root) else { return }   // not one of your folders
         let path = root.standardizedPath
         var paths = UserDefaults.standard.stringArray(forKey: key) ?? []
         paths.removeAll { $0 == path }

@@ -114,12 +114,14 @@ enum RootFolderStore {
     /// The stored profile for a path, or a fresh default (not yet persisted).
     static func profile(for path: String) -> RootProfile {
         let key = standardize(path)
+        if ChatsHome.isChats(key) { return ChatsHome.profile }
         return all.first { $0.path == key } ?? RootProfile.makeDefault(path: key)
     }
 
     static func upsert(_ profile: RootProfile) {
         var p = profile
         p.path = standardize(p.path)
+        guard !ChatsHome.isChats(p.path) else { return }   // not one of your folders
         save(all.filter { $0.path != p.path } + [p])
     }
 
@@ -151,6 +153,8 @@ enum RootFolderStore {
     /// so the Open Workspace browser can list "all folders ever opened".
     static func touch(_ path: String, at date: Date = .now) {
         let key = standardize(path)
+        // The Chats window isn't one of your folders.
+        guard !ChatsHome.isChats(key) else { return }
         var p = all.first { $0.path == key } ?? RootProfile.makeDefault(path: key)
         p.lastOpened = date
         upsert(p)

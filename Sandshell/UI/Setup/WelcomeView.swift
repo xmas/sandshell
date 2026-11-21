@@ -22,7 +22,7 @@ struct WelcomeView: View {
             HStack(alignment: .top, spacing: 14) {
                 WelcomeCard(title: "Start chatting", symbol: "laptopcomputer", tint: .orange, prominent: true,
                             points: [("checkmark", "No setup: uses your Claude sign-in"),
-                                     ("checkmark", "In ~/Sandshell, or any folder"),
+                                     ("checkmark", "Any folder, or none"),
                                      ("eye", "Sees what you can; asks before changes")],
                             button: "Start Chatting", id: "welcome-start-chatting", action: onStartChatting)
                 WelcomeCard(title: "Set up sandboxes", symbol: "cube", tint: .teal, prominent: false,

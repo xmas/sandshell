@@ -395,18 +395,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if chat || prompt != nil { window?.newChat(draft: prompt ?? "", urls: [], send: false) }
     }
 
-    /// `sandshell://chat[?prompt=…]` (`sandshell chat`): the Welcome's Start
-    /// Chatting, the prompt typed in. Making ~/Sandshell, or switching it, to
-    /// run on this Mac is asked first: a link can come from anywhere.
+    /// `sandshell://chat[?prompt=…]` (`sandshell chat`): a chat in the Chats
+    /// window, the prompt typed in (nothing runs as you until you send it).
     @MainActor private func startChattingFromLink(prompt: String?) {
-        let root = WorkspaceBootstrap.defaultRoot
-        let known = RootFolderStore.isKnown(root.path(percentEncoded: false))
-        if !known || WorkspaceConfig.peekRunner(root: root) != .mac {
-            guard Alerts.confirm("Start a chat on this Mac?",
-                                 "A link asked Sandshell to chat in \(root.path(percentEncoded: false).tildeAbbreviated), "
-                                 + "its agents running on this Mac, as you, with no sandbox.\n\nAllow this only if you started it.",
-                                 confirm: "Allow", cancel: "Don’t Open") else { return }
-        }
         startChatting(draft: prompt ?? "")
     }
 
@@ -709,23 +700,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var welcomeWindow: WelcomeWindowController?
 
-    /// The Welcome's Start Chatting: ~/Sandshell, its agents on this Mac (no
-    /// sbx needed), opened at launch from now on, with a chat started in it.
+    /// The Welcome's Start Chatting (and `sandshell chat`): the Chats window,
+    /// a chat started in it, `draft` typed in.
     @MainActor private func startChatting(draft: String = "") {
-        let root = WorkspaceBootstrap.defaultRoot
-        let path = root.path(percentEncoded: false)
-        if RootFolderStore.isKnown(path) {
-            RootFolderStore.defaultPath = RootFolderStore.standardize(path)
-        } else {
-            createWorkspace(root, profile: RootProfile.makeDefault(path: SetupWizardView.plainPath(root)),
-                            policy: .makeDefault(home: URL.homeDirectory), kits: KitStore.defaultRefs,
-                            makeDefault: true, runner: .mac)
-        }
-        guard let window = openWorkspace(root), let workspace = window.workspaceController else { return }
-        // Chosen for chatting on this Mac: an older ~/Sandshell does too.
-        if workspace.runner != .mac { workspace.setRunner(.mac) }
+        guard let window = openChats() else { return }
         if draft.isEmpty { window.newChat() } else { window.newChat(draft: draft, urls: [], send: false) }
     }
+
+    /// Window ▸ Chats: the window of chats not tied to a folder you opened
+    /// (`ChatsHome`), set up the first time (nothing to ask: it runs on this Mac).
+    @MainActor @discardableResult func openChats() -> MainWindowController? {
+        let root = ChatsHome.root
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        if (try? WorkspaceConfig.load(root: root))??.configured != true {
+            var config = WorkspaceConfig.loadReportingProblems(root: root, home: URL.homeDirectory).config
+            config.configured = true
+            config.runner = .mac
+            do { try config.save(root: root) } catch {
+                Log.error(.app, "couldn't set up the Chats window: \(error)")
+                Alerts.inform("Couldn’t open Chats", error.localizedDescription)
+                return nil
+            }
+        }
+        NSApp.activate()
+        return openWorkspace(root)
+    }
+
+    @MainActor @objc func showChats(_ sender: Any?) { openChats() }
 
     /// The Welcome's Set Up Sandboxes (sbx found): the setup sheet, a sandbox chosen.
     @MainActor private func setUpSandboxes() {
