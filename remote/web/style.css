@@ -138,6 +138,19 @@ select#mode {
 .badge.closed::before { background: var(--danger); }
 .empty { color: var(--muted); padding: 24px; text-align: center; }
 
+/* Needs You: other chats' permissions and questions, answered from the list */
+.inbox { padding: 8px 12px 4px; max-height: 60%; overflow-y: auto; flex: none; border-bottom: 1px solid var(--line); }
+.inbox h2 { margin: 0 0 2px; font-size: var(--t-small); font-weight: 600; color: var(--working); text-transform: uppercase; letter-spacing: 0.04em; }
+.inbox .asking { margin: 0 0 10px; }
+.inbox .from { display: block; margin: 6px 0 0; font-weight: 600; font-size: var(--t-ui); color: inherit; text-decoration: none; }
+.inbox .from:hover { text-decoration: underline; }
+.inbox .card { margin-top: 4px; box-shadow: none; }
+
+/* Your message on its way to the Mac (or queued behind the turn) */
+.item.sending .bubble { opacity: 0.6; }
+.item.sending.queued { flex-direction: column; align-items: flex-end; }
+.item.sending.queued::after { content: "Queued"; color: var(--muted); font-size: var(--t-small); margin-top: 2px; }
+
 /* Transcript */
 .transcript {
   flex: 1; overflow-y: auto; overscroll-behavior: contain;

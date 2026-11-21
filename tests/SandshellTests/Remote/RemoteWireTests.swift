@@ -280,3 +280,134 @@ struct RemoteWireFeedTests {
         #expect(state.items == RemoteWire.items(chat, session: Wire.session))
     }
 }
+
+// MARK: - Borrowed from AHP: send answers, Needs You, earlier messages
+
+struct RemoteItemLimitTests {
+    @Test(arguments: [(nil, 300), ("", 300), ("abc", 300), ("0", 300), ("-4", 300), ("1", 1), ("600", 600),
+                      ("999999", RemoteWire.maxItemLimit)] as [(String?, Int)])
+    func whatADeviceMayAskFor(asked: String?, limit: Int) {
+        #expect(RemoteWire.itemLimit(asked) == limit)
+    }
+
+    @Test func aStateCarriesTheLastItemsAndCountsTheRest() {
+        let all = (1...5).map { Wire.text("i\($0)", "\($0)") }
+        let summary = RemoteWire.SessionSummary(id: Wire.session, name: "x", agent: "claude", agentName: "Claude",
+                                                folder: "~", phase: .ready, waiting: nil, isCheck: false)
+        let tail = RemoteWire.State(session: summary, status: Wire.status(), items: all, limit: 2, rev: 7)
+        #expect(tail.items.map(\.id) == ["i4", "i5"] && tail.omitted == 3 && tail.rev == 7)
+        let everything = RemoteWire.State(session: summary, status: Wire.status(), items: all, limit: 300)
+        #expect(everything.items == all && everything.omitted == 0)
+    }
+}
+
+struct RemoteNeedsYouTests {
+    private func summary(permission: RemoteWire.Permission? = nil) -> RemoteWire.SessionSummary {
+        RemoteWire.SessionSummary(id: Wire.session, name: "x", agent: "claude", agentName: "Claude", folder: "~",
+                                  phase: .running, waiting: permission?.title, isCheck: false, permission: permission)
+    }
+
+    @Test func aSummaryCarriesWhatItAsks() throws {
+        let p = RemoteWire.Permission(id: "7", title: "Run `ls`?", options: [.init(id: "allow", name: "Allow", kind: "allow_once")])
+        let back = try JSONDecoder().decode(RemoteWire.SessionSummary.self, from: JSONEncoder().encode(summary(permission: p)))
+        #expect(back.permission == p && back.question == nil)
+    }
+
+    @Test func nothingAskedIsNotWritten() throws {
+        let json = String(decoding: try JSONEncoder().encode(summary()), as: UTF8.self)
+        #expect(!json.contains("permission") && !json.contains("question"))
+    }
+
+    @Test func aSendsAnswerLeavesOutWhatItDoesntSay() throws {
+        let json = String(decoding: try JSONEncoder().encode(RemoteWire.Sent(item: "user-1")), as: UTF8.self)
+        #expect(json.contains("\"item\":\"user-1\"") && !json.contains("queued"))
+    }
+}
+
+/// A device's send is answered with the message it made (or queued), and
+/// the same message sent again goes once. Against `remote/fake-acp-agent.py`.
+@MainActor
+struct RemoteSendTests {
+    private static let fakeAgent = URL(filePath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "remote/fake-acp-agent.py")
+
+    private func chat(_ extra: [String] = []) throws -> ChatSession {
+        try #require(FileManager.default.fileExists(atPath: Self.fakeAgent.path(percentEncoded: false)))
+        let dir = FileManager.default.temporaryDirectory.appending(path: "sandshell-remote-send-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let chat = ChatSession(title: "Fake agent", agent: .claude, containerName: "remote-send-test",
+                               workdir: dir.path, home: dir.path, sessionID: UUID())
+        chat.launchOverride = ("/usr/bin/python3", ["-I", Self.fakeAgent.path(percentEncoded: false)] + extra)
+        return chat
+    }
+
+    private func wait(_ what: String, seconds: Double = 10, until done: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() {
+            guard Date() < end else { Issue.record("Timed out waiting: \(what)"); throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func userIDs(_ chat: ChatSession) -> [String] {
+        chat.items.compactMap { if case .user = $0 { $0.id } else { nil } }
+    }
+
+    @Test func aSendNamesTheMessageItMade() async throws {
+        let chat = try chat()
+        defer { chat.close() }
+        chat.start()
+        try await wait("ready") { chat.phase == .ready }
+        let sent = try RemoteHub.send(chat, text: "hello", images: [])
+        #expect(sent.item != nil && sent.item == userIDs(chat).last && sent.queued == nil)
+        #expect(RemoteWire.items(chat.items, session: chat.feedID).contains { $0.id == sent.item && $0.kind == .user },
+                "the id a device sees in the items")
+    }
+
+    @Test func aSendBehindATurnSaysItsQueued() async throws {
+        let chat = try chat(["--no-steering"])
+        defer { chat.close() }
+        chat.start()
+        try await wait("ready") { chat.phase == .ready }
+        #expect(chat.submit(text: "slow", attachments: []))
+        try await wait("working") { chat.phase == .running }
+        // The agent refuses steering once; from then on, messages queue.
+        _ = try RemoteHub.send(chat, text: "first", images: [])
+        try await wait("the steer refused") { !chat.canSteer && !chat.queue.isEmpty }
+        let sent = try RemoteHub.send(chat, text: "second", images: [])
+        #expect(sent.queued == true && sent.item == nil)
+    }
+
+    @Test func theSameMessageSentAgainGoesOnce() async throws {
+        let chat = try chat()
+        defer { chat.close() }
+        chat.start()
+        try await wait("ready") { chat.phase == .ready }
+        let log = RemoteHub.SendLog()
+        let first = try log.send(chat, text: "hello", images: [], client: "page-1")
+        try await wait("the reply") { chat.phase == .ready }
+        let again = try log.send(chat, text: "hello", images: [], client: "page-1")
+        #expect(again == first)
+        #expect(userIDs(chat).count == 1, "sent once")
+        let other = try log.send(chat, text: "hello", images: [], client: "page-2")
+        #expect(other.item != first.item && userIDs(chat).count == 2, "another message is another send")
+    }
+
+    @Test func aPostedSendIsAnsweredWithItsItem() async throws {
+        let chat = try chat()
+        defer { chat.close() }
+        chat.start()
+        try await wait("ready") { chat.phase == .ready }
+        let sends = RemoteHub.SendLog()
+        let body = Data(#"{"text": "hello", "client": "page-1"}"#.utf8)
+        let reply = RemoteRoutes.command("send", body: body, sends: sends) { () throws(RemoteHub.CommandError) in chat }
+        #expect(reply.status == 200)
+        let sent = try JSONDecoder().decode(RemoteWire.Sent.self, from: reply.body)
+        #expect(sent.ok && sent.item == userIDs(chat).last)
+        try await wait("the reply") { chat.phase == .ready }
+        let again = RemoteRoutes.command("send", body: body, sends: sends) { () throws(RemoteHub.CommandError) in chat }
+        #expect(try JSONDecoder().decode(RemoteWire.Sent.self, from: again.body) == sent, "the same answer")
+        #expect(userIDs(chat).count == 1, "sent once")
+    }
+}

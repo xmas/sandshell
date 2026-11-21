@@ -6,8 +6,11 @@ import Foundation
 enum RemoteWire {
     /// Bumped when a change would break a client built for the old shape.
     static let version = 1
-    /// A device opening a long chat gets its last items only.
+    /// A device opening a long chat gets its last items only; Show Earlier
+    /// asks for this many more (`/api/events?session=<id>&items=<n>`).
     static let initialItemLimit = 300
+    /// The most items a device may ask for at once.
+    static let maxItemLimit = 20_000
     /// Text past this (a tool's output, a diff side) is cut short.
     static let textLimit = 20_000
 
@@ -32,6 +35,20 @@ enum RemoteWire {
         let waiting: String?
         /// The DEBUG check session (a fake agent the device's /check drives).
         let isCheck: Bool
+        /// What it asks, whole: the list's Needs You answers it there, without
+        /// opening the chat.
+        var permission: Permission? = nil
+        var question: Question? = nil
+    }
+
+    /// What a device's message came to (the answer to its `send`): the item
+    /// it made, which the page's own copy gives way to when it arrives; or
+    /// queued behind the turn (or the start).
+    struct Sent: Codable, Equatable, Sendable {
+        var ok = true
+        /// The message's id in the items (nil: not shown yet, or queued).
+        var item: String?
+        var queued: Bool?
     }
 
     enum Phase: String, Codable, Sendable {
@@ -151,6 +168,27 @@ enum RemoteWire {
         let omitted: Int
         /// The revision this is (`Feed`): the next patch's `base`.
         var rev: Int?
+
+        /// The chat's last `limit` items (the rest `omitted`).
+        init(session: SessionSummary, status: Status, items all: [Item], limit: Int, rev: Int? = nil) {
+            let shown = all.suffix(max(1, limit))
+            self.init(session: session, status: status, items: Array(shown), omitted: all.count - shown.count, rev: rev)
+        }
+
+        init(session: SessionSummary, status: Status, items: [Item], omitted: Int, rev: Int? = nil) {
+            self.session = session
+            self.status = status
+            self.items = items
+            self.omitted = omitted
+            self.rev = rev
+        }
+    }
+
+    /// How many items a device asked to see (`items=` on its event stream):
+    /// the usual tail if it didn't say, never more than `maxItemLimit`.
+    static func itemLimit(_ asked: String?) -> Int {
+        guard let asked, let n = Int(asked), n > 0 else { return initialItemLimit }
+        return min(n, maxItemLimit)
     }
 
     /// What changed since the last patch (or the state).

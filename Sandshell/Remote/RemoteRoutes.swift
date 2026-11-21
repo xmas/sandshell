@@ -5,9 +5,13 @@ import Foundation
 ///     GET  /                              the web client (remote/web); /s/<id>, /check and /pair too
 ///     POST /api/pair                      {code | secret, name} → the device's cookie
 ///     GET  /api/info                      this Mac, and the sessions it shares (401: pair first)
-///     GET  /api/events[?session=<id>]     event stream: hello, sessions, state, patch, gone
+///     GET  /api/events[?session=<id>[&items=<n>]]
+///                                         event stream: hello, sessions, state, patch, gone (states
+///                                         carry the chat's last n items, 300 if it doesn't say)
 ///     GET  /api/sessions/<id>/images/<item>/<n>
-///     POST /api/sessions/<id>/send        {text, images: [{name, mimeType, data(base64)}]}
+///     POST /api/sessions/<id>/send        {text, images: [{name, mimeType, data(base64)}], client}
+///                                         → {ok, item | queued}: the message's item, or queued;
+///                                         the same `client` again gets the same answer, sent once
 ///     POST /api/sessions/<id>/cancel
 ///     POST /api/sessions/<id>/permission  {permission, option (null: cancel)}
 ///     POST /api/sessions/<id>/question    {question, action: accept|decline|cancel, content}
@@ -65,7 +69,8 @@ final class RemoteRoutes {
             return .response(.json(hub.hello(for: caller)))
         case ("GET", ["events"]):
             let session = request.query["session"].flatMap(UUID.init(uuidString:))
-            return .events { [hub] stream in hub.attach(stream, following: session, caller: caller) }
+            let items = RemoteWire.itemLimit(request.query["items"])
+            return .events { [hub] stream in hub.attach(stream, following: session, items: items, caller: caller) }
         case ("GET", let p) where p.count == 5 && p[0] == "sessions" && p[2] == "images":
             guard let id = UUID(uuidString: p[1]), let index = Int(p[4]),
                   let data = hub.image(id, item: p[3], index: index) else { return .response(.error(404, "No such image")) }
@@ -180,17 +185,20 @@ final class RemoteRoutes {
         struct Image: Decodable { let name: String?; let mimeType: String; let data: String }
         let text: String?
         let images: [Image]?
+        /// The page's id for this message (its retry sends the same one).
+        let client: String?
     }
     private struct PermissionBody: Decodable { let permission: String; let option: String? }
     private struct QuestionBody: Decodable { let question: String; let action: String; let content: [String: JSONValue]? }
     private struct ModeBody: Decodable { let mode: String }
 
     private func command(_ name: String, session id: UUID, body: Data) -> HTTPServer.Response {
-        Self.command(name, body: body) { [hub] () throws(RemoteHub.CommandError) in try hub.chatToDrive(id) }
+        Self.command(name, body: body, sends: hub.sends) { [hub] () throws(RemoteHub.CommandError) in try hub.chatToDrive(id) }
     }
 
-    /// A command, decoded and run on `chat` (a device's POST).
-    static func command(_ name: String, body: Data,
+    /// A command, decoded and run on `chat` (a device's POST); a send is
+    /// answered once per page's message id (`sends`).
+    static func command(_ name: String, body: Data, sends: RemoteHub.SendLog = RemoteHub.SendLog(),
                         chat: () throws(RemoteHub.CommandError) -> ChatSession) -> HTTPServer.Response {
         func decode<T: Decodable>(_ type: T.Type) -> T? { try? JSONDecoder().decode(type, from: body) }
         do throws(RemoteHub.CommandError) {
@@ -206,7 +214,7 @@ final class RemoteRoutes {
                     images.append(ChatAttachment(kind: .image(data: data, mimeType: image.mimeType,
                                                               name: image.name ?? "Image \(i + 1)")))
                 }
-                try RemoteHub.send(chat, text: b.text ?? "", images: images)
+                return .json(try sends.send(chat, text: b.text ?? "", images: images, client: b.client))
             case "cancel":
                 chat.cancel()
             case "permission":

@@ -28,6 +28,16 @@ iPhone / PC / work Mac ──HTTP(S)──▶ Sandshell (RemoteServer → Remote
   that drops picks up where it left off).
 - **Wire protocol** (`Sandshell/Remote/RemoteProtocol.swift`): `ChatItem` and
   the chat's state as Codable values. Images travel as separate downloads.
+  A few ideas borrowed from Microsoft's Agent Host Protocol (we don't speak
+  it; xmas-sandshell-49f.8 is that idea):
+  - a send carries the page's id for the message (`client`) and is answered
+    with the item it made, or `queued`; the same id again gets the same answer
+    and isn't sent twice (`RemoteHub.SendLog`), so the page shows your message
+    at once and retries a dropped send safely;
+  - each session's summary carries its permission or question whole, so the
+    list's **Needs You** answers them without opening the chat;
+  - a stream's states carry the chat's last `items=<n>` items (300 if it
+    doesn't say), so **Show Earlier** asks for 300 more.
 - **Web client** (`remote/web/`): one page, no build step, served by the app.
   Phone-first, with a two-column layout on a desktop browser.
 - **Per-session switch**: a session shows up remotely only with Remote Control

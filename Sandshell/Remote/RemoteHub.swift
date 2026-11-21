@@ -26,10 +26,13 @@ final class RemoteHub: ObservableObject {
         let session: UUID?
         /// The paired device it belongs to (nil: this Mac).
         let device: UUID?
-        init(stream: HTTPServer.EventStream, session: UUID?, device: UUID?) {
+        /// How many of the chat's last items its states carry (Show Earlier asks for more).
+        let itemLimit: Int
+        init(stream: HTTPServer.EventStream, session: UUID?, device: UUID?, itemLimit: Int) {
             self.stream = stream
             self.session = session
             self.device = device
+            self.itemLimit = itemLimit
         }
     }
 
@@ -115,7 +118,8 @@ final class RemoteHub: ObservableObject {
                         id: id, name: controller?.displayName(of: session) ?? session.displayName,
                         agent: session.agent.rawValue, agentName: session.agent.displayName,
                         folder: session.workdir.tildeAbbreviated,
-                        phase: chat.map { .init($0.phase) } ?? .closed, waiting: chat?.waitingFor, isCheck: false)
+                        phase: chat.map { .init($0.phase) } ?? .closed, waiting: chat?.waitingFor, isCheck: false,
+                        permission: RemoteWire.permission(chat?.permission), question: RemoteWire.question(chat?.question))
                 })
             }
         }
@@ -126,7 +130,9 @@ final class RemoteHub: ObservableObject {
                 RemoteWire.SessionSummary(id: id, name: "Remote check", agent: AgentKind.claude.rawValue,
                                           agentName: "Fake agent", folder: "(no sandbox)",
                                           phase: checkChat.map { .init($0.phase) } ?? .closed,
-                                          waiting: checkChat?.waitingFor, isCheck: true)
+                                          waiting: checkChat?.waitingFor, isCheck: true,
+                                          permission: RemoteWire.permission(checkChat?.permission),
+                                          question: RemoteWire.question(checkChat?.question))
             })
         }
         #endif
@@ -148,8 +154,8 @@ final class RemoteHub: ObservableObject {
         // its followers start over.
         for id in started {
             guard let source = sources[id] else { continue }
-            let first = state(id, source)
-            for sub in subscribers.values where sub.session == id { sub.stream.send("state", first) }
+            let first = source.chat.feed.state()
+            for sub in subscribers.values where sub.session == id { sub.stream.send("state", state(of: source, first, for: sub)) }
         }
         broadcastSummaries()
         servingWanted = isEnabled && (!found.isEmpty || anyRemote || RemotePairing.shared.current != nil)
@@ -187,8 +193,7 @@ final class RemoteHub: ObservableObject {
         if !followers.isEmpty {
             switch event {
             case .state(let now):
-                let state = state(of: source, now)
-                for sub in followers { sub.stream.send("state", state) }
+                for sub in followers { sub.stream.send("state", state(of: source, now, for: sub)) }
             case .patch(let patch):
                 for sub in followers { sub.stream.send("patch", patch) }
             }
@@ -196,16 +201,19 @@ final class RemoteHub: ObservableObject {
         broadcastSummaries()
     }
 
-    /// A session's state as a device first sees it: the base of the next
-    /// patch (`ChatFeed.state` sends what's pending to those following first).
-    private func state(_ id: UUID, _ source: Source) -> RemoteWire.State {
-        state(of: source, source.chat.feed.state())
+    /// A session's state as a device first sees it (its last `limit` items):
+    /// the base of the next patch (`ChatFeed.state` sends what's pending to
+    /// those following first).
+    private func state(_ id: UUID, _ source: Source, limit: Int = RemoteWire.initialItemLimit) -> RemoteWire.State {
+        state(of: source, source.chat.feed.state(), limit: limit)
     }
 
-    private func state(of source: Source, _ now: ChatFeed.Snapshot) -> RemoteWire.State {
-        let shown = now.items.suffix(RemoteWire.initialItemLimit)
-        return RemoteWire.State(session: source.summary(), status: now.status, items: Array(shown),
-                                omitted: now.items.count - shown.count, rev: now.rev)
+    private func state(of source: Source, _ now: ChatFeed.Snapshot, for sub: Subscriber) -> RemoteWire.State {
+        state(of: source, now, limit: sub.itemLimit)
+    }
+
+    private func state(of source: Source, _ now: ChatFeed.Snapshot, limit: Int) -> RemoteWire.State {
+        RemoteWire.State(session: source.summary(), status: now.status, items: now.items, limit: limit, rev: now.rev)
     }
 
     func state(_ id: UUID) -> RemoteWire.State? {
@@ -229,12 +237,14 @@ final class RemoteHub: ObservableObject {
               device: caller.deviceID.flatMap { id in RemoteDevices.shared.devices.first { $0.id == id }?.name })
     }
 
-    /// A device opened an event stream (following `session`, if it named one).
-    func attach(_ stream: HTTPServer.EventStream, following session: UUID?, caller: RemoteRoutes.Caller = .thisMac) {
+    /// A device opened an event stream (following `session`, if it named
+    /// one, with its last `items` items).
+    func attach(_ stream: HTTPServer.EventStream, following session: UUID?, items: Int = RemoteWire.initialItemLimit,
+                caller: RemoteRoutes.Caller = .thisMac) {
         // Its first state, before it's following: what's pending goes to those
         // already following first, so they keep their place (not to it).
-        let first = session.flatMap { id in sources[id].map { state(id, $0) } }
-        let sub = Subscriber(stream: stream, session: session, device: caller.deviceID)
+        let first = session.flatMap { id in sources[id].map { state(id, $0, limit: items) } }
+        let sub = Subscriber(stream: stream, session: session, device: caller.deviceID, itemLimit: items)
         let key = ObjectIdentifier(sub)
         subscribers[key] = sub
         let previous = stream.onClose
@@ -294,11 +304,38 @@ final class RemoteHub: ObservableObject {
 
     func chatToDrive(_ id: UUID) throws(CommandError) -> ChatSession { try chat(id) }
 
-    func send(_ id: UUID, text: String, images: [ChatAttachment]) throws(CommandError) {
-        try Self.send(chat(id), text: text, images: images)
+    /// Devices' sends so far, by the id each page gave its message.
+    let sends = SendLog()
+
+    @discardableResult
+    func send(_ id: UUID, text: String, images: [ChatAttachment], client: String? = nil) throws(CommandError) -> RemoteWire.Sent {
+        try sends.send(chat(id), text: text, images: images, client: client)
     }
 
-    static func send(_ chat: ChatSession, text: String, images: [ChatAttachment]) throws(CommandError) {
+    /// What devices' messages came to, by the id each page gave its message
+    /// (`client`): a page that sends one again — the connection dropped before
+    /// the answer came — gets the same answer, and it isn't sent twice.
+    @MainActor
+    final class SendLog {
+        /// The last this many are remembered (a page retries within seconds).
+        static let limit = 64
+        private var replies: [(key: String, reply: RemoteWire.Sent)] = []
+
+        func send(_ chat: ChatSession, text: String, images: [ChatAttachment],
+                  client: String?) throws(CommandError) -> RemoteWire.Sent {
+            let key = client.flatMap { $0.isEmpty ? nil : "\(chat.feedID.uuidString)/\($0)" }
+            if let key, let done = replies.first(where: { $0.key == key }) { return done.reply }
+            let reply = try RemoteHub.send(chat, text: text, images: images)
+            if let key {
+                replies.append((key, reply))
+                if replies.count > Self.limit { replies.removeFirst(replies.count - Self.limit) }
+            }
+            return reply
+        }
+    }
+
+    @discardableResult
+    static func send(_ chat: ChatSession, text: String, images: [ChatAttachment]) throws(CommandError) -> RemoteWire.Sent {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
             throw .invalid("Nothing to send")
         }
@@ -306,7 +343,18 @@ final class RemoteHub: ObservableObject {
         if case .mac? = ChatSession.localCommand(text) {
             throw .invalid("& runs commands on the Mac, so only from Sandshell on the Mac. ! runs them in the sandbox.")
         }
+        let shown = chat.items.count, queued = chat.queue.items.count
         guard chat.submit(text: text, attachments: images) else { throw .closed }
+        return sent(by: chat, itemsBefore: shown, queuedBefore: queued)
+    }
+
+    /// What a message just submitted made: the item it added (your message,
+    /// or a `!` command's card), else whether it went into the queue.
+    static func sent(by chat: ChatSession, itemsBefore: Int, queuedBefore: Int) -> RemoteWire.Sent {
+        let added = chat.items.dropFirst(itemsBefore)
+        let message = added.last(where: { if case .user = $0 { true } else { false } }) ?? added.last
+        if let message { return RemoteWire.Sent(item: message.id) }
+        return RemoteWire.Sent(queued: chat.queue.items.count > queuedBefore ? true : nil)
     }
 
     func cancel(_ id: UUID) throws(CommandError) {

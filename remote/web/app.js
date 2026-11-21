@@ -13,7 +13,7 @@ if (native) document.documentElement.classList.add("embedded");
 const transcriptOnly = !!native && document.documentElement.classList.contains("transcript-only");
 const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
-  host: $("host"), conn: $("conn"), sessions: $("sessions"), empty: $("empty"),
+  host: $("host"), conn: $("conn"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
   back: $("back"), title: $("chat-title"), sub: $("chat-sub"), mode: $("mode"),
   transcript: $("transcript"), cards: $("cards"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
@@ -38,6 +38,9 @@ const state = {
   openDetails: new Set(),  // tools and thinking opened: each update rebuilds the item, and they stay open
   resyncing: false,
   listeners: new Set(),   // (event, data) => void, for /check
+  itemLimit: null,        // items the stream's states carry (null: the Mac's usual 300); Show Earlier raises it
+  keepScroll: false,      // the next state is earlier messages: keep the place, not jump to the end
+  outbox: [],             // messages sent, not in the items yet: {client, node, item, queued}
 };
 
 // ---------- Routing ----------
@@ -54,6 +57,7 @@ function route() {
   if (id !== state.current || !state.stream) open(id);
   if (check) runChecks();
   renderList();
+  renderInbox();   // the open chat's questions are its own cards, not here
 }
 
 function go(path) {
@@ -71,14 +75,15 @@ el.checkBack.addEventListener("click", () => go("/"));
 function open(id, keep = false) {
   if (state.stream) state.stream.close();
   state.current = id;
-  if (!keep) resetTranscript();
+  if (!keep) { resetTranscript(); state.itemLimit = null; state.outbox = []; }
   if (native) {
     state.stream = { close() {} };
     setConn("on");
     native.postMessage({ name: "ready" });
     return;
   }
-  const url = "/api/events" + (id ? "?session=" + encodeURIComponent(id) : "");
+  const url = "/api/events" + (id ? "?session=" + encodeURIComponent(id) : "")
+    + (id && state.itemLimit ? "&items=" + state.itemLimit : "");
   const stream = new EventSource(url);
   state.stream = stream;
   setConn("connecting");
@@ -147,16 +152,26 @@ function receive(name, data) {
     case "sessions":
       setSessions(data);
       break;
-    case "state":
+    case "state": {
       if (data.session.id !== state.current) return;
+      // Where the reader is, from the end, before it's replaced (Show Earlier keeps it).
+      const fromEnd = el.transcript.scrollHeight - el.transcript.scrollTop;
       resetTranscript();
       state.rev = data.rev ?? null;
       state.resyncing = false;
       state.omitted = data.omitted;
       for (const item of data.items) { state.items.set(item.id, item); state.order.push(item.id); }
       state.status = data.status;
-      renderAll(true);
+      if (state.keepScroll) {
+        // Earlier messages above: what was on screen stays where it was.
+        state.keepScroll = false;
+        renderAll(false);
+        el.transcript.scrollTop = el.transcript.scrollHeight - fromEnd;
+      } else {
+        renderAll(true);
+      }
       break;
+    }
     case "patch":
       if (data.session !== state.current) return;
       if (state.resyncing) return;   // the state on its way covers it
@@ -209,6 +224,7 @@ function showAlert(a) {
 function setSessions(list) {
   state.sessions = list;
   renderList();
+  renderInbox();
   const s = list.find((x) => x.id === state.current);
   if (s) { el.title.textContent = s.name; el.sub.textContent = s.agentName + " · " + s.folder; }
 }
@@ -231,6 +247,34 @@ function renderList() {
     return li;
   }));
   el.empty.hidden = state.sessions.length > 0;
+}
+
+// Needs You: every other chat's permission and question, answered here
+// without opening it (the open chat's are in its own cards).
+function renderInbox() {
+  if (!el.inbox) return;
+  const asking = state.sessions.filter((s) => s.id !== state.current && (s.permission || s.question));
+  // Keep a card someone is typing in.
+  const key = JSON.stringify(asking.map((s) => [s.id, s.permission?.id, s.question?.id]));
+  if (el.inbox.dataset.key === key) return;
+  el.inbox.dataset.key = key;
+  el.inbox.hidden = !asking.length;
+  if (!asking.length) { el.inbox.replaceChildren(); return; }
+  const h = document.createElement("h2");
+  h.textContent = "Needs You";
+  el.inbox.replaceChildren(h, ...asking.map((s) => {
+    const wrap = document.createElement("section");
+    wrap.className = "asking";
+    const a = document.createElement("a");
+    a.href = "/s/" + s.id;
+    a.className = "from";
+    a.textContent = s.name;
+    a.addEventListener("click", (e) => { e.preventDefault(); go("/s/" + s.id); });
+    wrap.append(a);
+    if (s.permission) wrap.append(permissionCard(s.permission, s.id));
+    if (s.question) wrap.append(questionCard(s.question, s.id));
+    return wrap;
+  }));
 }
 
 function phaseLabel(phase) {
@@ -301,6 +345,7 @@ function applyPatch(p) {
     prev = node;
   }
   if (p.status) state.status = p.status;
+  settleOutbox();
   groupTools();
   artboardStrips();
   renderCards();
@@ -323,6 +368,20 @@ function renderAll(scroll) {
       more.textContent = "Show " + state.omitted + " Earlier Message" + (state.omitted === 1 ? "" : "s");
       more.addEventListener("click", () => { more.disabled = true; native.postMessage({ name: "showEarlier" }); });
       o.append(more);
+    } else if (!native) {
+      // The Mac sent the latest ones: this many more each time.
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "show-earlier";
+      const n = Math.min(state.omitted, earlierPage);
+      more.textContent = "Show " + n + " Earlier Message" + (n === 1 ? "" : "s");
+      more.addEventListener("click", () => {
+        more.disabled = true;
+        state.itemLimit = state.items.size + earlierPage;
+        state.keepScroll = true;
+        open(state.current, true);   // a new stream starts with the longer state
+      });
+      o.append(more);
     } else {
       o.textContent = state.omitted + " earlier messages aren’t shown here.";
     }
@@ -333,12 +392,48 @@ function renderAll(scroll) {
     state.nodes.set(id, node);
     nodes.push(node);
   }
-  el.transcript.replaceChildren(...nodes);
+  settleOutbox();
+  el.transcript.replaceChildren(...nodes, ...state.outbox.map((m) => m.node));
   groupTools();
   artboardStrips();
   renderCards();
   renderStatus();
   if (scroll) scrollToBottom();
+}
+
+// How many earlier messages Show Earlier adds (the Mac's first state has 300).
+const earlierPage = 300;
+
+// ---------- Your messages, until the Mac has them ----------
+
+// A message shows as soon as it's sent, dimmed, and gives way to the item
+// the Mac made of it (its send's answer names it) when that arrives; one
+// queued behind the turn stays, marked, while the Mac says any are queued.
+function sendingNode(text, images, client) {
+  const node = buildItem({ id: "sending-" + client, kind: "user", text,
+    attachments: images.length ? images.map((i) => i.name) : undefined,
+    thumbs: images.length ? images.map((i) => i.url) : undefined });
+  node.classList.add("sending");
+  node.removeAttribute("data-id");   // not an item: Copy, Fork and the runs step over it
+  return node;
+}
+
+function settleOutbox() {
+  const queued = state.status?.queued || 0;
+  let covered = 0;
+  // Newest last: the most recent queued ones are the ones still waiting. One
+  // goes once the Mac's count has shown it and no longer does (the send's
+  // answer usually comes before the patch that counts it).
+  for (let i = state.outbox.length - 1; i >= 0; i--) {
+    const m = state.outbox[i];
+    let done = !!(m.item && state.items.has(m.item));
+    if (m.queued && !done) {
+      if (covered++ < queued) m.counted = true;
+      else done = m.counted || Date.now() - m.at > 5000;
+    }
+    if (done) { m.node.remove(); state.outbox.splice(i, 1); }
+    else m.node.classList.toggle("queued", !!m.queued);
+  }
 }
 
 // Each item's size, to keep the end in view as items grow (`pinned`, below).
@@ -723,7 +818,7 @@ function renderCards() {
   el.cards.replaceChildren(...cards);
 }
 
-function permissionCard(p) {
+function permissionCard(p, session = state.current) {
   const card = document.createElement("div");
   card.className = "card";
   const h = document.createElement("h3");
@@ -736,14 +831,14 @@ function permissionCard(p) {
     b.textContent = o.name;
     if (o.kind === "allow_once") b.className = "primary";
     if (o.kind.startsWith("reject")) b.className = "danger";
-    b.addEventListener("click", () => command("permission", { permission: p.id, option: o.id }, b));
+    b.addEventListener("click", () => command("permission", { permission: p.id, option: o.id }, b, session));
     actions.append(b);
   }
   card.append(h, actions);
   return card;
 }
 
-function questionCard(q) {
+function questionCard(q, session = state.current) {
   const card = document.createElement("form");
   card.className = "card";
   const h = document.createElement("h3");
@@ -759,8 +854,8 @@ function questionCard(q) {
     p.className = "hint";
     p.textContent = "Opens on this device — the agent waits until you say you're done.";
     card.append(a, p);
-    actions.append(button("Done", "primary", () => command("question", { question: q.id, action: "accept", content: {} })),
-      button("Cancel", "", () => command("question", { question: q.id, action: "cancel" })));
+    actions.append(button("Done", "primary", () => command("question", { question: q.id, action: "accept", content: {} }, null, session)),
+      button("Cancel", "", () => command("question", { question: q.id, action: "cancel" }, null, session)));
     card.append(actions);
     return card;
   }
@@ -804,8 +899,8 @@ function questionCard(q) {
   actions.append(button("Submit", "primary", () => {
     const content = {};
     q.fields.forEach((f, i) => { const v = inputs[i](); if (v !== undefined && !(Array.isArray(v) && !v.length)) content[f.id] = v; });
-    command("question", { question: q.id, action: "accept", content });
-  }), button("Skip", "", () => command("question", { question: q.id, action: "decline" })));
+    command("question", { question: q.id, action: "accept", content }, null, session);
+  }), button("Skip", "", () => command("question", { question: q.id, action: "decline" }, null, session)));
   card.append(actions);
   card.addEventListener("submit", (e) => e.preventDefault());
   return card;
@@ -830,7 +925,7 @@ function renderStatus() {
   el.send.disabled = !s || s.phase === "closed" || (!working && !el.input.value.trim() && !state.pending.length);
   const left = document.createElement("span");
   if (!s) left.textContent = state.current ? "Connecting…" : "";
-  else if (s.phase === "starting") left.textContent = "Starting…";
+  else if (s.phase === "starting") left.textContent = "Starting…" + (s.queued ? ` · ${s.queued} queued` : "");
   else if (working) { left.className = "working"; left.textContent = "Working…" + (s.queued ? ` · ${s.queued} queued` : ""); }
   else if (s.phase === "closed") { left.className = "error"; left.textContent = s.closedReason || "Closed"; }
   const right = document.createElement("span");
@@ -877,15 +972,50 @@ async function submit() {
     if (state.status?.phase === "running") command("cancel", {});
     return;
   }
-  const images = state.pending.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
-  const ok = await command("send", { text, images });
-  if (ok) {
-    el.input.value = "";
-    state.pending = [];
-    renderAttachments();
-    autosize();
-    renderStatus();
-    scrollToBottom();
+  const pictures = state.pending;
+  const images = pictures.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
+  const session = state.current;
+  // Shown now; the Mac's item replaces it (`settleOutbox`).
+  const client = crypto.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2);
+  const m = { client, node: sendingNode(text, pictures, client), item: null, queued: false };
+  state.outbox.push(m);
+  el.transcript.append(m.node);
+  el.input.value = "";
+  state.pending = [];
+  renderAttachments();
+  autosize();
+  renderStatus();
+  scrollToBottom();
+  const sent = await sendMessage({ text, images, client }, session);
+  if (state.current !== session || !state.outbox.includes(m)) return;
+  if (!sent) {
+    // Not sent: it goes back in the composer (unless something new is there).
+    m.node.remove();
+    state.outbox.splice(state.outbox.indexOf(m), 1);
+    if (!el.input.value.trim() && !state.pending.length) {
+      el.input.value = text;
+      state.pending = pictures;
+      renderAttachments();
+      autosize();
+      renderStatus();
+    }
+    return;
+  }
+  m.item = sent.item || null;
+  m.queued = !!sent.queued;
+  m.at = Date.now();
+  // Neither (the Mac sends it once it has caught up): it shows when it goes.
+  if (!m.item && !m.queued) { m.node.remove(); state.outbox.splice(state.outbox.indexOf(m), 1); }
+  settleOutbox();
+}
+
+// A send, tried again if the connection dropped (the same `client`: the Mac
+// sends it once however often it's asked). The Mac's answer, or null.
+async function sendMessage(body, session) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await command("send", body, null, session, attempt < 3);
+    if (r !== "unreachable") return r || null;
+    await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt));
   }
 }
 
@@ -972,19 +1102,22 @@ function renderAttachments() {
 
 // ---------- Commands ----------
 
-async function command(name, body, button, session = state.current) {
+// The Mac's answer (an object), or false; `retrying`: a dropped connection
+// is "unreachable" (said nothing), for the caller to try again.
+async function command(name, body, button, session = state.current, retrying = false) {
   if (!session) return false;
   if (button) button.disabled = true;
   try {
     if (native) {
       const r = await native.postMessage({ name, body: JSON.stringify(body ?? {}) });
       if (r.status >= 300) { flash((JSON.parse(r.body || "{}")).error || "Sandshell said no (" + r.status + ")"); return false; }
-      return true;
+      return JSON.parse(r.body || "{}") || {};
     }
     const r = await post(`/api/sessions/${session}/${name}`, body);
     if (!r.ok) { flash((await r.json().catch(() => ({}))).error || "The Mac said no (" + r.status + ")"); return false; }
-    return true;
+    return (await r.json().catch(() => null)) || {};
   } catch (err) {
+    if (retrying) return "unreachable";
     flash("Couldn’t reach the Mac");
     return false;
   } finally {
@@ -1039,10 +1172,17 @@ async function runChecks() {
       report("Opened the check session", true);
       await waitReady(watch);
 
-      await command("send", { text: "hello from " + deviceName(), images: [] }, null, check.id);
+      const hello = { text: "hello from " + deviceName(), images: [], client: "check-" + Date.now() };
+      const sent = await command("send", hello, null, check.id);
       const pong = await watch.untilItem((i) => i.kind === "text" && /pong: hello from/.test(i.text || ""), 15000, "a pong");
       report("Sent a message and got the reply", !!pong, pong?.text || "");
+      report("The send named its message", !!sent?.item && watch.item(sent.item)?.kind === "user", sent?.item || JSON.stringify(sent));
       await waitReady(watch);
+      // Sent again (its answer lost): the same answer, and not sent twice.
+      const users = watch.count((i) => i.kind === "user");
+      const again = await command("send", hello, null, check.id);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      report("A send retried goes once", again?.item === sent?.item && watch.count((i) => i.kind === "user") === users);
 
       await command("send", { text: "image please", images: [] }, null, check.id);
       const image = await watch.untilItem((i) => i.kind === "image", 15000, "an image");
@@ -1061,6 +1201,9 @@ async function runChecks() {
       const perm = await watch.until("status", (s) => s?.permission, 15000, "a permission prompt");
       report("A permission prompt arrived", !!perm, perm?.permission?.title || "");
       if (perm) {
+        // …and in the list, for Needs You to answer.
+        const listed = (await (await fetch("/api/info")).json()).sessions.find((s) => s.id === check.id);
+        report("The list carries the prompt", listed?.permission?.id === perm.permission.id);
         await command("permission", { permission: perm.permission.id, option: "allow_once" }, null, check.id);
         const answered = await watch.untilItem((i) => i.kind === "text" && /Permission: allow_once/.test(i.text || ""), 15000, "the answer");
         report("Answered it (Allow)", !!answered);
@@ -1083,6 +1226,12 @@ async function runChecks() {
       const stopped = await watch.until("status", (s) => s?.phase === "ready", 10000, "stopped");
       report("Stopped a turn", !!busy && !!stopped);
     });
+    // A stream that asks for its last item only: the rest are earlier.
+    await withSession(check.id, async (watch) => {
+      const s = await watch.until("state", () => true, 10000);
+      report("Earlier messages on request", watch.count(() => true) === 1 && watch.omitted() > 0,
+        s ? watch.count(() => true) + " shown, " + watch.omitted() + " earlier" : "no state");
+    }, 1);
   } catch (err) {
     report("Unexpected error", false, String(err && err.message || err));
   } finally {
@@ -1110,16 +1259,16 @@ function deviceName() {
 }
 
 // A second event stream for the check session, with ways to wait on it.
-async function withSession(id, body) {
-  const stream = new EventSource("/api/events?session=" + encodeURIComponent(id));
+async function withSession(id, body, limit) {
+  const stream = new EventSource("/api/events?session=" + encodeURIComponent(id) + (limit ? "&items=" + limit : ""));
   const items = new Map();
-  let status = null, gotState = false;
+  let status = null, gotState = false, omitted = 0;
   const waiters = new Set();
   const notify = () => { for (const w of [...waiters]) w(); };
   for (const name of ["state", "patch"]) {
     stream.addEventListener(name, (e) => {
       const d = JSON.parse(e.data);
-      if (name === "state") { gotState = true; items.clear(); for (const i of d.items) items.set(i.id, i); status = d.status; }
+      if (name === "state") { gotState = true; items.clear(); for (const i of d.items) items.set(i.id, i); status = d.status; omitted = d.omitted; }
       else { for (const i of d.upserts) items.set(i.id, i); if (d.status) status = d.status; }
       notify();
     });
@@ -1132,6 +1281,9 @@ async function withSession(id, body) {
   });
   const seen = new Set();
   const watch = {
+    item: (id) => items.get(id),
+    count: (test) => [...items.values()].filter(test).length,
+    omitted: () => omitted,
     until: (what, test, timeout) => wait(() => (what === "state" ? gotState : test(status)) && { status, permission: status?.permission, question: status?.question }, timeout),
     // An item that wasn't there before this call.
     untilItem: (test, timeout) => {
