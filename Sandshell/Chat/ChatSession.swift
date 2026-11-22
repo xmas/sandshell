@@ -1776,9 +1776,11 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         case .closed(let status):
             permission = nil; waitingPermissions = []
             question = nil; waitingQuestions = []
+            // A start that didn't get there says how the process ended, whichever
+            // came first: this, or the start's own failure.
+            if !startedOnce { step("The agent’s process ended (\(status))", detail: launchError, error: true) }
             if case .closed = phase { return }   // already explained (e.g. not signed in)
             let wasUp = phase == .ready || phase == .running
-            if !wasUp { step("The agent’s process ended (\(status))", detail: launchError, error: true) }
             canReconnect = true
             if let launchError {
                 phase = .closed(launchError.prefix(1).uppercased() + launchError.dropFirst())
