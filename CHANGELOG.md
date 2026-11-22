@@ -2,6 +2,18 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.69 — "On This Mac"
+- **Chat without a sandbox.** A folder's Claude chats can now run right on your Mac — no Docker, no sbx: Settings ▸ General ▸ This Folder ▸ Agents run ▸ On this Mac. They use your own Claude sign-in and run as you, so a Mac chat says so with an amber "Mac" chip. Terminal sessions run in your login shell there too.
+- **A quicker first launch.** Sandshell asks one question: Start chatting (on this Mac, nothing to set up) or Set up sandboxes. Setting a folder up is one sheet instead of four steps.
+- **The Open palette.** ⌘O and ⌥⌘N open one Spotlight-style box: folders you've used, how each runs, or any path on disk.
+- **The Chats window.** Window ▸ Chats (⌥⌘C) is for chats that don't belong to a folder: each gets a scratch folder of its own, kept only if something was made in it.
+- **More ways in.** `sandshell chat "prompt"` starts a chat from Terminal, and the `sandshell` command and `sandshell://` links can choose how a folder runs and start a chat with a prompt typed in (running a folder on your Mac from a link asks you first).
+- **When a chat won't start, it says why.** After 8 seconds, or if it fails, a card above the composer shows each step of the start with its time, what the agent and sbx said, and — if the sandbox isn't letting new sessions in — what to do. Copy Details and Show Log are right there.
+- **No more "Default".** The model and effort show what Claude actually uses ("Opus 5.5 · Medium"), and the menu's Default rows say what they are.
+- **Canvas links in chat.** When Claude puts designs on a canvas it now links them in its reply; click one to open that page or design beside the chat. The canvas's page menu shows when each page last changed, marks the ones being worked on, and can sort by newest. A chat's Canvas button opens the board it drew on.
+- **Reading a chat is easier.** A chat at its end stays at its end as pasted pictures load and long replies stream, and Copy / Fork sit above the reply instead of over its first line.
+- **Remote Control is snappier.** Your message shows on your phone the moment you send it and is never sent twice; a Needs You list at the top answers every chat's permission or question without opening it; and Show Earlier loads more of a long chat.
+
 ## v0.2.68 — "Picture This"
 - **See the images you paste.** An image you paste or drop into a chat shows as a small picture above what you're typing, instead of just its name — click it for Quick Look. Once sent, the message shows its pictures too, here and on Remote Control devices.
 
