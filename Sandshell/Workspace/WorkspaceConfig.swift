@@ -214,6 +214,36 @@ enum ClaudeAccounts {
             + "another sign-in."
     }
 
+    /// Who each account was last seen signed in as (a chat's `AgentAccount`),
+    /// by name; "" is this Mac's. Shown beside it where accounts are picked.
+    nonisolated(unsafe) static var seenDefaults: UserDefaults = .standard   // tests: a suite of their own
+    private static let seenKey = "claudeAccountsSeen"
+
+    static func remember(_ summary: String, for account: String?) {
+        var seen = seenDefaults.dictionary(forKey: seenKey) as? [String: String] ?? [:]
+        guard seen[account ?? ""] != summary else { return }
+        seen[account ?? ""] = summary
+        seenDefaults.set(seen, forKey: seenKey)
+    }
+
+    static func seen(_ account: String?) -> String? {
+        (seenDefaults.dictionary(forKey: seenKey) as? [String: String])?[account ?? ""]
+    }
+
+    /// A terminal on this Mac that signs `account` in (nil: this Mac's own):
+    /// Claude Code with the account's folder as its config, where /login goes.
+    static func signInScript(account: String?, home: URL) -> String {
+        let q = SbxCommand.shellQuote
+        let name = account.map { "“\($0)”" } ?? "this Mac’s ~/.claude"
+        var lines = ["#!/bin/bash", "cd \(q(home.path(percentEncoded: false))) 2>/dev/null || true"]
+        if let account {
+            lines.append("export CLAUDE_CONFIG_DIR=\(q(claudeHome(account, home: home).appending(path: ".claude").path(percentEncoded: false)))")
+        }
+        lines.append("printf '%s\\n\\n' \(q("Signing Claude in for \(name). Type /login, finish in your browser, then /exit."))")
+        lines.append(#"exec "${SHELL:-/bin/zsh}" -lc claude"#)
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     /// Make `name`'s folder (and its `.claude`), ready to mount.
     static func make(_ name: String, home: URL) {
         try? FileManager.default.createDirectory(

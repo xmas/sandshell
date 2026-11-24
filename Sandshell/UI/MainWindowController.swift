@@ -18,6 +18,8 @@ final class MainWindowController: NSWindowController {
     private var sandboxObserver: AnyCancellable?
     /// Sandbox ▸ Folder Access…'s popover.
     private var accessPopover: NSPopover?
+    /// An account's sign-in terminal (Add Account…, Sign In…), kept while open.
+    private var signInTerminal: HostTerminalWindowController?
     /// Whether this window's Files inspector is open (per folder and window).
     private var filesVisibleKey = "filesPaneVisible"
     private var detail: PaneTreeController?
@@ -819,16 +821,7 @@ extension MainWindowController {
     /// The menu under the sandbox's name in the title bar.
     private func sandboxMenu() -> NSMenu? {
         guard let workspace, let box = focusedSandbox else { return nil }
-        if workspace.runsOnMac {
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            let header = NSMenuItem("Agents Run on This Mac", action: nil, target: nil, symbol: "laptopcomputer")
-            header.isEnabled = false
-            menu.addItem(header)
-            menu.addItem(.separator())
-            menu.addItem(NSMenuItem("Run Agents in a Sandbox") { [weak workspace] in workspace?.setRunner(.sandbox) })
-            return menu
-        }
+        if workspace.runsOnMac { return macMenu(workspace) }
         let stopped = workspace.containerPhases[box.agent] == .stopped
         let busy = workspace.sandboxBusy.contains(box.name)
         let menu = NSMenu()
@@ -859,6 +852,84 @@ extension MainWindowController {
         guard let access = focusedSandboxAccess else { return }
         accessPopover?.close()
         accessPopover = sandboxStatus.showAccess(access)
+    }
+
+    /// The laptop's menu, for a folder whose agents run on this Mac: where they
+    /// run (a choice), then which Claude account its chats use — this Mac's
+    /// or one of its own, each with who it was last seen signed in as — Add
+    /// Account…, and Sign In for the one picked.
+    private func macMenu(_ workspace: WorkspaceController) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(.sectionHeader(title: "Agents Run"))
+        let mac = NSMenuItem("On This Mac", symbol: "laptopcomputer")
+        mac.state = .on
+        mac.toolTip = "As you, in each chat's folder, with the account below. Sees what you can; asks before changes."
+        menu.addItem(mac)
+        let sandbox = NSMenuItem("In a Sandbox") { [weak workspace] in workspace?.setRunner(.sandbox) }
+        sandbox.image = NSImage(systemSymbolName: "cube", accessibilityDescription: nil)
+        sandbox.isEnabled = !workspace.isChats
+        sandbox.toolTip = workspace.isChats ? "The Chats window's chats always run on this Mac."
+            : "In this folder's sbx sandbox, which sees only its mounts."
+        menu.addItem(sandbox)
+
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "Claude Account"))
+        let current = workspace.claudeAccount
+        func accountItem(_ name: String?) -> NSMenuItem {
+            let who = ClaudeAccounts.seen(name) ?? (name == nil ? "your ~/.claude" : "not signed in yet")
+            let item = NSMenuItem("\(name ?? "This Mac’s") — \(who)") { [weak workspace] in
+                workspace?.setClaudeAccount(name)
+            }
+            item.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: nil)
+            item.state = name == current ? .on : .off
+            item.toolTip = "Chats started from now on use it (each chat's chooser says who it's signed in as)."
+            return item
+        }
+        menu.addItem(accountItem(nil))
+        var names = ClaudeAccounts.names(home: workspace.home)
+        if let current, !names.contains(current) { names.append(current) }
+        for name in names { menu.addItem(accountItem(name)) }
+        menu.addItem(NSMenuItem("Add Account…") { [weak self, weak workspace] in
+            guard let workspace, let name = Self.askAccountName(in: self?.window) else { return }
+            workspace.setClaudeAccount(name)
+            self?.signIn(name, home: workspace.home)
+        })
+        menu.addItem(NSMenuItem("Sign In to \(current.map { "“\($0)”" } ?? "This Mac’s")…") { [weak self, weak workspace] in
+            guard let workspace else { return }
+            self?.signIn(workspace.claudeAccount, home: workspace.home)
+        })
+        return menu
+    }
+
+    /// A name for a new Claude account (a plain folder name), or nil.
+    private static func askAccountName(in window: NSWindow?) -> String? {
+        let alert = NSAlert()
+        alert.messageText = "New Claude Account"
+        alert.informativeText = "A name for it, like “personal” or “work”: letters, digits, “.”, “_” and “-”. "
+            + "It gets a Claude folder of its own (~/.sandshell/claude-accounts/<name>), and you sign in to it next."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "personal"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Add")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        return ClaudeAccounts.isValid(name) ? name : nil
+    }
+
+    /// A terminal on this Mac where `account` signs in (/login), Claude Code
+    /// using that account's folder.
+    private func signIn(_ account: String?, home: URL) {
+        guard let theme else { return }
+        let terminal = HostTerminalWindowController(
+            title: "Sign In — \(account ?? "This Mac’s Claude")",
+            scriptBody: ClaudeAccounts.signInScript(account: account, home: home),
+            workingDirectory: home.path(percentEncoded: false), theme: theme)
+        terminal.onClose = { [weak self] in self?.signInTerminal = nil }
+        signInTerminal = terminal
+        terminal.focus()
     }
 
     /// The focused session's sandbox (its container name and agent).

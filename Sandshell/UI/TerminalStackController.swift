@@ -1832,6 +1832,9 @@ final class TerminalStackController: NSViewController {
                                    effort: current.agent == .claude ? controller.claudeEffort : nil,
                                    designBoard: controller.boardFolder(of: current).map { agentPath($0.path(percentEncoded: false)) })
             chat.macLaunch = macLaunch
+            // Its account's email, remembered for where accounts are picked.
+            let accountName = controller.claudeAccount
+            if current.agent == .claude { chat.onAccount = { ClaudeAccounts.remember($0.summary, for: accountName) } }
             // `&` runs in the session's folder on the Mac.
             chat.macFolder = current.workdir
             // Its own Claude account: sbx's proxy would put a global Anthropic

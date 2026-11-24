@@ -1427,6 +1427,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// Who this chat's agent is signed in as (nil: not known — an agent with
     /// no way to say, or a sandbox whose kit predates asking).
     @Published private(set) var account: AgentAccount?
+    /// Told a signed-in account once it's known (the window remembers it by name).
+    var onAccount: ((AgentAccount) -> Void)?
 
     /// Ask: Claude Code itself (through Sandshell's wrapper), or Codex's
     /// sign-in file where this Mac can read it (else sbx's proxy signs it in).
@@ -1436,6 +1438,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             guard hasExtras, let v = try? await extra(["op": "accountInfo"]) else { return }
             let found = AgentAccount.claude(v)
             if found != account { account = found }
+            if let found, found.email != nil { onAccount?(found) }
         case .codex:
             let file = URL(filePath: home, directoryHint: .isDirectory).appending(path: ".codex/auth.json")
             let found = (try? Data(contentsOf: file)).flatMap(AgentAccount.codex(authJSON:))
