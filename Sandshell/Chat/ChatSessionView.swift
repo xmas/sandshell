@@ -372,6 +372,10 @@ final class ChatSessionView: NSView {
         session.$permission.sink { [weak self] in self?.showPermission($0) }.store(in: &bag)
         session.$question.sink { [weak self] in self?.showQuestion($0) }.store(in: &bag)
         session.$mcpServers.sink { [weak self] in self?.showMCPSummary($0) }.store(in: &bag)
+        session.$account.dropFirst().sink { [weak self] account in
+            self?.bar.account = account
+            self?.showUsage(rereading: false)
+        }.store(in: &bag)
         session.$suggestedPrompt.sink { [weak self] in self?.composer.suggestion = $0 }.store(in: &bag)
         session.$queue.sink { [weak self] queue in
             guard let self else { return }
@@ -667,6 +671,10 @@ final class ChatSessionView: NSView {
             detailsHost?.rootView = detailView()
         } else {
             bar.readoutText = ClaudeReadout.text(cost: usage?.cost, percent: percent)
+        }
+        // Who it's signed in as, on the readout too (hover the ring).
+        if let account = session.account {
+            tip = ["Signed in as " + (account.detail.isEmpty ? account.summary : account.detail), tip].compactMap { $0 }.joined(separator: "\n")
         }
         bar.readoutDetail = tip ?? ""
         bar.choicesChanged()

@@ -550,6 +550,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 phase = heldTurn ? .running : .ready
                 warmSpare()
                 startFollowing()
+                // Who it's signed in as (the composer's chooser says).
+                Task { await self.refreshAccount() }
                 if !heldTurn, let (text, attachments) = queue.takeAll() {
                     send(text: text, attachments: attachments)
                 }
@@ -1420,6 +1422,28 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     func compact() {
         guard phase == .ready else { return }
         send(text: "/compact", attachments: [])
+    }
+
+    /// Who this chat's agent is signed in as (nil: not known — an agent with
+    /// no way to say, or a sandbox whose kit predates asking).
+    @Published private(set) var account: AgentAccount?
+
+    /// Ask: Claude Code itself (through Sandshell's wrapper), or Codex's
+    /// sign-in file where this Mac can read it (else sbx's proxy signs it in).
+    func refreshAccount() async {
+        switch agent {
+        case .claude:
+            guard hasExtras, let v = try? await extra(["op": "accountInfo"]) else { return }
+            let found = AgentAccount.claude(v)
+            if found != account { account = found }
+        case .codex:
+            let file = URL(filePath: home, directoryHint: .isDirectory).appending(path: ".codex/auth.json")
+            let found = (try? Data(contentsOf: file)).flatMap(AgentAccount.codex(authJSON:))
+                ?? (runsOnMac ? nil : AgentAccount(how: "sbx’s credential proxy"))
+            if found != account { account = found }
+        default:
+            return
+        }
     }
 
     /// Ask Claude Code which MCP servers this session has, and how they're doing.

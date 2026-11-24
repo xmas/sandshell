@@ -527,7 +527,27 @@ final class ComposerBar: NSView {
         needsLayout = true
     }
 
-    /// Model, effort and approvals in one menu, each its own section.
+    /// Who the chat's agent is signed in as: the chooser menu's first section.
+    var account: AgentAccount?
+
+    /// The chooser menu's Account section: the sign-in, its details as the tooltip.
+    static func accountMenuItems(_ account: AgentAccount?) -> [NSMenuItem] {
+        guard let account else { return [] }
+        let item = NSMenuItem(account.summary, symbol: "person.crop.circle")
+        item.isEnabled = false
+        item.toolTip = account.detail.isEmpty ? nil : account.detail
+        var items = [item]
+        let rest = [account.organization, account.plan, account.email == nil ? nil : account.how].compactMap { $0 }
+        if !rest.isEmpty {
+            let more = NSMenuItem(rest.joined(separator: " · "))
+            more.isEnabled = false
+            more.indentationLevel = 1
+            items.append(more)
+        }
+        return items
+    }
+
+    /// Account, model, effort and approvals in one menu, each its own section.
     func chooserMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -537,6 +557,7 @@ final class ComposerBar: NSView {
             menu.addItem(.sectionHeader(title: title))
             items.forEach(menu.addItem)
         }
+        section("Account", Self.accountMenuItems(account))
         if pieces.claudeChoosers {
             section("Model", claude.modelMenuItems())
             section("Effort", claude.effortMenuItems())

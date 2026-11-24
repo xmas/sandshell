@@ -4,7 +4,7 @@
 // requests on the adapter's own `_session/async_task/stop`: an asyncTaskId of
 // `sandshell:<base64url JSON>` is ours, and the reply's _meta.sandshell is the
 // answer — rewind (Claude Code's checkpoints), MCP status, reconnect, on/off,
-// and the /context breakdown (getContextUsage).
+// the /context breakdown (getContextUsage), and who it's signed in as (accountInfo).
 import { pathToFileURL } from "node:url";
 const dir = process.env.SANDSHELL_ACP_DIR;
 if (!dir) throw new Error("sandshell-acp: SANDSHELL_ACP_DIR isn't set");
@@ -24,6 +24,7 @@ ClaudeAcpAgent.prototype.stopAsyncTask = async function (params) {
     case "mcpReconnect": await q.reconnectMcpServer(req.name); result = await q.mcpServerStatus(); break;
     case "mcpToggle": await q.toggleMcpServer(req.name, !!req.enabled); result = await q.mcpServerStatus(); break;
     case "contextUsage": result = await q.getContextUsage({ detail: req.detail === "summary" ? "summary" : "full" }); break;
+    case "accountInfo": result = await q.accountInfo(); break;
     default: throw new Error("Unknown Sandshell request " + req.op);
   }
   return { stopped: false, _meta: { sandshell: result ?? null } };
