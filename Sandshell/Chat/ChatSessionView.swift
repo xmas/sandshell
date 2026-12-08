@@ -475,11 +475,13 @@ final class ChatSessionView: NSView {
         switch phase {
         // The status line under the pill says only what's out of the ordinary.
         case .starting:
-            statusLabel.stringValue = session.isCatchingUp
-                ? "Catching up with \(session.otherWriterName)…" : "Starting \(session.title)…"
+            // The pill says it ("Starting Claude…"); the line under it stays quiet.
+            statusLabel.stringValue = ""
             sendButton.mode = .send; sendButton.isEnabled = false
-            // Nothing to type into until the agent is up.
-            composer.setEnabled(false)
+            // Nothing to type into until the agent is up: the pill says so.
+            composer.setEnabled(false, reason: session.isCatchingUp
+                ? "Catching up with \(session.otherWriterName)… you can type when it’s done"
+                : "Starting \(composer.agentName)… you can type when it’s ready", busy: true)
         case .ready:
             refreshMCPQuietly()
             statusLabel.stringValue = ""
@@ -500,7 +502,8 @@ final class ChatSessionView: NSView {
             let reconnect = session.canReconnect && onReconnect != nil
             sendButton.mode = reconnect ? .reconnect : .send
             sendButton.isEnabled = reconnect
-            composer.setEnabled(false)
+            composer.setEnabled(false, reason: reconnect
+                ? "\(composer.agentName) stopped. Reconnect to keep going" : "This chat has ended")
         }
         statusLabel.toolTip = statusLabel.stringValue.isEmpty ? nil : statusLabel.stringValue
     }

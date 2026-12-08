@@ -113,6 +113,11 @@ extension NSColor {
     static let composerFill = NSColor(name: nil) { a in
         a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.07) : .white
     }
+    /// The pill while you can't type in it (the agent's starting, or gone):
+    /// sunk a shade into the background rather than a field's white.
+    static let composerUnavailableFill = NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0, alpha: 0.18) : .hex("#EFEAE4")
+    }
     /// A card above the pill (a queued message, the pinned plan): the pill's
     /// fill at 60 % — of its own alpha in dark (`withAlphaComponent` would
     /// replace the 7 % with 60 %, a grey slab).

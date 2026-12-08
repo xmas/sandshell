@@ -106,6 +106,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
         addSubview(chipRow)
         addSubview(scrollView)
         addSubview(sendButton)
+        addSubview(waitSpinner)
         heightConstraint = scrollView.heightAnchor.constraint(equalToConstant: Self.minFieldHeight)
         // Text starts 20 pt in (the line fragment pads 5 of it); the round
         // button sits 14 pt from the right edge, centred on a one-line pill and
@@ -127,6 +128,8 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
             sendButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -buttonInset),
             sendButton.widthAnchor.constraint(equalToConstant: ComposerSendButton.diameter),
             sendButton.heightAnchor.constraint(equalToConstant: ComposerSendButton.diameter),
+            waitSpinner.centerXAnchor.constraint(equalTo: sendButton.centerXAnchor),
+            waitSpinner.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
         ])
         rebuildChips()
     }
@@ -151,13 +154,14 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.composerFill.cgColor
+            // Off, the pill sinks into the background: not the white of a field.
+            layer?.backgroundColor = (isEnabled ? NSColor.composerFill : .composerUnavailableFill).cgColor
             layer?.borderColor = NSColor.composerBorder.cgColor
         }
     }
 
-    /// A click in the pill's padding puts the caret in the field.
-    override func mouseDown(with event: NSEvent) { focus() }
+    /// A click in the pill's padding puts the caret in the field (none while it's off).
+    override func mouseDown(with event: NSEvent) { if isEnabled { focus() } }
 
     func focus() { window?.makeFirstResponder(textView) }
 
@@ -186,12 +190,27 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
         }
     }
 
-    func setEnabled(_ enabled: Bool) {
+    /// Off, the pill says why in place of its placeholder (`reason`: "Starting
+    /// Claude…") on a sunken fill with no caret or I-beam, so it can't pass for
+    /// a field waiting for you; `busy` spins where Send goes (the agent is on
+    /// its way), else the round button keeps its own state (Reconnect).
+    func setEnabled(_ enabled: Bool, reason: String? = nil, busy: Bool = false) {
         textView.isEditable = enabled
-        // The field dims; the round button keeps its own state (Reconnect).
-        for v in [scrollView, chipRow] as [NSView] { v.alphaValue = enabled ? 1 : 0.55 }
+        // An empty field has nothing to select: no I-beam over it while it's off.
+        textView.isSelectable = enabled || !textView.string.isEmpty
+        if !enabled, window?.firstResponder === textView { window?.makeFirstResponder(nil) }
+        textView.unavailable = enabled ? nil : reason
+        // A draft left in it dims; the reason is drawn in its own grey.
+        scrollView.alphaValue = enabled || textView.string.isEmpty ? 1 : 0.55
+        chipRow.alphaValue = enabled ? 1 : 0.55
+        let spin = !enabled && busy
+        sendButton.isHidden = spin
+        if spin { waitSpinner.startAnimation(nil) } else { waitSpinner.stopAnimation(nil) }
+        needsDisplay = true
     }
     var isEnabled: Bool { textView.isEditable }
+    /// Spins in Send's place while the agent starts.
+    private let waitSpinner = NSProgressIndicator.spinner(.small)
 
     /// Where ⌘F/⌘G go while the composer has focus.
     var onFind: ((Any?) -> Void)? {
@@ -626,8 +645,12 @@ final class ComposerTextView: NSTextView {
     /// Greyed text after the caret that Tab would add (a command's rest).
     var ghost: String? { didSet { if ghost != oldValue { needsDisplay = true } } }
 
+    /// Why you can't type yet ("Starting Claude…"): shown instead of the
+    /// placeholder while the composer is off.
+    var unavailable: String? { didSet { if unavailable != oldValue { placeholderChanged() } } }
+
     /// What an empty field shows.
-    var shownPlaceholder: String { suggestion ?? placeholder }
+    var shownPlaceholder: String { unavailable ?? suggestion ?? placeholder }
 
     private func placeholderChanged() {
         setAccessibilityPlaceholderValue(shownPlaceholder)
@@ -652,6 +675,10 @@ final class ComposerTextView: NSTextView {
         let font = font ?? .role(.body)
         let grey: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.placeholderTextColor]
         if string.isEmpty, !shownPlaceholder.isEmpty {
+            // The reason it's off reads as a status, not as a hint to type.
+            let ink: [NSAttributedString.Key: Any] = unavailable == nil ? grey
+                : [.font: NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask),
+                   .foregroundColor: NSColor.secondaryLabelColor]
             let inset = textContainerInset
             let padding = textContainer?.lineFragmentPadding ?? 0
             // A suggestion can be long: one line, cut short at its end.
@@ -661,7 +688,7 @@ final class ComposerTextView: NSTextView {
                               width: max(bounds.width - 2 * (inset.width + padding), 0),
                               height: ceil(font.ascender - font.descender + font.leading))
             (shownPlaceholder as NSString).draw(with: line, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                                attributes: grey.merging([.paragraphStyle: style]) { $1 })
+                                                attributes: ink.merging([.paragraphStyle: style]) { $1 })
         }
         // The ghost: right after the last character (it only shows with the caret there).
         if let ghost, !ghost.isEmpty, let window {

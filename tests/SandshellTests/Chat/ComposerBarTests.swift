@@ -263,6 +263,27 @@ struct ComposerBarTests {
         #expect(composer.debugPlaceholder.hasPrefix("Message Claude…"))
     }
 
+    /// Off (the agent's starting), the pill says why instead of inviting a
+    /// message, and spins where Send goes; on again, it's a field.
+    @Test func whileOffThePillSaysWhyAndSpins() {
+        let composer = ChatComposerView(frame: NSRect(x: 0, y: 0, width: 600, height: 48))
+        composer.suggestion = "Run the tests"
+        composer.setEnabled(false, reason: "Starting Claude… you can type when it’s ready", busy: true)
+        #expect(!composer.isEnabled)
+        #expect(composer.debugPlaceholder == "Starting Claude… you can type when it’s ready")
+        #expect(composer.sendButton.isHidden)
+
+        composer.setEnabled(true)
+        #expect(composer.isEnabled)
+        #expect(composer.debugPlaceholder == "Run the tests")
+        #expect(!composer.sendButton.isHidden)
+
+        // Gone for good: no spinner, the round button (Reconnect) stays.
+        composer.setEnabled(false, reason: "This chat has ended")
+        #expect(composer.debugPlaceholder == "This chat has ended")
+        #expect(!composer.sendButton.isHidden)
+    }
+
     @Test func editingAQueuedMessagePutsItAheadOfTheDraft() {
         let composer = ChatComposerView(frame: NSRect(x: 0, y: 0, width: 600, height: 48))
         composer.setDraft("typed")
