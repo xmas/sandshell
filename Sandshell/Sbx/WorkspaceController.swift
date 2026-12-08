@@ -1346,10 +1346,16 @@ final class WorkspaceController: ObservableObject {
         await KitStore.publishedKitsChecked.value
         await learnKitRequirements(resolvedKits())
         await upgradeLegacyKits(for: agent)
-        let kits = kits(for: agent, from: resolvedKits())
-        let signature = configSignature(mounts: mounts, kits: kits, agent: agent)
+        var kits = kits(for: agent, from: resolvedKits())
+        var signature = configSignature(mounts: mounts, kits: kits, agent: agent)
 
         let existing = try await listing
+        // A new sandbox: first, the kits Sandshell offers every one (beads).
+        if existing == nil, await offerKitsBeforeCreating(for: agent) {
+            await learnKitRequirements(resolvedKits())
+            kits = self.kits(for: agent, from: resolvedKits())
+            signature = configSignature(mounts: mounts, kits: kits, agent: agent)
+        }
         let built: Sandbox
         if let existing {
             // A custom agent whose kit is no longer registered can't be
@@ -1448,6 +1454,62 @@ final class WorkspaceController: ObservableObject {
         // the log now so failures/warnings surface as they happen.
         refreshKitStartup(for: agent)
         refreshKitDrift(for: agent)
+    }
+
+    /// A folder's answer is being asked for (one question, however many of
+    /// its sandboxes are being created), by root path.
+    private static var kitOffersAsking: [String: Task<Bool, Never>] = [:]
+    /// Folders answered Not Now since Sandshell started: not asked again until it restarts.
+    private static var kitOffersPostponed: Set<String> = []
+
+    /// Before `sbx create`: ask whether this folder's sandboxes get the kits
+    /// Sandshell offers every new one (`KitStore.kitsToOffer`). Add stores
+    /// them in the folder's kits, and puts them in its other sandboxes too
+    /// (`sbx kit add`); Don't Ask stores that. True when kits were added.
+    private func offerKitsBeforeCreating(for agent: AgentKind) async -> Bool {
+        let root = workspace.rootURL.standardizedFileURL.path(percentEncoded: false)
+        if let asking = Self.kitOffersAsking[root] { return await asking.value }
+        let offers = KitStore.kitsToOffer(configured: resolvedKits(), declined: config.declinedKitOffers ?? [],
+                                             takesKits: KitStore.takesV3Kits(agent))
+        guard !offers.isEmpty, !Self.kitOffersPostponed.contains(root),
+              !isClosed, !AutomatedRun.isActive, !AppDelegate.isHostingTests else { return false }
+        let task = Task { @MainActor in await self.askToAdd(offers, creating: containerName(for: agent), root: root) }
+        Self.kitOffersAsking[root] = task
+        defer { Self.kitOffersAsking[root] = nil }
+        return await task.value
+    }
+
+    private func askToAdd(_ offers: [KitRef], creating name: String, root: String) async -> Bool {
+        let names = offers.map { $0.displayName ?? $0.ref }
+        let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!
+        let what = offers.map { "• \($0.displayName ?? $0.ref): \($0.summary ?? "")" }.joined(separator: "\n")
+        let answer = await Alerts.choose(
+            "Add \(list) to “\(name)”?",
+            what + "\n\nIt’s built into the sandbox, and this folder’s other sandboxes get it too. "
+                + "You can turn it off in Settings ▸ Kits.",
+            buttons: ["Add \(list)", "Not Now", "Don’t Ask for This Folder"], style: .informational, in: nil)
+        let refs = offers.map(\.ref)
+        switch answer {
+        case 0:
+            Log.info(.workspace, "adding \(refs.joined(separator: ", ")) to \(root)'s sandboxes before creating \(name)")
+            let previous = resolvedKits()
+            storeKits(previous + refs)
+            // Its other sandboxes get them in place, as a kit added in Settings does.
+            for other in containers.keys where containerName(for: other) != name {
+                runAction { @MainActor in
+                    try await self.serializedBringUp(for: other, joinInflight: false) {
+                        try await self.performKitAdd(refs, previousKits: previous, for: other)
+                    }
+                }
+            }
+            return true
+        case 2:
+            config.declinedKitOffers = (config.declinedKitOffers ?? []) + refs
+            saveConfig()
+        default:
+            Self.kitOffersPostponed.insert(root)
+        }
+        return false
     }
 
     private func recordSignature(_ signature: String, for name: String) {

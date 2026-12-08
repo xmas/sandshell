@@ -97,7 +97,31 @@ enum KitStore {
         KitRef(ref: BergHub.kitName, displayName: "berg",
                summary: "berg (Iceberg's CLI) and bd, signed in to the hub this Mac's berg uses, through sbx's proxy; "
                    + "git commits made as you."),
+        beads,
     ]
+
+    /// bd (beads), the issue tracker agents plan and record their work in:
+    /// its release, built into the sandbox (`kits/beads`).
+    static let beads = KitRef(ref: "beads", displayName: "beads",
+                              summary: "bd (beads), the issue tracker agents use to plan and record their work, on the sandbox's PATH.")
+
+    /// Kits Sandshell asks about before it creates a sandbox (`sbx create`):
+    /// each with the kits that already bring what it does.
+    static let offeredOnCreate: [(kit: KitRef, alreadyIn: [String])] = [
+        (beads, [BergHub.kitName]),   // berg's kit carries bd too
+    ]
+
+    /// What to ask about before creating `agent`'s sandbox: the offered kits
+    /// the folder's kits (`configured`) don't have yet, or anything that brings
+    /// the same, and that it hasn't said not to ask about (`declined`); none
+    /// for a sandbox that takes no kits (`takesV3Kits`).
+    static func kitsToOffer(configured: [String], declined: [String], takesKits: Bool) -> [KitRef] {
+        guard takesKits else { return [] }
+        let have = Set(configured.compactMap(bundledKitName))
+        return offeredOnCreate.filter { offer in
+            !have.contains(offer.kit.ref) && have.isDisjoint(with: offer.alreadyIn) && !declined.contains(offer.kit.ref)
+        }.map(\.kit)
+    }
 
     /// Every kit in the app's `kits/`, by name.
     static var bundledKitNames: [String] { (sandshellKits + optionalSandshellKits).map(\.ref) }

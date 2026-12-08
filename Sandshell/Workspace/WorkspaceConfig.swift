@@ -22,6 +22,9 @@ struct WorkspaceConfig: Codable {
     /// the registry's defaults. Kept apart from `kits` so an older Sandshell,
     /// which doesn't know them, never passes their bare names to sbx.
     var sandshellKits: [String]?
+    /// Kits offered on a new sandbox (`KitStore.offeredOnCreate`) this folder
+    /// said not to ask about again.
+    var declinedKitOffers: [String]?
     /// Which template tag sandboxes are created from (see `ImageChannel`).
     var imageChannel: ImageChannel
     /// `-t` reference when `imageChannel == .custom`.
@@ -73,6 +76,7 @@ struct WorkspaceConfig: Codable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion, policy, primaryAgent, configured, archiveInterval, theme, kits
         case imageChannel, customImage, claudeModel, claudeEffort, customAgents, sandshellKits, cloneRepo, claudeAccount, runner
+        case declinedKitOffers
     }
 
     init(from decoder: Decoder) throws {
@@ -98,6 +102,7 @@ struct WorkspaceConfig: Codable {
         claudeEffort = try c.decodeIfPresent(String.self, forKey: .claudeEffort)
         customAgents = try c.decodeIfPresent([AgentKind].self, forKey: .customAgents) ?? []
         sandshellKits = try c.decodeIfPresent([String].self, forKey: .sandshellKits)
+        declinedKitOffers = try c.decodeIfPresent([String].self, forKey: .declinedKitOffers)
         cloneRepo = try c.decodeIfPresent(Bool.self, forKey: .cloneRepo)
         claudeAccount = try c.decodeIfPresent(String.self, forKey: .claudeAccount).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
         // One a newer Sandshell knows and this one doesn't: its sandbox.

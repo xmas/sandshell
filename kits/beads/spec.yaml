@@ -1,0 +1,27 @@
+# syntax=docker/sandbox-kit:3
+# beads (bd) in a sandbox: the issue tracker agents use to plan and record
+# their work (https://github.com/gastownhall/beads). What its installer does
+# (curl -fsSL …/scripts/install.sh | bash: the release for this machine,
+# checked against the release's checksums.txt, on the PATH, with a `beads`
+# alias), done once when the kit is built — at a pinned release, not at every
+# start, so a sandbox never needs GitHub (or an approval for it) to have bd.
+schemaVersion: "3"
+kind: mixin
+version: "1.0.0"
+displayName: beads
+description: >-
+  bd (beads), the issue tracker agents use to plan and record their work, on
+  the sandbox's PATH.
+sourceUrl: https://github.com/xmas/sandshell-kits
+licenses: [Apache-2.0]
+
+args:
+  bdVersion:
+    default: "1.3.4"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: beads (bd) release to install
+    buildArg: BD_VERSION
+
+provides: ["bd@${{ kit.args.bdVersion }}"]
+
+dockerfile: ./Dockerfile

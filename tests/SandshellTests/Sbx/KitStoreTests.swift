@@ -410,3 +410,33 @@ final class KitStoreSpecTests {
         #expect(spec.summary == nil)
     }
 }
+
+/// `KitStore.kitsToOffer`: what Sandshell asks about before it creates a
+/// sandbox (the beads kit, unless the folder has it, has berg's kit — which
+/// carries bd — or said not to ask).
+struct KitOfferTests {
+    @Test(arguments: [
+        ([], [], true, ["beads"]),                                   // a folder with no kits: asked
+        (["docker.io/docker/sandbox-kit-git:latest"], [], true, ["beads"]),
+        (["beads"], [], true, []),                                   // already on
+        (["berg"], [], true, []),                                    // berg's kit has bd
+        ([], ["beads"], true, []),                                   // Don't Ask for This Folder
+        ([], [], false, []),                                         // a sandbox that takes no kits (Gemini)
+    ] as [([String], [String], Bool, [String])])
+    func beadsIsOfferedUnlessTheFolderHasBdOrDeclined(configured: [String], declined: [String],
+                                                      takesKits: Bool, offered: [String]) {
+        #expect(KitStore.kitsToOffer(configured: configured, declined: declined, takesKits: takesKits).map(\.ref) == offered)
+    }
+
+    @Test func theBeadsKitIsBundled() {
+        #expect(KitStore.bundledKitNames.contains("beads"))
+        #expect(KitStore.bundledKitName("beads") == "beads")
+    }
+
+    @Test func aDeclinedOfferSurvivesSavingTheConfig() throws {
+        var config = WorkspaceConfig(policy: MountPolicy())
+        config.declinedKitOffers = ["beads"]
+        let data = try JSONEncoder().encode(config)
+        #expect(try JSONDecoder().decode(WorkspaceConfig.self, from: data).declinedKitOffers == ["beads"])
+    }
+}
