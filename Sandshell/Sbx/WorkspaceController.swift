@@ -48,6 +48,9 @@ final class WorkspaceController: ObservableObject {
     /// each was last written.
     private var boardWatchers: [String: FileWatcher] = [:]
     private var boardWrites: [String: Date] = [:]
+    /// When each working session's transcript was last read for its title
+    /// (`shouldLookForTitle`).
+    private var titleLooks: [UUID: Date] = [:]
     private var subagentPollTask: Task<Void, Never>?
     /// The subagent poll's reads, kept while their files don't change.
     let subagentReads = FileReadCache()
@@ -1801,6 +1804,14 @@ extension WorkspaceController {
             rt.status = .working
             // Accumulate: completed bursts + elapsed in this burst.
             rt.workSeconds = rt.workSecondsCompleted + now.timeIntervalSince(rt.workingSince ?? now)
+            // Claude titles a conversation early in its first turn, and a
+            // first turn can run long (messages sent meanwhile join it): look
+            // for the title while it works too, not only when it ends.
+            if Self.shouldLookForTitle(lastLook: titleLooks[id], now: now),
+               session(id: id)?.generatedName == nil {
+                titleLooks[id] = now
+                adoptGeneratedName(id)
+            }
         } else {
             if rt.status == .working, let since = rt.workingSince {
                 // Bank the completed burst so the next one adds on top.
@@ -1809,6 +1820,7 @@ extension WorkspaceController {
             }
             rt.status = .ready
             rt.workingSince = nil
+            titleLooks[id] = nil
             // Flag unread only if the session finished in the background.
             if selection != .session(id) { rt.isUnread = true }
             // Remember when, for the list's order and "Xm ago" after a relaunch
@@ -2390,9 +2402,19 @@ extension WorkspaceController {
         session(id: id).map(displayName(of:))
     }
 
+    /// How often a working, untitled session's transcript is read for one.
+    nonisolated static let titleLookInterval: TimeInterval = 15
+
+    /// Look for a working session's title now: at the start of its work, then
+    /// every `titleLookInterval`.
+    nonisolated static func shouldLookForTitle(lastLook: Date?, now: Date) -> Bool {
+        guard let lastLook else { return true }
+        return now.timeIntervalSince(lastLook) >= titleLookInterval
+    }
+
     /// Claude titles a conversation during its first turn (an `ai-title` line
-    /// in its transcript): once a turn has finished, take that title, once.
-    /// Other agents have none: their first prompt stands.
+    /// in its transcript): while it works and once a turn has finished, take
+    /// that title, once. Other agents have none: their first prompt stands.
     func adoptGeneratedName(_ id: UUID) {
         guard let s = session(id: id), s.generatedName == nil, s.agent == .claude, let tid = s.transcriptID,
               let url = TranscriptReader.transcriptURL(agent: .claude, workdir: s.conversationWorkdir,

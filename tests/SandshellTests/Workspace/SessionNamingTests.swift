@@ -206,6 +206,15 @@ extension SessionNamingTests {
             #expect(try JSONDecoder().decode(Session.self, from: data).recentPrompts == ["fix it"])
         }
 
+        /// A long first turn is titled while it runs: its transcript is read
+        /// as work starts, then every `titleLookInterval`.
+        @Test(arguments: [(nil as TimeInterval?, true), (0, false), (14, false), (15, true), (60, true)])
+        func aWorkingSessionLooksForItsTitleEvery15Seconds(sinceLastLook: TimeInterval?, looks: Bool) {
+            let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
+            let last = sinceLastLook.map { now.addingTimeInterval(-$0) }
+            #expect(WorkspaceController.shouldLookForTitle(lastLook: last, now: now) == looks)
+        }
+
         @Test func theFirstTitleSticks() {
             var s = SessionNamingTests.session()
             let blank = s.adoptGeneratedName("  ")
