@@ -1797,8 +1797,46 @@ function find(action) {
   f.count.textContent = found ? "" : "Not found";
 }
 
+// A selection made in a code block ends at its text. A triple-click there
+// selects the line with its newline and runs on past the block (into its Copy
+// button), and WebKit then paints the selection down to the block's bottom
+// edge and across to its right one; a drag past the end does the same.
+function trimCodeSelection(e) {
+  const pre = e.target instanceof Element ? e.target.closest("pre") : null;
+  const sel = getSelection();
+  if (!pre || !sel.rangeCount) return;
+  const r = sel.getRangeAt(0);
+  if (!pre.contains(r.startContainer) || pre.contains(r.endContainer)
+      && !(r.endContainer === pre && r.endOffset === pre.childNodes.length)) return;
+  // Past the block's end: only a triple-click, or a drag into the block's own Copy.
+  if (e.detail < 3 && !pre.parentElement.contains(r.endContainer)) return;
+  const inside = document.createRange();
+  inside.setStart(r.startContainer, r.startOffset);
+  inside.setEnd(pre, pre.childNodes.length);
+  const end = textPoint(pre, inside, inside.toString().replace(/\n+$/, "").length);
+  if (end) sel.setBaseAndExtent(r.startContainer, r.startOffset, end[0], end[1]);
+}
+
+// The text node and offset `count` characters after `range`'s start, in `root`.
+function textPoint(root, range, count) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node, started = false;
+  while ((node = walker.nextNode())) {
+    let from = 0;
+    if (!started) {
+      if (node === range.startContainer) from = range.startOffset;
+      else if (!range.intersectsNode(node)) continue;
+      started = true;
+    }
+    if (count <= node.data.length - from) return [node, from + count];
+    count -= node.data.length - from;
+  }
+  return null;
+}
+
 function setUpTranscript() {
   el.transcript.addEventListener("click", onTranscriptClick);
+  el.transcript.addEventListener("mouseup", trimCodeSelection);
   window.sandshellFind = find;
   ui.jump = actionButton("jump", "↓", "Jump to the Newest");
   ui.jump.hidden = true;

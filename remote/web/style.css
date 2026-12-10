@@ -362,7 +362,7 @@ details[open] > summary::after { transform: rotate(90deg); }
 .transcript-only button.done { color: var(--ok); }
 .transcript-only:not(.can-fork) .act-fork, .transcript-only:not(.can-undo) .act-undo { display: none; }
 .transcript-only .code { position: relative; }
-.transcript-only .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); }
+.transcript-only .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); -webkit-user-select: none; user-select: none; }
 .transcript-only .code:hover .copy-code { display: block; }
 .transcript-only .act-undo { color: var(--accent); }
 .transcript-only a.file { color: var(--accent); text-decoration: none; }
