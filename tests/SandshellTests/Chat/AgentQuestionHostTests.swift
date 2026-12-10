@@ -74,3 +74,44 @@ struct AgentQuestionHostTests {
         #expect(card.answers.isEmpty)
     }
 }
+
+/// The card is as tall as it is at the width it has: where an option's
+/// description wraps it grows, instead of running past its frame over the
+/// composer below (SwiftUI's own height is its unwrapped one).
+@MainActor
+struct AgentQuestionHostSizeTests {
+    @Test func aNarrowCardIsTallEnoughForItsWrappedOptions() {
+        let long = String(repeating: "Ship what's here, then reconcile main afterwards. ", count: 4)
+        let options = ["Pull first", "Release now", "Nothing to pull"].map {
+            AgentQuestion.Option(value: $0, title: $0, detail: long, preview: nil)
+        }
+        let question = AgentQuestion(
+            rpcID: 1, message: "Release?", mode: .form,
+            fields: [AgentQuestion.Field(id: "release", title: "Release", detail: nil, kind: .choice(options),
+                                         required: false, companionOf: nil, defaultValue: nil)],
+            toolCallID: nil)
+        let host = AgentQuestionHost(AgentQuestionForm(question) { _ in })
+        // As in the chat: a column of the card above the composer.
+        let below = NSView()
+        below.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        let stack = NSStackView(views: [host, below])
+        stack.orientation = .vertical
+        stack.alignment = .width
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let chat = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 1000))
+        chat.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: chat.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: chat.trailingAnchor),
+            stack.bottomAnchor.constraint(equalTo: chat.bottomAnchor),
+        ])
+        for _ in 0..<3 { chat.layoutSubtreeIfNeeded() }
+
+        let needed = host.height(at: 420)
+        let unwrapped = host.height(at: 4000)
+        #expect(needed > unwrapped, "the descriptions wrap at 420 pt")
+        #expect(host.frame.height >= needed)
+        #expect(below.frame.maxY <= host.frame.minY - 8 + 0.5, "the composer stays clear of the card")
+    }
+}

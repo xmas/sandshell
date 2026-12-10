@@ -16,6 +16,33 @@ final class AgentQuestionHost: NSHostingView<AgentQuestionView> {
         setAccessibilityIdentifier("chat-question-host")
     }
 
+    /// Its height at the width it has: SwiftUI's own (its ideal size) is
+    /// measured with every line unwrapped, so where an option's description
+    /// wraps the card ran past its frame, over the composer below it.
+    override var intrinsicContentSize: NSSize {
+        guard bounds.width > 0 else { return super.intrinsicContentSize }
+        return NSSize(width: NSView.noIntrinsicMetric, height: height(at: bounds.width))
+    }
+
+    /// Measures the same form (it shows what the card shows).
+    private lazy var measure = NSHostingController(rootView: AgentQuestionView(form: form))
+
+    /// How tall the card is at `width`.
+    func height(at width: CGFloat) -> CGFloat {
+        ceil(measure.sizeThatFits(in: NSSize(width: width, height: 10_000)).height)
+    }
+
+    private var measuredWidth: CGFloat = 0
+
+    override func layout() {
+        super.layout()
+        // A new width wraps it differently: measure again.
+        if bounds.width != measuredWidth {
+            measuredWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
+    }
+
     @available(*, unavailable) required init(rootView: AgentQuestionView) { fatalError() }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
