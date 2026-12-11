@@ -253,3 +253,25 @@ struct ClaudeFolderTrustTests {
     }
 }
 
+
+// MARK: - MCP servers
+
+/// `mcpServerNames(fromList:)` reads `sbx mcp ls`, which decides whether a new
+/// sandbox gets the Mac's Xcode.
+struct SbxClientMCPListTests {
+    @Test("Reads the server names under the header", arguments: [
+        ("NAME    TYPE    URL/COMMAND\nxcode   stdio   xcrun mcpbridge\ngithub  remote  https://api.example.com/mcp\n",
+         Set(["xcode", "github"])),
+        ("Starting sandbox daemon…\nNAME  TYPE  URL/COMMAND\nxcode stdio xcrun mcpbridge\n", Set(["xcode"])),
+        ("NAME  TYPE  URL/COMMAND\n", Set<String>()),
+        ("", Set<String>()),
+    ])
+    func readsNames(output: String, expected: Set<String>) {
+        #expect(SbxClient.mcpServerNames(fromList: output) == expected)
+    }
+
+    @Test("Nothing before the header counts as a server")
+    func ignoresBannerWithoutHeader() {
+        #expect(SbxClient.mcpServerNames(fromList: "Starting sandbox daemon…\n").isEmpty)
+    }
+}

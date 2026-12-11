@@ -461,6 +461,43 @@ actor SbxClient {
         try await list().first { $0.name == name }
     }
 
+    // MARK: - MCP servers from the Mac
+
+    /// The Mac's Xcode, as sbx knows it once registered
+    /// (`sbx mcp add xcode --command xcrun --args mcpbridge`): each new sandbox
+    /// gets it, so its agents can build and test through Xcode
+    /// (`scripts/xcode-sandbox.py`, docs/xcode-from-a-sandbox.md).
+    nonisolated static let xcodeMCPServer = "xcode"
+
+    /// The MCP servers registered with sbx (`sbx mcp ls`), or none when it can't say.
+    func registeredMCPServers() async -> Set<String> {
+        guard let out = try? await run(["mcp", "ls"], routine: true), out.ok else { return [] }
+        return Self.mcpServerNames(fromList: out.stdout)
+    }
+
+    /// The names in `sbx mcp ls`'s table: a `NAME TYPE URL/COMMAND` header, then
+    /// a server a line (a daemon's startup banner ahead of the header is skipped).
+    nonisolated static func mcpServerNames(fromList output: String) -> Set<String> {
+        var names: Set<String> = []
+        var pastHeader = false
+        for line in output.split(whereSeparator: \.isNewline) {
+            let columns = line.split(whereSeparator: \.isWhitespace)
+            guard let first = columns.first else { continue }
+            if !pastHeader {
+                pastHeader = first == "NAME"
+                continue
+            }
+            names.insert(String(first))
+        }
+        return names
+    }
+
+    /// Serve a registered server in a sandbox (`sbx mcp load <server> --sandbox <name>`).
+    func loadMCP(server: String, sandbox: String) async throws {
+        let out = try await run(["mcp", "load", server, "--sandbox", sandbox], timeout: 60)
+        if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+    }
+
     // MARK: - Files into a sandbox
 
     /// Where pasted images go inside a sandbox: its own /tmp, so nothing lands

@@ -1318,6 +1318,8 @@ final class WorkspaceController: ObservableObject {
         containerPhases[agent] = .running
         refreshKitStartup(for: agent)
         refreshKitDrift(for: agent)
+        // The swapped-in container may not carry a loaded server over.
+        await loadXcode(into: name)
     }
 
     /// Shared create/attach/rebuild core for an agent's container. `force`
@@ -1454,6 +1456,22 @@ final class WorkspaceController: ObservableObject {
         // the log now so failures/warnings surface as they happen.
         refreshKitStartup(for: agent)
         refreshKitDrift(for: agent)
+        await loadXcode(into: name)
+    }
+
+    /// Give a new sandbox the Mac's Xcode (`SbxClient.xcodeMCPServer`) when
+    /// it's registered with sbx, so its agents can build and test through it.
+    /// Nothing happens when it isn't; a failed load is logged, never thrown:
+    /// the sandbox is fine without it.
+    private func loadXcode(into sandbox: String) async {
+        let server = SbxClient.xcodeMCPServer
+        guard await SbxClient.shared.registeredMCPServers().contains(server) else { return }
+        do {
+            try await SbxClient.shared.loadMCP(server: server, sandbox: sandbox)
+            Log.info(.workspace, "loaded MCP server '\(server)' into '\(sandbox)'")
+        } catch {
+            Log.error(.workspace, "mcp load \(server) → '\(sandbox)' failed: \(error.localizedDescription)")
+        }
     }
 
     /// A folder's answer is being asked for (one question, however many of
