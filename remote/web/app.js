@@ -1506,6 +1506,7 @@ function configure(c) {
   const root = document.documentElement;
   root.classList.toggle("can-fork", !!c.canFork);
   root.classList.toggle("can-undo", !!c.canUndo);
+  root.classList.toggle("can-run", !!c.canRun);
   if (c.replyFont) root.style.setProperty("--reply-font", c.replyFont);
   if (c.messageFont) root.style.setProperty("--message-font", c.messageFont);
   // The app's type scale (Theme.swift's TypeRole), so the page and the
@@ -1632,8 +1633,15 @@ function actionButton(cls, label, title) {
   return b;
 }
 
+// A command you can run from the composer (`!…` in the sandbox, `&…` on the
+// Mac): one line, the sigil, then something (ChatSession.localCommand).
+function isCommand(text) {
+  return /^[!&]\s*\S/.test(text.trim()) && !text.trim().includes("\n");
+}
+
 // Copy and Fork on a reply, Copy on your message, Copy on a code block,
-// Undo on a turn's changes; file paths that exist on the Mac become links.
+// Copy and Run on a command; Undo on a turn's changes; file paths that exist
+// on the Mac become links.
 function decorate(item, div) {
   if (item.kind === "text" || (item.kind === "user" && item.text)) {
     const bar = document.createElement("div");
@@ -1646,7 +1654,27 @@ function decorate(item, div) {
     const wrap = document.createElement("div");
     wrap.className = "code";
     pre.replaceWith(wrap);
-    wrap.append(pre, actionButton("copy-code", "Copy", "Copy Code"));
+    const copy = actionButton("copy-code", "Copy", "Copy Code");
+    if (isCommand(pre.textContent)) {
+      const bar = document.createElement("span");
+      bar.className = "code-actions";
+      bar.append(runButton(), copy);
+      wrap.append(pre, bar);
+    } else {
+      wrap.append(pre, copy);
+    }
+  }
+  if (item.kind === "text") {
+    for (const code of div.querySelectorAll("code")) {
+      if (code.closest("pre, .cmd, a") || !isCommand(code.textContent)) continue;
+      const wrap = document.createElement("span");
+      wrap.className = "cmd";
+      code.replaceWith(wrap);
+      const bar = document.createElement("span");
+      bar.className = "cmd-actions";
+      bar.append(actionButton("copy-cmd", "Copy", "Copy the Command"), runButton());
+      wrap.append(code, bar);
+    }
   }
   if (item.kind === "changes" && item.turn && !item.restored) {
     const undo = actionButton("act-undo", "Undo", "Put these files back as they were before this turn");
@@ -1654,6 +1682,10 @@ function decorate(item, div) {
     div.append(" ", undo);
   }
   if (["text", "user", "thought", "notice", "tool", "changes"].includes(item.kind)) linkFiles(item.id, div);
+}
+
+function runButton() {
+  return actionButton("run-cmd", "Run", "Copy it, and put it in the message field: press Return to run it");
 }
 
 // What an item shows, without its buttons.
@@ -1721,6 +1753,12 @@ function wrapFileLinks(node, links) {
   }
 }
 
+// The command a Copy or Run button belongs to (an inline one, or a block).
+function commandText(button) {
+  const holder = button.closest(".cmd, .code");
+  return (holder.querySelector(":scope > code, :scope > pre")?.textContent || "").trim();
+}
+
 function copied(b) {
   const was = b.textContent;
   b.textContent = "Copied";
@@ -1749,8 +1787,13 @@ function onTranscriptClick(e) {
   } else if (target.matches(".act-fork") && item) {
     tellMac("fork", { text: item.text || "" });
   } else if (target.matches(".copy-code")) {
-    tellMac("copy", { text: target.parentElement.querySelector("pre").textContent });
+    tellMac("copy", { text: target.closest(".code").querySelector("pre").textContent });
     copied(target);
+  } else if (target.matches(".copy-cmd")) {
+    tellMac("copy", { text: commandText(target) });
+    copied(target);
+  } else if (target.matches(".run-cmd")) {
+    tellMac("runCommand", { text: commandText(target) });
   } else if (target.matches(".act-undo")) {
     tellMac("undo", { turn: target.dataset.turn });
   }

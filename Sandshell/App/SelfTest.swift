@@ -3977,12 +3977,14 @@ enum SelfTest {
 
     /// Paths that exist on this Mac (relative or absolute, with :line, with
     /// spaces) and URLs become links in the transcript page; Copy on a code
-    /// block copies its code; a transcript that can't fork offers Copy alone.
+    /// block copies its code; a transcript that can't fork offers Copy alone;
+    /// a command (`!…`, `&…`) has its own Copy, and Run puts it in the composer.
     private static func links() async {
         let cwd = FileManager.default.currentDirectoryPath
         let (view, _, host) = await webTranscript([.agentText(id: "a", text:
             "See Sandshell/Chat/ChatSessionView.swift:12, the docs at https://example.com/x, "
-            + "/usr/bin/git and /no/such/thing.swift.\n\n```json\n{\n  \"x\": 1\n}\n```")], workdir: cwd)
+            + "/usr/bin/git and /no/such/thing.swift.\n\n```json\n{\n  \"x\": 1\n}\n```\n\n"
+            + "Run `&scripts/release.sh`, not `ls -la`.\n\n```\n!git status\n```")], workdir: cwd)
         defer { host.close() }
         func pageLinks() async -> [[String]] {
             await view.debugValue("""
@@ -4008,6 +4010,26 @@ enum SelfTest {
         _ = await view.debugRun("document.querySelector('.copy-code').click(); return true")
         check(await until(3) { view.pasteboard.string(forType: .string) == "{\n  \"x\": 1\n}" },
               "a code block's Copy copies its code, no fences (\(view.pasteboard.string(forType: .string) ?? "nothing"))")
+
+        // Commands: an inline one gets Copy (and Run, once something takes it); a plain `code` doesn't.
+        check(await view.debugValue("return [...document.querySelectorAll('.cmd > code')].map(c => c.textContent).join('|')")
+              as? String == "&scripts/release.sh", "only the inline command gets Copy and Run")
+        check(await view.debugRun("return getComputedStyle(document.querySelector('.cmd .run-cmd')).display === 'none'") == true,
+              "a transcript with no composer offers no Run")
+        view.pasteboard.clearContents()
+        _ = await view.debugRun("document.querySelector('.copy-cmd').click(); return true")
+        check(await until(3) { view.pasteboard.string(forType: .string) == "&scripts/release.sh" },
+              "a command's Copy copies it alone (\(view.pasteboard.string(forType: .string) ?? "nothing"))")
+        var ran: [String] = []
+        view.onRunCommand = { ran.append($0) }
+        check(await untilAsync(3) { await view.debugRun("return getComputedStyle(document.querySelector('.cmd .run-cmd')).display !== 'none'") == true },
+              "Run shows once the window takes commands")
+        view.pasteboard.clearContents()
+        _ = await view.debugRun("document.querySelector('.cmd .run-cmd').click(); return true")
+        check(await until(3) { ran == ["&scripts/release.sh"] }, "an inline command's Run hands it to the composer (\(ran))")
+        check(view.pasteboard.string(forType: .string) == "&scripts/release.sh", "Run copies it too")
+        _ = await view.debugRun("document.querySelector('.code-actions .run-cmd').click(); return true")
+        check(await until(3) { ran.last == "!git status" }, "a command's code block has Run too (\(ran))")
 
         // Paths with spaces: quoted, backslash-escaped, or bare.
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("sandshell-links-\(UUID().uuidString.prefix(6))")

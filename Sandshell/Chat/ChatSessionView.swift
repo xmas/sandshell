@@ -293,6 +293,7 @@ final class ChatSessionView: NSView {
         bar.readoutButton.target = self
         bar.readoutButton.action = #selector(showDetails)
         transcript.onUndo = { [weak self] turn in self?.undo(turn) }
+        transcript.onRunCommand = { [weak self] command in self?.composer.putCommand(command) }
         let footer = bar
         updatePieces()
 

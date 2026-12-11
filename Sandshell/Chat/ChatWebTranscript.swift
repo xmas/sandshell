@@ -30,6 +30,9 @@ final class ChatWebTranscript: NSView {
     var onFork: ((_ replyText: String) -> Void)? { didSet { sendConfig() } }
     /// "Undo" on a turn's changed-files line.
     var onUndo: ((_ turn: String) -> Void)? { didSet { sendConfig() } }
+    /// "Run" on a command in a reply (`!…`, `&…`): it's been copied; put it
+    /// in the composer, where Return runs it.
+    var onRunCommand: ((_ command: String) -> Void)? { didSet { sendConfig() } }
     /// Where Copy puts things (self-tests use their own, not the clipboard).
     var pasteboard = NSPasteboard.general
 
@@ -170,6 +173,7 @@ final class ChatWebTranscript: NSView {
     struct Config: Encodable, Sendable {
         let canFork: Bool
         let canUndo: Bool
+        let canRun: Bool
         /// The artboard strip's color (`#RRGGBB`); nil: no strip.
         let artboards: String?
         let replyFont: String
@@ -190,7 +194,7 @@ final class ChatWebTranscript: NSView {
 
     /// What this transcript offers, its fonts and sizes.
     private func sendConfig() {
-        send("config", Config(canFork: onFork != nil, canUndo: onUndo != nil,
+        send("config", Config(canFork: onFork != nil, canUndo: onUndo != nil, canRun: onRunCommand != nil,
                               artboards: artboardStrip.map { "#" + $0.color.hexString },
                               replyFont: Self.cssFamily(ChatFonts.reply), messageFont: Self.cssFamily(ChatFonts.message),
                               sizes: .app))
@@ -293,6 +297,11 @@ final class ChatWebTranscript: NSView {
             if let text = body["text"] as? String { onFork?(text) }
         case "undo":
             if let turn = body["turn"] as? String { onUndo?(turn) }
+        case "runCommand":
+            guard let text = body["text"] as? String, ChatSession.localCommand(text) != nil else { break }
+            pasteboard.clearContents()
+            pasteboard.setString(text, forType: .string)
+            onRunCommand?(text)
         case "artboards":
             // Files a turn wrote → the artboards they are, on this chat's board.
             guard let strip = artboardStrip, let paths = body["paths"] as? [String] else {

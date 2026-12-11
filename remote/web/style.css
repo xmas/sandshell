@@ -364,6 +364,24 @@ details[open] > summary::after { transform: rotate(90deg); }
 .transcript-only .code { position: relative; }
 .transcript-only .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); -webkit-user-select: none; user-select: none; }
 .transcript-only .code:hover .copy-code { display: block; }
+/* A command in a reply (`!…`, `&…`): Copy and Run over it while you hover it.
+   (Touching it, so the pointer can move onto them.) */
+.transcript-only .cmd { position: relative; }
+.transcript-only .cmd-actions {
+  position: absolute; bottom: calc(100% - 2px); left: 0; z-index: 5; display: none; gap: 2px; padding: 2px; white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
+  font-family: var(--font); -webkit-user-select: none; user-select: none;
+}
+.transcript-only .cmd:hover > .cmd-actions { display: flex; }
+.transcript-only .cmd-actions button, .transcript-only .run-cmd {
+  border: 0; background: transparent; color: var(--muted); font-size: var(--t-small); padding: 2px 8px; border-radius: 6px;
+}
+.transcript-only .cmd-actions button:hover, .transcript-only .run-cmd:hover { background: var(--hover); color: var(--text); }
+/* A command's code block: Run beside its Copy. */
+.transcript-only .code-actions { position: absolute; top: 4px; right: 4px; display: none; gap: 2px; -webkit-user-select: none; user-select: none; }
+.transcript-only .code:hover > .code-actions { display: flex; }
+.transcript-only .code-actions > button { position: static; display: block; background: var(--panel); }
+.transcript-only:not(.can-run) .run-cmd { display: none !important; }
 .transcript-only .act-undo { color: var(--accent); }
 .transcript-only a.file { color: var(--accent); text-decoration: none; }
 .transcript-only a.file:hover { text-decoration: underline; }
@@ -386,7 +404,7 @@ details[open] > summary::after { transform: rotate(90deg); }
 @media print {
   html, body, #app, #chat-pane { height: auto !important; overflow: visible !important; display: block !important; background: #fff; color: #000; }
   .transcript { overflow: visible !important; height: auto !important; }
-  .actions, .copy-code, .jump, #find, .act-undo { display: none !important; }
+  .actions, .copy-code, .cmd-actions, .run-cmd, .jump, #find, .act-undo { display: none !important; }
   details:not([open]) > :not(summary) { display: none; }
 }
 

@@ -227,6 +227,16 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
         saveDraft()
     }
 
+    /// A command to run (a reply's "Run"): the whole message, as a command must
+    /// be, caret at its end, waiting for Return. Typed over what was there, so
+    /// ⌘Z brings that back.
+    func putCommand(_ command: String) {
+        guard isEnabled else { return setDraft(command) }
+        let all = NSRange(location: 0, length: (textView.string as NSString).length)
+        textView.insertText(command, replacementRange: all)
+        focus()
+    }
+
     /// Add to what's in the composer, a paragraph after it.
     func addToDraft(_ text: String) { setDraft(ComposerDrafts.joined([draftText, text])) }
 
