@@ -444,6 +444,17 @@ extension SidebarRowStatusTests {
             #expect(palette.color(for: SessionRowStatus.Tone.muted) == palette.muted)
         }
 
+        /// The sidebar's edge and footer lines: near its own color, whatever it is
+        /// (a mid-tone one once got the light theme's near-white edge).
+        @Test(arguments: ["747B87", "2A2320", "FFFFFF", "0F1116"])
+        func linesStayCloseToTheSidebarsColor(hex: String) {
+            let background = NSColor.hex(hex)
+            let palette = SidebarPalette(background: background, foreground: background.readableInk,
+                                         isDark: background.prefersLightInk)
+            #expect(palette.separator.contrast(with: background) < 1.4)
+            #expect(Self.distance(palette.separator, hex) > 4, "still visible")
+        }
+
         @Test func aLightSidebarGetsLightFillsAndDarkerStatusColours() {
             let light = SidebarPalette(background: .hex("FFFFFF"), foreground: .hex("1A1D24"), isDark: false)
             #expect(light.selectedFill.brightnessComponent > 0.85)

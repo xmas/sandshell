@@ -597,7 +597,10 @@ final class SidebarListController: NSViewController {
         let p = SidebarPalette(c)
         view.appearance = NSAppearance(named: c.isDark ? .darkAqua : .aqua)
         view.layer?.backgroundColor = c.sidebar.cgColor
-        rightBorder.layer?.backgroundColor = c.border.cgColor
+        // Mixed from the sidebar's own color, not the theme's fixed border: a
+        // mid-tone sidebar takes dark ink, and the light theme's near-white
+        // line glared beside a dark detail.
+        rightBorder.layer?.backgroundColor = p.separator.cgColor
         footerBorder.layer?.backgroundColor = p.separator.cgColor
         terminalButton.contentTintColor = p.muted
         debugButton.contentTintColor = p.muted
