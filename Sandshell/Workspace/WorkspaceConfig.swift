@@ -25,6 +25,9 @@ struct WorkspaceConfig: Codable {
     /// Kits offered on a new sandbox (`KitStore.offeredOnCreate`) this folder
     /// said not to ask about again.
     var declinedKitOffers: [String]?
+    /// Whether this folder's sandboxes get the Mac's Xcode
+    /// (`SbxClient.xcodeMCPServer`); nil = not answered yet, so it's asked.
+    var usesXcode: Bool?
     /// Which template tag sandboxes are created from (see `ImageChannel`).
     var imageChannel: ImageChannel
     /// `-t` reference when `imageChannel == .custom`.
@@ -76,7 +79,7 @@ struct WorkspaceConfig: Codable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion, policy, primaryAgent, configured, archiveInterval, theme, kits
         case imageChannel, customImage, claudeModel, claudeEffort, customAgents, sandshellKits, cloneRepo, claudeAccount, runner
-        case declinedKitOffers
+        case declinedKitOffers, usesXcode
     }
 
     init(from decoder: Decoder) throws {
@@ -103,6 +106,7 @@ struct WorkspaceConfig: Codable {
         customAgents = try c.decodeIfPresent([AgentKind].self, forKey: .customAgents) ?? []
         sandshellKits = try c.decodeIfPresent([String].self, forKey: .sandshellKits)
         declinedKitOffers = try c.decodeIfPresent([String].self, forKey: .declinedKitOffers)
+        usesXcode = try c.decodeIfPresent(Bool.self, forKey: .usesXcode)
         cloneRepo = try c.decodeIfPresent(Bool.self, forKey: .cloneRepo)
         claudeAccount = try c.decodeIfPresent(String.self, forKey: .claudeAccount).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
         // One a newer Sandshell knows and this one doesn't: its sandbox.

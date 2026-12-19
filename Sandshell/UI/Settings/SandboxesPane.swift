@@ -24,6 +24,12 @@ struct SandboxesPaneView: View {
                 }
                 .disabled(controller.isGitRepository == false && controller.workspace.cloneRepo == false)
                 .accessibilityIdentifier("sandboxes-clone-repo")
+                Toggle(isOn: Binding(get: { controller.usesXcode == true }, set: { controller.setUsesXcode($0) })) {
+                    Text("Agents can use this Mac’s Xcode")
+                    Text("They can build, test and run projects in Xcode, on this Mac and outside the sandbox. Xcode has to be "
+                         + "registered with sbx first. Takes effect when a sandbox is next made or rebuilt.")
+                }
+                .accessibilityIdentifier("sandboxes-xcode")
                 ClaudeAccountRow(controller: controller)
             } header: {
                 Text("This folder")

@@ -1287,6 +1287,7 @@ final class WorkspaceController: ObservableObject {
             recordSignature(configSignature(mounts: mounts, kits: resolvedKits(), agent: agent), for: name)
             return
         }
+        await offerXcodeBeforeBuilding(name)
         Log.info(.workspace, "adding \(refs.count) kit(s) to '\(name)' with sbx kit add")
         // "Rebuilding…": the recreate swaps the container, so its sessions end
         // just as in a rebuild (the detail pane drops their terminals on this prefix).
@@ -1410,6 +1411,7 @@ final class WorkspaceController: ObservableObject {
                 refreshKitDrift(for: agent)
                 throw error
             }
+            await offerXcodeBeforeBuilding(name)
             Log.info(.workspace, "rebuilding container '\(name)' (\(mounts.count) mounts, \(kits.count) kits, force=\(force))")
             beginBuilding(agent, .rebuilding, "Rebuilding \(name)…")
             do {
@@ -1425,6 +1427,7 @@ final class WorkspaceController: ObservableObject {
                 containerPhases[agent] = .failed(error.localizedDescription)
                 throw error
             }
+            await offerXcodeBeforeBuilding(name)
             Log.info(.workspace, "creating container '\(name)' for \(agent.rawValue) (\(mounts.count) mounts, \(kits.count) kits)")
             beginBuilding(agent, .creating, "Building \(name)…")
             do {
@@ -1459,13 +1462,63 @@ final class WorkspaceController: ObservableObject {
         await loadXcode(into: name)
     }
 
+    /// Whether this folder's sandboxes get the Mac's Xcode; nil: not answered yet.
+    var usesXcode: Bool? { config.usesXcode }
+
+    /// Settings ▸ Sandboxes, or the question's answer: from the next sandbox made or rebuilt.
+    func setUsesXcode(_ on: Bool) {
+        guard on != config.usesXcode else { return }
+        config.usesXcode = on
+        saveConfig()
+        objectWillChange.send()
+        Log.info(.workspace, "this Mac's Xcode in its sandboxes → \(on)")
+    }
+
+    /// Whether to ask about Xcode: it's registered with sbx, and the folder
+    /// hasn't answered (`WorkspaceConfig.usesXcode`).
+    nonisolated static func shouldOfferXcode(registered: Set<String>, answer: Bool?) -> Bool {
+        answer == nil && registered.contains(SbxClient.xcodeMCPServer)
+    }
+
+    /// The Xcode question being asked for a folder, and the folders answered
+    /// Not Now since Sandshell started (as `kitOffersAsking`/`kitOffersPostponed`).
+    private static var xcodeOffersAsking: [String: Task<Void, Never>] = [:]
+    private static var xcodeOffersPostponed: Set<String> = []
+
+    /// Before a sandbox is made or rebuilt: ask whether this folder's get the
+    /// Mac's Xcode. Its own question, not one of the kits': what agents do
+    /// with it happens on the Mac, outside the sandbox.
+    private func offerXcodeBeforeBuilding(_ name: String) async {
+        let root = workspace.rootURL.standardizedFileURL.path(percentEncoded: false)
+        if let asking = Self.xcodeOffersAsking[root] { return await asking.value }
+        guard config.usesXcode == nil, !Self.xcodeOffersPostponed.contains(root),
+              !isClosed, !AutomatedRun.isActive, !AppDelegate.isHostingTests else { return }
+        let task = Task { @MainActor in
+            let registered = await SbxClient.shared.registeredMCPServers()
+            guard Self.shouldOfferXcode(registered: registered, answer: self.config.usesXcode), !self.isClosed else { return }
+            let answer = await Alerts.choose(
+                "Let “\(name)” use this Mac’s Xcode?",
+                "Its agents can then build, test and run projects in Xcode. That happens on this Mac, outside the sandbox."
+                    + "\n\nThis is for every sandbox made or rebuilt for this folder. You can change it in Settings ▸ Sandboxes.",
+                buttons: ["Allow Xcode", "Not Now", "Don’t Ask for This Folder"], style: .informational, in: nil)
+            switch answer {
+            case 0: self.setUsesXcode(true)
+            case 2: self.setUsesXcode(false)
+            default: Self.xcodeOffersPostponed.insert(root)
+            }
+        }
+        Self.xcodeOffersAsking[root] = task
+        defer { Self.xcodeOffersAsking[root] = nil }
+        await task.value
+    }
+
     /// Give a new sandbox the Mac's Xcode (`SbxClient.xcodeMCPServer`) when
-    /// it's registered with sbx, so its agents can build and test through it.
-    /// Nothing happens when it isn't; a failed load is logged, never thrown:
-    /// the sandbox is fine without it.
+    /// you've allowed it for this folder and it's registered with sbx, so its
+    /// agents can build and test through it. A failed load is logged, never
+    /// thrown: the sandbox is fine without it.
     private func loadXcode(into sandbox: String) async {
         let server = SbxClient.xcodeMCPServer
-        guard await SbxClient.shared.registeredMCPServers().contains(server) else { return }
+        guard config.usesXcode == true, await SbxClient.shared.registeredMCPServers().contains(server) else { return }
         do {
             try await SbxClient.shared.loadMCP(server: server, sandbox: sandbox)
             Log.info(.workspace, "loaded MCP server '\(server)' into '\(sandbox)'")

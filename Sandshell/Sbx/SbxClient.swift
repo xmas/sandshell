@@ -464,8 +464,9 @@ actor SbxClient {
     // MARK: - MCP servers from the Mac
 
     /// The Mac's Xcode, as sbx knows it once registered
-    /// (`sbx mcp add xcode --command xcrun --args mcpbridge`): each new sandbox
-    /// gets it, so its agents can build and test through Xcode
+    /// (`sbx mcp add xcode --command xcrun --args mcpbridge`): a folder's new
+    /// sandboxes get it once you allow it (`WorkspaceConfig.usesXcode`), so
+    /// their agents can build and test through Xcode
     /// (`scripts/xcode-sandbox.py`, docs/xcode-from-a-sandbox.md).
     nonisolated static let xcodeMCPServer = "xcode"
 

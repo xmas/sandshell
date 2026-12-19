@@ -41,8 +41,9 @@ way and `release.log` comes back.
    ```
    Xcode has to be running with the project open. The first time a tool is
    called, Xcode asks whether to allow the connection.
-   Sandshell loads a registered `xcode` server into each sandbox it creates
-   or rebuilds, so the `load` is only needed for sandboxes made before.
+   Once `xcode` is registered, Sandshell asks whether a folder's sandboxes
+   may use it, then loads it into each one it creates or rebuilds, so the
+   `load` is only needed for sandboxes made before.
 2. **Generate the project, if you use XcodeGen.** Run `xcodegen generate`
    after any change to `project.yml`, including a new source file. The
    sandbox can't run it, so the agent asks you to.

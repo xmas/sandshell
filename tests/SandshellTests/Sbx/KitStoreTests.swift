@@ -440,3 +440,26 @@ struct KitOfferTests {
         #expect(try JSONDecoder().decode(WorkspaceConfig.self, from: data).declinedKitOffers == ["beads"])
     }
 }
+
+struct XcodeOfferTests {
+    @Test(arguments: [
+        (["xcode"], nil, true),            // registered, not answered: asked
+        (["github", "xcode"], nil, true),
+        ([], nil, false),                  // not registered with sbx: nothing to offer
+        (["github"], nil, false),
+        (["xcode"], true, false),          // allowed already
+        (["xcode"], false, false),         // Don't Ask for This Folder
+    ] as [(Set<String>, Bool?, Bool)])
+    func xcodeIsOfferedOnceItsRegisteredUntilAnswered(registered: Set<String>, answer: Bool?, asked: Bool) {
+        #expect(WorkspaceController.shouldOfferXcode(registered: registered, answer: answer) == asked)
+    }
+
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func theAnswerSurvivesSavingTheConfig(answer: Bool?) throws {
+        var config = WorkspaceConfig(policy: MountPolicy())
+        #expect(config.usesXcode == nil, "a folder starts unanswered")
+        config.usesXcode = answer
+        let data = try JSONEncoder().encode(config)
+        #expect(try JSONDecoder().decode(WorkspaceConfig.self, from: data).usesXcode == answer)
+    }
+}
