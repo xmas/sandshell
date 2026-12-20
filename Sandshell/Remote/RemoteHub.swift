@@ -45,8 +45,6 @@ final class RemoteHub: ObservableObject {
     private var serverStarting = false
     /// Where devices reach the server, once it's up (nil: not serving).
     @Published private(set) var port: UInt16?
-    /// The server came up or went down.
-    var onServing: ((UInt16?) -> Void)?
     /// Something wants the server up (a session with Remote Control on, a
     /// pairing, the check session).
     private var servingWanted = false
@@ -450,7 +448,6 @@ final class RemoteHub: ObservableObject {
         subscribers = [:]
         port = nil
         Log.info(.app, "remote: stopped serving")
-        onServing?(nil)
     }
 
     /// Let paired devices on the home network in (or keep it to this Mac):
@@ -549,7 +546,6 @@ final class RemoteHub: ObservableObject {
                 self.port = port
                 routes.port = port
                 Log.info(.app, "remote: serving on " + addresses.map(\.url.absoluteString).joined(separator: ", "))
-                onServing?(port)
                 // Nothing to serve any more (turned off while it started), or
                 // the home network was switched meanwhile.
                 if !servingWanted || lan != homeNetwork || wide != listensBeyondLoopback {

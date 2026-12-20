@@ -44,9 +44,6 @@ final class ThemeController: ObservableObject {
         didSet { guard prefs != oldValue else { return }; persist?(prefs); apply() }
     }
     @Committed private(set) var colors: ThemeColors = .lightBase
-    /// The sidebar is themed independently (it can be forced dark while the rest
-    /// of the app is light), so it gets its own resolved palette.
-    @Committed private(set) var sidebarColors: ThemeColors = .lightBase
 
     /// Persist changed prefs (set by the owner → writes this workspace's config).
     var persist: ((ThemePreferences) -> Void)?
@@ -68,9 +65,8 @@ final class ThemeController: ObservableObject {
     /// global light/dark state is read from `AppAppearance`.
     private func apply() { resolve(mainDark: AppAppearance.shared.isDark) }
 
-    /// Resolve both palettes. The sidebar can be forced dark independently.
+    /// The palette, from the settings and light or dark.
     private func resolve(mainDark: Bool) {
-        let sidebarDark = prefs.sidebarAlwaysDark ? true : mainDark
         // Store terminalIsDark first so mainColors() and downstream observers both
         // read a consistent value. (AppAppearance.$isDark publishes in willSet, so
         // AppAppearance.shared.isDark still holds the old value for the entire
@@ -81,7 +77,6 @@ final class ThemeController: ObservableObject {
         case .forceDark: true
         }
         colors = mainColors(dark: mainDark)
-        sidebarColors = sidebarPalette(dark: sidebarDark)
     }
 
     private func mainColors(dark: Bool) -> ThemeColors {
@@ -107,15 +102,6 @@ final class ThemeController: ObservableObject {
         c.termGreen = pal.greenColor
         c.termRed = pal.redColor
         c.applyVibrancy(prefs.detailVibrancy)
-        return c
-    }
-
-    private func sidebarPalette(dark: Bool) -> ThemeColors {
-        var c = ThemeColors.base(dark: dark)
-        c.key = .hex(dark ? prefs.darkKeyHex : prefs.lightKeyHex)
-        c.accent = .hex(dark ? prefs.darkAccentHex : prefs.lightAccentHex)
-        c.sidebar = .hex(dark ? prefs.darkSidebarHex : prefs.lightSidebarHex)
-        c.applyVibrancy(prefs.sidebarVibrancy)
         return c
     }
 

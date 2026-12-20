@@ -49,7 +49,8 @@ def post(body, session=None, timeout=TIMEOUT):
         new_session = response.headers.get("Mcp-Session-Id")
         text = response.read().decode()
     messages = []
-    for line in text.splitlines():
+    # Not splitlines(): a test's name can have a U+2028 in it, which ends a line there.
+    for line in text.split("\n"):
         if line.startswith("data:"):
             try:
                 messages.append(json.loads(line[5:]))

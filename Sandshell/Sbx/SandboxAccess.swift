@@ -28,22 +28,6 @@ struct SandboxAccess: Equatable {
     /// How the folder is mounted inside: "virtiofs" (the sandbox's word for it).
     var mountType: String? { mount.flatMap { system?.mountTypes[$0.path] } }
 
-    /// The Files title strip: "Ubuntu 26.04 VM · Linux 7.0.14 · virtiofs read-write".
-    var titleSummary: String {
-        var parts: [String] = []
-        if let system {
-            parts.append("\(system.shortDistribution ?? "Linux") VM · Linux \(system.kernel)")
-        } else {
-            parts.append("Linux VM “\(sandbox)”")
-        }
-        switch mode {
-        case .readWrite: parts.append("\(mountType ?? "virtiofs") read-write")
-        case .readOnly: parts.append("\(mountType ?? "virtiofs") read-only")
-        case .notShared: parts.append("not shared")
-        }
-        return parts.joined(separator: " · ")
-    }
-
     init(folder: URL, sandbox: String, mounts: [Mount], created: Bool, system: SandboxSystem? = nil) {
         self.system = system
         self.sandbox = sandbox

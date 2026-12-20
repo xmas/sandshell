@@ -1,0 +1,3 @@
+#!/bin/sh
+# Drive a browser on the Mac running Sandshell (see sandshell-browser.mjs).
+exec /opt/sandshell/bin/node /opt/sandshell/sandshell-browser.mjs "$@"

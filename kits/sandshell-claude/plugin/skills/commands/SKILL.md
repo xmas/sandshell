@@ -5,6 +5,11 @@ description: The user can run commands themselves from Sandshell's chat composer
 
 # Commands the user runs from the composer
 
+**Only in a Sandshell chat.** In a terminal session (`$CLAUDE_CODE_ENTRYPOINT`
+is `cli`) there is no such composer: give the plain command and say where to
+run it. In a session on the Mac itself (no sandbox), you can run most things
+yourself; `!` and `&` both run on the Mac.
+
 This chat is in Sandshell. Its composer runs a line as a command instead of
 sending it to you when it starts with a sigil:
 

@@ -2,13 +2,13 @@ import AppKit
 import QuartzCore
 
 // The sidebar's rows and chrome pieces (SidebarOutlineController.swift lists
-// them). Geometry: rows sit 6 pt in from the sidebar's edges with a 7 pt
-// corner; a row pads 7 × 8; child rows (forks, the subagents row, subagents)
+// them). Geometry: rows sit 8 pt in from the list's edges with a 7 pt
+// corner; a row pads 6 × 8; child rows (a chat's apps, forks, subagents)
 // hang from a 1 pt rail 17 pt in.
 
 enum SidebarMetrics {
     /// The rows' inset from the sidebar's edges.
-    static let rowInset: CGFloat = 6
+    static let rowInset: CGFloat = 8
     /// A row's own horizontal padding.
     static let rowPadding: CGFloat = 8
     /// Where the rail runs (from the sidebar's leading edge).
@@ -18,21 +18,23 @@ enum SidebarMetrics {
     static let badgeSide: CGFloat = 20
     static let badgeGap: CGFloat = 9
     static let summaryRowHeight: CGFloat = 24
-    /// A group's heading (Needs you, Working, Earlier).
-    static let groupRowHeight: CGFloat = 26
+    /// One of a chat's apps (a canvas, a browser, Files).
+    static let appRowHeight: CGFloat = 28
+    /// An account's heading, searching several.
+    static let headingRowHeight: CGFloat = 30
     static let childRowHeight: CGFloat = 34
 }
 
 // MARK: - Row view (fills, rail)
 
-/// Draws a row's fill — selected, hovered, or open in another pane — and,
+/// Draws a row's fill — selected, hovered, or open on the desk — and,
 /// for child rows, the rail. Background fills only: no outline, no bar.
 final class SidebarRowView: NSTableRowView {
     var palette: SidebarPalette { didSet { needsDisplay = true } }
     /// Extra leading inset of the fill (a child row's).
     var indent: CGFloat = 0
     var drawsRail = false
-    /// The session shows in another pane of this window (it has more than one).
+    /// It's on the desk: an app beside its chat, or a session in another pane.
     var isOpenElsewhere = false { didSet { if oldValue != isOpenElsewhere { needsDisplay = true } } }
     private var tracking: NSTrackingArea?
 
@@ -234,36 +236,195 @@ extension NSFont {
     }
 }
 
-// MARK: - Session row
+// MARK: - Accounts and folders
 
-/// A group's heading: "Needs you  1", in the sidebar's quiet colour.
-final class SidebarGroupCellView: NSTableCellView {
+/// What an account's heading says: whose Claude it is, and where it runs.
+struct SidebarSection: Equatable {
+    /// How its sandbox is.
+    enum State: Equatable {
+        case running, starting, rebuilding, stopped, failed, notMade
+
+        var title: String {
+            switch self {
+            case .running: "Running"
+            case .starting: "Starting"
+            case .rebuilding: "Rebuilding"
+            case .stopped: "Stopped"
+            case .failed: "Failed"
+            case .notMade: "Not created yet"
+            }
+        }
+    }
+
+    let place: AgentPlace
+    let account: AccountTitle
+    /// Nil on this Mac.
+    let state: State?
+
+    static func state(_ phase: ContainerPhase?) -> State {
+        switch phase {
+        case .running: .running
+        case .creating: .starting
+        case .rebuilding: .rebuilding
+        case .stopped: .stopped
+        case .failed: .failed
+        case .absent, nil: .notMade
+        }
+    }
+
+    var placeLine: String { [place.runner.placeTitle, state?.title].compactMap(\.self).joined(separator: " · ") }
+    /// A sandbox that's running needs no word for it.
+    var shortPlaceLine: String { state == .running ? place.runner.placeTitle : placeLine }
+}
+
+/// A line of the sidebar's header that opens a menu: the folder, its account.
+class SidebarMenuHeader: NSView {
+    var headerMenu: (() -> NSMenu?)?
+    fileprivate let chevron = NSImageView()
+    fileprivate var palette: SidebarPalette?
+    private var tracking: NSTrackingArea?
+
+    fileprivate init(chevron size: CGFloat) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+        chevron.symbolConfiguration = .init(pointSize: size, weight: .semibold)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Its pieces, left to right: the first in the folder mark's column, the
+    /// second the one that gives way.
+    fileprivate func lay(_ mark: NSView, _ name: NSView, _ after: [NSView], vertical: CGFloat) {
+        for view in [mark] + after {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        var previous = name
+        for view in [mark, name] + after {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        for view in after {
+            view.leadingAnchor.constraint(equalTo: previous.trailingAnchor, constant: 5).isActive = true
+            previous = view
+        }
+        NSLayoutConstraint.activate([
+            mark.centerXAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.rowPadding + SidebarMetrics.badgeSide / 2),
+            name.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.rowPadding + SidebarMetrics.badgeSide + SidebarMetrics.badgeGap),
+            name.topAnchor.constraint(equalTo: topAnchor, constant: vertical),
+            name.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -vertical),
+            previous.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+        ])
+    }
+
+    fileprivate func popMenu() {
+        headerMenu?()?.popUp(positioning: nil, at: NSPoint(x: 0, y: isFlipped ? bounds.maxY + 4 : -4), in: self)
+    }
+
+    override func mouseDown(with event: NSEvent) { popMenu() }
+    override func menu(for event: NSEvent) -> NSMenu? { headerMenu?() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+    override func mouseEntered(with event: NSEvent) { layer?.backgroundColor = palette?.hoverFill.cgColor }
+    override func mouseExited(with event: NSEvent) { layer?.backgroundColor = nil }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
+    override func accessibilityPerformPress() -> Bool { popMenu(); return true }
+    override func accessibilityPerformShowMenu() -> Bool { popMenu(); return true }
+}
+
+/// The sidebar's title: the window's folder, its mark and name. A click opens
+/// its menu (your other folders); ⌥-click duplicates the window.
+final class SidebarFolderHeader: SidebarMenuHeader {
+    var onDuplicate: (() -> Void)?
+    private let mark = NSImageView()
+    private let nameLabel = NSTextField.sidebarLabel(.role(.title))
+
+    init() {
+        super.init(chevron: 11)
+        lay(mark, nameLabel, [chevron], vertical: 5)
+        setAccessibilityIdentifier("sidebar-folder")
+    }
+
+    func show(_ name: String, mark image: NSImage, tip: String, palette: SidebarPalette) {
+        self.palette = palette
+        mark.image = image
+        nameLabel.stringValue = name
+        nameLabel.textColor = palette.foreground
+        chevron.contentTintColor = palette.muted
+        toolTip = tip
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) { onDuplicate?() } else { popMenu() }
+    }
+    override func accessibilityLabel() -> String? { "Folder: \(nameLabel.stringValue)" }
+}
+
+/// Under the folder, small: the account whose chats are listed, and where it
+/// runs. A click opens its menu (its sandbox, its sign-in, Remove).
+final class SidebarAccountHeader: SidebarMenuHeader {
+    private(set) var section: SidebarSection?
+    private let nameLabel = NSTextField.sidebarLabel(.role(.meta))
+    private let icon = NSImageView()
+    private let placeLabel = NSTextField.sidebarLabel(.role(.meta))
+
+    init() {
+        super.init(chevron: 8)
+        icon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
+        lay(icon, nameLabel, [placeLabel, chevron], vertical: 3)
+    }
+
+    func show(_ section: SidebarSection, tip: String?, palette: SidebarPalette) {
+        self.section = section
+        self.palette = palette
+        nameLabel.stringValue = section.account.text
+        nameLabel.textColor = palette.dimForeground
+        chevron.contentTintColor = palette.muted
+        icon.image = NSImage(systemSymbolName: section.place.runner.symbolName, accessibilityDescription: nil)
+        icon.contentTintColor = section.place.isMac ? .systemOrange : .systemBlue
+        placeLabel.stringValue = "· " + section.shortPlaceLine
+        placeLabel.textColor = palette.muted
+        toolTip = [section.account.text + " · " + section.placeLine, tip].compactMap(\.self).joined(separator: "\n")
+        setAccessibilityIdentifier(section.place.isMac ? "sidebar-mac" : "sidebar-sandbox")
+    }
+
+    override func accessibilityLabel() -> String? { section.map { "\($0.account.text), \($0.placeLine)" } }
+}
+
+/// In a search over several accounts: whose matches follow.
+final class SidebarHeadingCellView: NSTableCellView {
     private let label = NSTextField.sidebarLabel(.role(.meta, weight: .semibold))
-    private let countLabel = NSTextField.sidebarLabel(.role(.meta))
 
-    init(title: String, count: Int, palette: SidebarPalette) {
+    init(_ title: String, id: String, palette: SidebarPalette) {
         super.init(frame: .zero)
         label.stringValue = title
         label.textColor = palette.muted
-        countLabel.stringValue = "\(count)"
-        countLabel.textColor = palette.muted.withAlphaComponent(0.7)
-        let row = NSStackView(views: [label, countLabel])
-        row.orientation = .horizontal
-        row.alignment = .firstBaseline
-        row.spacing = 5
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.rowInset + SidebarMetrics.rowPadding),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.rowInset + SidebarMetrics.rowPadding),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel("\(title), \(count)")
+        setAccessibilityLabel(title)
+        setAccessibilityIdentifier(id)
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
+
+// MARK: - Session row
 
 final class SessionCellView: NSTableCellView {
     var sessionID: UUID?
@@ -276,8 +437,6 @@ final class SessionCellView: NSTableCellView {
     private let renameBackdrop = NSView()
     private let timeLabel = NSTextField.sidebarLabel(.role(.code))
     private let closeButton = NSButton()
-    /// A design session's board, on hover (beside the close button): shows it.
-    private let boardButton = NSButton(title: "Board", target: nil, action: nil)
     /// It has a board (its mark is a palette in its color).
     private var isDesign = false
     private let glyphSlot = NSView()
@@ -295,6 +454,11 @@ final class SessionCellView: NSTableCellView {
     private(set) var card: SessionRowStatus.Card?
     private var cardApplied = false
     private var leading: NSLayoutConstraint!
+    private var badgeTop: NSLayoutConstraint!
+    private let titleRow = NSStackView(), statusRow = NSStackView()
+    /// One line: its name and its state's dot.
+    private var isOneLine = false
+    private var instruction: String?
     private var tracking: NSTrackingArea?
     private var palette: SidebarPalette
     private(set) var status = SessionRowStatus(state: .idle, word: "Not running", detail: nil)
@@ -318,21 +482,7 @@ final class SessionCellView: NSTableCellView {
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         // The name takes the room; the time sits at the right edge.
         nameLabel.setContentHuggingPriority(.init(1), for: .horizontal)
-        boardButton.target = self
-        boardButton.action = #selector(boardClicked)
-        boardButton.toolTip = "Show Board"
-        boardButton.isBordered = false
-        boardButton.imagePosition = .imageTrailing
-        boardButton.imageHugsTitle = true
-        boardButton.wantsLayer = true
-        boardButton.layer?.cornerRadius = 9
-        boardButton.setAccessibilityIdentifier("session-show-board")
-        boardButton.setAccessibilityLabel("Show Board")
-        boardButton.isHidden = true
-        boardButton.heightAnchor.constraint(equalToConstant: 18).isActive = true
-        boardButton.setContentHuggingPriority(.required, for: .horizontal)
-        boardButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let titleRow = NSStackView(views: [forkGlyph, nameLabel, boardButton, timeLabel])
+        titleRow.setViews([forkGlyph, nameLabel, timeLabel], in: .leading)
         titleRow.orientation = .horizontal
         titleRow.distribution = .fill
         titleRow.alignment = .centerY
@@ -353,7 +503,7 @@ final class SessionCellView: NSTableCellView {
         wordLabel.setContentCompressionResistancePriority(.init(760), for: .horizontal)
         wordLabel.setContentHuggingPriority(.required, for: .horizontal)
         detailLabel.setContentCompressionResistancePriority(.init(250), for: .horizontal)
-        let statusRow = NSStackView(views: [glyphSlot, wordLabel, detailLabel])
+        statusRow.setViews([glyphSlot, wordLabel, detailLabel], in: .leading)
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 6
@@ -404,9 +554,10 @@ final class SessionCellView: NSTableCellView {
         addSubview(closeButton)
         leading = badge.leadingAnchor.constraint(equalTo: leadingAnchor)
         glyphWidth = glyphSlot.widthAnchor.constraint(equalToConstant: 7)
+        badgeTop = badge.topAnchor.constraint(equalTo: text.topAnchor, constant: 1)
         NSLayoutConstraint.activate([
             leading,
-            badge.topAnchor.constraint(equalTo: text.topAnchor, constant: 1),
+            badgeTop,
             text.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: SidebarMetrics.badgeGap),
             text.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(SidebarMetrics.rowInset + SidebarMetrics.rowPadding)),
             text.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -439,8 +590,14 @@ final class SessionCellView: NSTableCellView {
     func configure(_ session: Session, name: String, instruction: String?, density: SidebarDensity, nested: Bool,
                    status: SessionRowStatus, time: String?, selected: Bool, live: Bool,
                    card: SessionRowStatus.Card? = nil) {
+        if density == .oneLine, !isOneLine {
+            isOneLine = true
+            statusRow.isHidden = true
+            timeLabel.isHidden = true
+            titleRow.addArrangedSubview(glyphSlot)
+            badgeTop.constant = -2
+        }
         isDesign = session.isDesign
-        styleBoardButton()
         if let tint = session.designTint {
             badge.configureDesign(tint.color, agent: session.agent)
         } else {
@@ -451,8 +608,7 @@ final class SessionCellView: NSTableCellView {
         forkGlyph.isHidden = !nested
         forkGlyph.contentTintColor = palette.muted
         nameLabel.stringValue = name
-        // The first instruction is the row's tooltip (the card has no line for it).
-        toolTip = instruction.map { "“\($0)”" }
+        self.instruction = instruction
         closeButton.contentTintColor = palette.muted
         update(status: status, time: time, selected: selected, live: live, card: card)
     }
@@ -480,6 +636,11 @@ final class SessionCellView: NSTableCellView {
         detailLabel.toolTip = status.detail
         setTime(time)
         applyTitleStyle()
+        // The first instruction is the row's tooltip (no line has it), after
+        // what a one-line row's dot means.
+        let said = isOneLine ? [[status.word, status.detail, time].compactMap { $0 }.joined(separator: " · ")] : []
+        let tip = (said + [instruction.map { "“\($0)”" }].compactMap { $0 }).joined(separator: "\n")
+        toolTip = tip.isEmpty ? nil : tip
         setAccessibilityLabel([nameLabel.stringValue, agentName, status.word, status.detail, time]
             .compactMap { $0 }.joined(separator: ", "))
     }
@@ -530,23 +691,6 @@ final class SessionCellView: NSTableCellView {
         promptsStack.isHidden = prompts.isEmpty
     }
 
-    /// The Board pill: the sidebar's ink on a darker wash of it.
-    private func styleBoardButton() {
-        let font = NSFont.role(.meta, weight: .semibold)
-        boardButton.attributedTitle = NSAttributedString(string: " Board", attributes: [
-            .font: font, .foregroundColor: palette.foreground])
-        boardButton.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: font.pointSize - 2, weight: .bold))
-        boardButton.contentTintColor = palette.foreground
-        boardButton.layer?.backgroundColor = palette.background.mixed(with: .black, 0.22).cgColor
-        if boardWidth == nil {
-            boardWidth = boardButton.widthAnchor.constraint(equalToConstant: 0)
-            boardWidth?.isActive = true
-        }
-        boardWidth?.constant = ceil(boardButton.intrinsicContentSize.width) + 12
-    }
-    private var boardWidth: NSLayoutConstraint?
-
     /// Its agent is drawing on its board: the mark pulses.
     func setDrawing(_ drawing: Bool) { badge.isPulsing = drawing && isDesign }
 
@@ -575,7 +719,7 @@ final class SessionCellView: NSTableCellView {
     private func syncHover() {
         let hovered = window.map { $0.isKeyWindow && bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
         closeButton.isHidden = !hovered || isRenaming
-        boardButton.isHidden = !hovered || isRenaming || !isDesign
+        if isOneLine { glyphSlot.alphaValue = closeButton.isHidden ? 1 : 0 }
         timeLabel.alphaValue = closeButton.isHidden ? 1 : 0
     }
 
@@ -591,10 +735,6 @@ final class SessionCellView: NSTableCellView {
     override func mouseEntered(with event: NSEvent) { syncHover() }
     override func mouseExited(with event: NSEvent) { syncHover() }
     override func mouseMoved(with event: NSEvent) { syncHover() }
-
-    @objc private func boardClicked() {
-        if let sessionID { owner?.showBoard(of: sessionID) }
-    }
 
     @objc private func closeClicked() { if let sessionID { owner?.closeSessionFromRow(sessionID) } }
 
@@ -658,7 +798,6 @@ final class SessionCellView: NSTableCellView {
     }
 
     #if DEBUG
-    var debugName: String { nameLabel.stringValue }
     var debugRenameBackdropShown: Bool { !renameBackdrop.isHidden && renameBackdrop.superview != nil }
     func debugFinishRenaming(_ name: String?) {
         if let name { nameLabel.stringValue = name }
@@ -668,7 +807,8 @@ final class SessionCellView: NSTableCellView {
     var debugDetail: String { detailLabel.isHidden ? "" : detailLabel.stringValue }
     var debugTime: String { timeLabel.stringValue }
     /// The first instruction, as the row's tooltip.
-    var debugInstruction: String? { toolTip }
+    var debugInstruction: String? { instruction.map { "“\($0)”" } }
+    var debugIsOneLine: Bool { isOneLine && statusRow.isHidden }
     var debugSteps: [String] { card?.steps.map(\.title) ?? [] }
     var debugPrompts: [String] { card?.prompts ?? [] }
     var debugAsk: String? { askBox.isHidden ? nil : askLabel.stringValue }
@@ -743,6 +883,228 @@ struct SubagentSummary: Equatable {
 
     init(subagents: Int = 0, workflows: Int = 0, running: Int = 0, background: Int = 0) {
         (self.subagents, self.workflows, self.running, self.background) = (subagents, workflows, running, background)
+    }
+}
+
+/// One of a chat's apps as its row says it: what it is, whether it's on the
+/// desk and where, and who's using it.
+struct SidebarApp: Equatable {
+    enum Kind: Equatable {
+        case canvas, browser, files
+        /// "Open…": a menu of what else could be beside the chat.
+        case open
+        /// "Show 4 more canvases" (0: "Show fewer").
+        case moreCanvases(Int)
+    }
+
+    let kind: Kind
+    let title: String
+    /// More about it, in its tooltip ("10 options", "localhost:3000").
+    var detail = ""
+    var tint: NSColor?
+    var isOpen = false
+    /// The agent using it now ("Claude").
+    var user: String?
+    /// Where it is on the desk, as a share of it from the top left.
+    var position: CGRect?
+
+    /// It can be shown beside the chat, and put away.
+    var isApp: Bool { [.canvas, .browser, .files].contains(kind) }
+
+    var symbol: String {
+        switch kind {
+        case .canvas: "paintpalette"
+        case .browser: "globe"
+        case .files: "doc.text"
+        case .open: "plus"
+        case .moreCanvases: "ellipsis"
+        }
+    }
+
+    var tip: String? {
+        guard isApp else { return nil }
+        let name = [title, detail].filter { !$0.isEmpty }.joined(separator: ": ")
+        let used = user.map { "\n\($0) is using it" } ?? ""
+        let click = kind == .files ? (isOpen ? "Click to hide it" : "Click to show it")
+            : isOpen ? "Click to go to it; ⌥-click to show only this one" : "Click to show it beside the chat; ⌥-click to show only this one"
+        return name + used + "\n" + click
+    }
+
+    var id: String {
+        switch kind {
+        case .canvas: "session-canvas"
+        case .browser: "session-browser"
+        case .files: "session-files"
+        case .open: "session-open"
+        case .moreCanvases: "session-more-canvases"
+        }
+    }
+
+    init(kind: Kind, title: String) { (self.kind, self.title) = (kind, title) }
+
+    init(_ canvas: CanvasSummary, tint: NSColor?, isOpen: Bool, user: String?, position: CGRect?) {
+        self.init(kind: .canvas, title: canvas.title)
+        let chosen = canvas.chosen.map { ", chose \($0)" } ?? "", when = canvas.updated.map { ", changed \(Format.ago($0))" } ?? ""
+        detail = "\(canvas.options) option\(canvas.options == 1 ? "" : "s")\(chosen)\(when)"
+        (self.tint, self.isOpen, self.user, self.position) = (tint, isOpen, user, position)
+    }
+
+    init(_ browser: BrowserSummary, isOpen: Bool, user: String?, position: CGRect?) {
+        self.init(kind: .browser, title: browser.title)
+        detail = browser.address == browser.title ? "" : browser.address
+        (self.isOpen, self.user, self.position) = (isOpen, user, position)
+    }
+
+    static func more(_ hidden: Int) -> SidebarApp {
+        .init(kind: .moreCanvases(hidden), title: hidden > 0 ? "\(hidden) more canvas\(hidden == 1 ? "" : "es")" : "Fewer canvases")
+    }
+}
+
+/// `◍ localhost:5173   Claude ▣`: one of the open chat's apps, under it. A
+/// click shows it beside the chat, or goes to it (the table's, `rowClicked`);
+/// its ✕, on hover, puts it away.
+final class SidebarAppCellView: NSTableCellView {
+    private let glyph = NSImageView()
+    private let titleLabel = NSTextField.sidebarLabel(.role(.body))
+    private let userLabel = NSTextField.sidebarLabel(.role(.meta))
+    /// Where it is on the desk; a click has the layouts.
+    private let map = NSButton()
+    private let closeButton = NSButton()
+    private let palette: SidebarPalette
+    private var tracking: NSTrackingArea?
+    private(set) var app: SidebarApp
+    var onClose: (() -> Void)?
+    var onOpen: (() -> Void)?
+    var onLayout: ((NSView) -> Void)?
+
+    init(_ app: SidebarApp, palette: SidebarPalette) {
+        self.app = app
+        self.palette = palette
+        super.init(frame: .zero)
+        glyph.symbolConfiguration = .init(pointSize: 12, weight: .regular)
+        titleLabel.setContentCompressionResistancePriority(.init(250), for: .horizontal)
+        titleLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+        userLabel.textColor = palette.color(for: .working)
+        userLabel.setContentHuggingPriority(.required, for: .horizontal)
+        userLabel.setContentCompressionResistancePriority(.init(760), for: .horizontal)
+        map.isBordered = false
+        map.contentTintColor = palette.muted
+        map.imagePosition = .imageOnly
+        map.refusesFirstResponder = true
+        map.target = self
+        map.action = #selector(mapClicked)
+        map.toolTip = "Layout"
+        map.setAccessibilityLabel("Layout")
+        closeButton.isBordered = false
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
+        closeButton.contentTintColor = palette.muted
+        closeButton.imagePosition = .imageOnly
+        closeButton.refusesFirstResponder = true
+        closeButton.target = self
+        closeButton.action = #selector(closeClicked)
+        closeButton.isHidden = true
+        let stack = NSStackView(views: [glyph, titleLabel, userLabel, closeButton, map])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.setCustomSpacing(4, after: closeButton)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor,
+                                           constant: SidebarMetrics.rowInset + SidebarMetrics.childIndent + SidebarMetrics.rowPadding),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(SidebarMetrics.rowInset + SidebarMetrics.rowPadding)),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            map.widthAnchor.constraint(equalToConstant: 20),
+            map.heightAnchor.constraint(equalToConstant: 20),
+            closeButton.widthAnchor.constraint(equalToConstant: 18),
+            closeButton.heightAnchor.constraint(equalToConstant: 18),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        show(app)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// Its row as it is now, in place.
+    func show(_ app: SidebarApp) {
+        self.app = app
+        glyph.image = NSImage(systemSymbolName: app.symbol, accessibilityDescription: nil)
+        glyph.contentTintColor = app.isOpen ? app.tint ?? palette.foreground : palette.muted
+        titleLabel.stringValue = app.title
+        titleLabel.textColor = app.isOpen ? palette.foreground : palette.muted
+        userLabel.stringValue = app.user ?? ""
+        userLabel.isHidden = app.user == nil
+        if let position = app.position { map.image = DeskMap.image(of: [position], filled: 0) }
+        map.isHidden = app.position == nil
+        toolTip = app.tip
+        closeButton.toolTip = "Put “\(app.title)” away"
+        closeButton.setAccessibilityLabel("Put \(app.title) away")
+        setAccessibilityLabel([app.title, app.detail, app.isOpen ? "beside the chat" : nil, app.user.map { "\($0) is using it" }]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilityIdentifier(app.id)
+        syncHover()
+    }
+
+    private func syncHover() {
+        let hovered = window.map { $0.isKeyWindow && bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+        closeButton.isHidden = !hovered || !app.isOpen || !app.isApp
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+        syncHover()
+    }
+    override func mouseEntered(with event: NSEvent) { syncHover() }
+    override func mouseExited(with event: NSEvent) { syncHover() }
+
+    @objc private func closeClicked() { onClose?() }
+    @objc private func mapClicked() { onLayout?(map) }
+    override func accessibilityPerformPress() -> Bool { onOpen?(); return onOpen != nil }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        guard app.isOpen, app.isApp else { return nil }
+        return [NSAccessibilityCustomAction(name: "Put Away") { [weak self] in self?.onClose?(); return true },
+                NSAccessibilityCustomAction(name: "Layout") { [weak self] in self?.mapClicked(); return true }]
+    }
+
+    #if DEBUG
+    var debugText: String { [titleLabel.stringValue, userLabel.isHidden ? nil : userLabel.stringValue].compactMap { $0 }.joined(separator: "  ") }
+    func debugClose() { closeClicked() }
+    #endif
+}
+
+/// A little map of the desk: an app's part of it filled, or a layout's cards.
+enum DeskMap {
+    static let size = NSSize(width: 16, height: 12)
+
+    /// `frames` on the desk (0–1, from the top left); `filled`: which one is solid.
+    static func image(of frames: [CGRect], filled: Int?) -> NSImage {
+        let image = NSImage(size: size, flipped: true) { bounds in
+            let edge = bounds.insetBy(dx: 0.7, dy: 0.7), outline = NSBezierPath(roundedRect: edge, xRadius: 2, yRadius: 2)
+            outline.lineWidth = 1.3
+            NSGraphicsContext.saveGraphicsState()
+            outline.addClip()
+            NSColor.black.set()
+            for (i, part) in frames.enumerated() {
+                let r = NSRect(x: edge.minX + edge.width * part.minX, y: edge.minY + edge.height * part.minY,
+                               width: max(2, edge.width * part.width), height: max(2, edge.height * part.height))
+                if i == filled { r.fill(); continue }
+                // Its inner edges: the outer ones are the desk's.
+                if part.minX > 0.01 { NSRect(x: r.minX - 0.5, y: r.minY, width: 1, height: r.height).fill() }
+                if part.minY > 0.01 { NSRect(x: r.minX, y: r.minY - 0.5, width: r.width, height: 1).fill() }
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            outline.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 }
 
@@ -889,9 +1251,6 @@ final class SubagentCellView: NSTableCellView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
-// MARK: - Footer
-
-
 // MARK: - Header pieces
 
 /// A borderless icon button with a resting fill (the header's +).
@@ -952,23 +1311,6 @@ final class SidebarIconButton: NSControl {
     override func accessibilityPerformPress() -> Bool { sendAction(action, to: target) }
 }
 
-/// The header's workspace identity (mark, name, ▾). A click pops the
-/// workspace switcher.
-final class SidebarHeaderView: NSStackView {
-    var onClick: (() -> Void)?
-
-    override func mouseDown(with event: NSEvent) { onClick?() }
-
-    // A button to VoiceOver and Full Keyboard Access: it opens the workspace menu.
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .popUpButton }
-    override func accessibilityLabel() -> String? {
-        "Workspace: " + (arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }.first ?? "")
-    }
-    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
-    override func accessibilityPerformShowMenu() -> Bool { onClick?(); return true }
-}
-
 /// The search field: a magnifier, the field, and the shortcut that focuses
 /// it. Built from a borderless text field so its padding and centering are ours.
 final class SidebarSearchField: NSView {
@@ -982,7 +1324,7 @@ final class SidebarSearchField: NSView {
     init(shortcutHint: String?) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 7
+        layer?.cornerRadius = 8
 
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
@@ -1011,7 +1353,7 @@ final class SidebarSearchField: NSView {
 
         for v in [icon, field, hint] as [NSView] { addSubview(v) }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 32),
+            heightAnchor.constraint(equalToConstant: 30),
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 11),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             field.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
@@ -1054,7 +1396,7 @@ final class SidebarSearchField: NSView {
         hint.textColor = p.hint
         field.textColor = p.foreground
         field.placeholderAttributedString = NSAttributedString(
-            string: "Search sessions", attributes: [.foregroundColor: p.muted, .font: NSFont.role(.body)])
+            string: "Search", attributes: [.foregroundColor: p.muted, .font: NSFont.role(.body)])
     }
 }
 

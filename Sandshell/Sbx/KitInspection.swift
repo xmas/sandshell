@@ -31,7 +31,6 @@ struct KitInspection: Decodable {
     }
     struct AgentInstructions: Decodable { var content: String? }
 
-    var networkAllow: [String] { (permissions ?? caps)?.network?.allow ?? [] }
     var title: String? { displayName ?? name }
     /// A v1/v2 kit: sbx won't compose it with the v3 kits every agent is now.
     var isLegacy: Bool { schemaVersion.map { $0 != "3" } ?? false }

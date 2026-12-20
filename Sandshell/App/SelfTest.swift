@@ -1344,7 +1344,7 @@ enum SelfTest {
                 let sidebar = side.viewController.view
                 log("sidebar \(Int(sidebar.frame.width)), pane \(Int(v.bounds.width)) in a \(Int(w.frame.width))-point window")
                 check(sidebar.frame.width < side.maximumThickness, "a chat doesn't push the sidebar to its widest")
-                split.splitView.setPosition(300, ofDividerAt: 0)
+                split.splitView.setPosition(326, ofDividerAt: 0)
                 split.splitView.layoutSubtreeIfNeeded()
                 check(abs(sidebar.frame.width - 300) < 1, "with a chat showing, the sidebar's divider moves (\(Int(sidebar.frame.width)))")
             }
@@ -2384,6 +2384,12 @@ enum SelfTest {
         defaults.removeObject(forKey: SidebarDensity.defaultsKey)
         ws.selection = .session(anchor.id)
         await wait(1)
+        check(sidebar.debugRowHeight(anchor.id) == 32 && sidebar.debugCell(anchor.id)?.debugIsOneLine == true,
+              "a row is one line, 32 pt (\(sidebar.debugRowHeight(anchor.id) ?? 0))")
+        check(sidebar.rows.contains(.files(anchor.id)) && sidebar.rows.contains(.openApp(anchor.id)), "the open session has its apps under it")
+        snapshot(window, "sidebar-one-line")
+        SidebarDensity.current = .comfortable
+        await wait(0.5)
 
         let now = Date()
         func model(_ rt: inout SessionRuntime) {
@@ -2475,18 +2481,18 @@ enum SelfTest {
         }
         snapshot(window, "sidebar-cards")
 
-        // Header and footer.
+        // Header.
         check(sidebar.debugSearchHint == SidebarListController.filterShortcut, "the search field shows ⌥⌘F")
-        check(sidebar.debugFooterButtons == ["sidebar-terminal", "sidebar-debug"],
-              "the footer: the Mac terminal and Status Debug buttons (\(sidebar.debugFooterButtons))")
-        // What the sandbox can see of the folder is the title bar's sandbox pill now.
+        let opens = sidebar.openMenu(for: anchor.id).items.map(\.title)
+        check(["New Browser", "New Canvas", "Terminal on This Mac"].allSatisfy(opens.contains), "Open… has every app (\(opens))")
+        // What the sandbox can see of the folder is its account's heading.
         check(await until(10) { window.debugSandboxAccess.contains("the folder") },
-              "the title bar's sandbox says its access (\(window.debugSandboxAccess))")
+              "the sandbox section says its access (\(window.debugSandboxAccess))")
         check(window.debugSandboxMenuTitles.contains("Folder Access…"), "and its menu has Folder Access…")
         check(window.debugShowSandboxAccess(), "which opens the sandbox access popover")
         await wait(0.5)
         if let f = window.debugAccessPopoverFrames {
-            check(Self.hangsBelow(f.popover, f.anchor), "the access popover hangs from the sandbox pill (\(f.popover), pill \(f.anchor))")
+            check(Self.hangsBelow(f.popover, f.anchor), "the access popover hangs from the account's heading (\(f.popover), button \(f.anchor))")
         } else { check(false, "the access popover has a window") }
         window.debugCloseSandboxAccess()
         // A SwiftUI popover from a view in the window (macOS 27 put these far off).
@@ -2513,11 +2519,12 @@ enum SelfTest {
         check(sidebar.debugCell(working.id)?.debugWord == "Working" && sidebar.debugCell(working.id)?.debugDetail == "· 3/6",
               "a working row with a plan reads “Working · 3/6” (“\(sidebar.debugCell(working.id)?.debugDetail ?? "-")”)")
 
-        // Nothing wraps at the narrowest sidebar (220 pt).
+        // Nothing wraps at the narrowest sidebar (220 pt beside the accounts).
         if let split = w.contentViewController as? NSSplitViewController, let side = split.splitViewItems.first {
             let minimum = side.minimumThickness
-            side.minimumThickness = 220
-            split.splitView.setPosition(220, ofDividerAt: 0)
+            let narrowest = AccountRail.width + 220
+            side.minimumThickness = narrowest
+            split.splitView.setPosition(narrowest, ofDividerAt: 0)
             split.splitView.layoutSubtreeIfNeeded()
             await wait(0.5)
             log("sidebar \(Int(side.viewController.view.frame.width)) pt (its minimum is \(Int(minimum)))")
@@ -2534,11 +2541,11 @@ enum SelfTest {
                     }
                 }
             }
-            check(abs(side.viewController.view.frame.width - 220) < 1 && wrapped.isEmpty,
+            check(abs(side.viewController.view.frame.width - narrowest) < 1 && wrapped.isEmpty,
                   "at 220 pt every row label is one line inside its row \(wrapped)")
             snapshot(window, "sidebar-220")
             side.minimumThickness = minimum
-            split.splitView.setPosition(300, ofDividerAt: 0)
+            split.splitView.setPosition(326, ofDividerAt: 0)
         }
 
         // Compact: 40 pt rows, the instruction is the tooltip.
@@ -2548,7 +2555,7 @@ enum SelfTest {
         check(sidebar.debugCell(working.id)?.card == nil, "compact has no detail (the count is in the status)")
         check(sidebar.debugCell(working.id)?.debugDetail == "· 3/5", "compact: the plan's count in the status line")
         snapshot(window, "sidebar-compact")
-        SidebarDensity.current = .comfortable
+        SidebarDensity.current = .oneLine
         defaults.removeObject(forKey: SidebarDensity.defaultsKey)
         for s in [needs, working, fresh, seen, stopped] { ws.debugSetRuntime(s.id, nil) }
     }
@@ -3574,16 +3581,18 @@ enum SelfTest {
         // for them and carries the sidebar's toggle.
         check(!window.debugHasToolbar, "the window has no toolbar: the panes' strips are its title bar")
         let lights = window.debugTrafficLightsCenterFromTop ?? -1
-        check(abs(lights - PaneStripView.height / 2) <= 1.5, "the traffic lights center in the strip's band (\(lights))")
+        check(abs(lights - TrafficLightInsetWindow.lightsCenter) <= 1.5, "the traffic lights center over the accounts (\(lights))")
         var corners = window.debugWindowCorners
-        check(corners.sidebarToggles == 0 && corners.filesToggles == 1,
-              "the sidebar shows: no strip has its toggle; one (the top-right) has Files' (\(corners))")
+        check(corners.sidebarToggles == 0 && corners.filesToggles == 0,
+              "the sidebar shows: no strip has its toggle, or Files' (a row under the chat) (\(corners))")
         window.setSidebarCollapsed(true)
         await wait(0.8)
         corners = window.debugWindowCorners
         let room = (pane.debugStripView as? PaneStripView)?.debugWindowToggles.crumbsX ?? 0
-        check(corners.sidebarToggles == 1 && room >= PaneStripView.trafficLightsWidth,
-              "sidebar hidden: the top-left strip has its toggle, its crumbs past the traffic lights (\(corners), \(Int(room)))")
+        let railWidth = window.rail?.width ?? 0
+        check(railWidth >= SidebarRail.width, "sidebar hidden: the slim rail stands in for it (\(Int(railWidth)))")
+        check(corners.sidebarToggles == 1 && corners.filesToggles == 1 && railWidth + room >= PaneStripView.trafficLightsWidth,
+              "sidebar hidden: the top-left strip has its toggle and the top-right one Files', its crumbs past the traffic lights (\(corners), \(Int(room)))")
         snapshotFrame(window, "title-bar-no-sidebar")
         window.setSidebarCollapsed(false)
         await wait(0.8)
@@ -3610,14 +3619,14 @@ enum SelfTest {
         chat.isChat = true
         pane.debugConfigureStrip(for: chat)   // the widest controls, for the narrow checks below
 
-        // Two panes: the name crumb shows; the pane without focus dims its strip.
+        // Two panes: the name crumb shows; a lone chat beside an empty card never steps back.
         tree.split(pane, edge: .trailing, showing: nil)
         await wait(0.6)
         pane.debugConfigureStrip(for: chat)
         var s = pane.debugStrip
         log("split: \(describe(s))")
         check(s.nameShown, "with two panes the name crumb shows")
-        check(s.dimmed, "the unfocused pane's strip is dimmed")
+        check(!s.dimmed, "the only chat up stays at full strength")
         snapshot(window, "title-strip-split-unfocused")
         tree.focus(pane)
         await wait(0.3)
@@ -3653,7 +3662,7 @@ enum SelfTest {
     }
 
     /// The title bar is the panes' strips: no toolbar. The sandbox's state is
-    /// in the sidebar's header (its menu: Stop, Restart, Rebuild…), following
+    /// in its section's heading (its menu: Stop, Restart, Rebuild…), following
     /// the focused pane; Files' toggle is on the top-right strip and shows
     /// pressed while Files is up. Runs after `titleStrip` split off an empty pane.
     private static func titleBar(_ window: MainWindowController, session a: Session) async {
@@ -3662,10 +3671,10 @@ enum SelfTest {
         await wait(0.5)
         check(!window.debugHasToolbar, "no toolbar")
 
-        // An empty pane focused: no sandbox to show.
+        // An empty pane focused: the sandbox section is still there.
         check(tree.focused.shownSession == nil, "the empty split pane has focus")
         var status = window.debugSandboxStatus
-        check(!status.shown, "no session focused: the sidebar shows no sandbox (\(status))")
+        check(status.shown, "no session focused: the sandbox's section keeps its heading (\(status))")
         let emptyStrip = tree.focused.debugStrip
         check(emptyStrip.stopSession == nil && emptyStrip.restartSession == nil, "an empty pane's strip has no session controls")
         // Back to the session's pane: its sandbox, and the menu that acts on it.
@@ -3676,8 +3685,9 @@ enum SelfTest {
               "a session focused: the sidebar shows its sandbox (\(status))")
         check(status.tip.contains("running"), "and says it's running (\(status.tip))")
         let menu = window.debugSandboxMenuTitles
-        check(menu == ["Inspect…", "Folder Access…", "Keep What Was Added as a Kit…", "", "Stop", "Restart", "Rebuild…"],
-              "the sandbox status opens its menu (\(menu))")
+        check(menu == ["Inspect…", "Folder Access…", "Keep What Was Added as a Kit…", "", "Stop", "Restart", "Rebuild…", "",
+                       "Sign In Again for All Sandboxes…", "Remove from This Folder…"],
+              "the sandbox account's heading opens its menu (\(menu))")
         // What was added in it: the probe runs in the real sandbox and reads back.
         let box = ws.containerName(for: a.containerAgentKind)
         do {
@@ -3714,8 +3724,8 @@ enum SelfTest {
         app?.toggleFiles(nil)
         await wait(0.8)
         var corners = window.debugWindowCorners
-        check(window.isFilesShown != before && corners.filesOn == window.isFilesShown && corners.filesHeader == window.isFilesShown,
-              "View ▸ Files toggles the sidebar; the strip's toggle and Files' header follow (\(corners))")
+        check(window.isFilesShown != before && corners.filesHeader == window.isFilesShown,
+              "View ▸ Files toggles it; its header follows (\(corners))")
         if let w = window.window, let files = window.inspectorFiles {
             let frame = files.view.convert(files.view.bounds, to: nil)
             log("with Files: window \(w.frame.width), panes \(tree.panes.map { Int($0.view.frame.width) }) "
@@ -3725,16 +3735,16 @@ enum SelfTest {
             check(await until(5) { !files.header.branch.stringValue.isEmpty }
                     && files.header.branch.stringValue == FilesHeaderView.branchLine(files.tree.git),
                   "its header names the branch (\(files.header.branch.stringValue))")
-            let header = files.header.convert(files.header.bounds, to: files.view)
-            // Files' view is flipped: its top is y 0.
-            check(files.view.isFlipped && header.minY < PaneStripView.height && header.height <= PaneStripView.height,
+            let header = files.header.frame
+            // Its card is flipped: its top is y 0.
+            check(files.header.superview?.isFlipped == true && header.minY < PaneStripView.height && header.height <= PaneStripView.height,
                   "its header is its top band, a strip's height (\(header))")
         }
         if window.isFilesShown { snapshotFrame(window, "title-bar-files") }
         app?.toggleFiles(nil)
         await wait(0.8)
         corners = window.debugWindowCorners
-        check(window.isFilesShown == before && corners.filesOn == before, "and back (\(corners))")
+        check(window.isFilesShown == before && corners.filesHeader == before, "and back (\(corners))")
     }
 
     // MARK: Transcript drawing
@@ -3899,26 +3909,27 @@ enum SelfTest {
         ws.closeSession(design.id)
     }
 
-    /// A design session's color, its pair (chat + board side by side, one
-    /// ✕, a seam that pulses while the agent writes to the board), and the
-    /// Design chip's put-away / show.
+    /// A design session's color, its canvas's card beside the chat, the light
+    /// behind it while the agent writes to the board, and the Design chip's
+    /// put-away / show.
     private static func designPair(_ window: MainWindowController, design id: UUID) async {
         guard let ws = window.workspaceController, let tree = window.paneTree,
               let folder = ws.session(id: id).flatMap(ws.boardFolder(of:)) else { return check(false, "the design's board") }
         check(ws.session(id: id)?.designColor != nil, "a design session gets a color (\(ws.session(id: id)?.designColor?.rawValue ?? "-"))")
-        check(await until(5) { tree.designPairs().contains { $0.session == id } }, "its chat and board, side by side, are a pair")
-        if let pair = tree.designPairs().first(where: { $0.session == id }) {
-            let chatSide = pair.chat.debugStripDesign.map { if case .chat = $0 { true } else { false } } ?? false
-            let boardSide = pair.board.debugStripDesign.map { if case .board = $0 { true } else { false } } ?? false
-            check(chatSide && boardSide, "both strips take its color")
-            check(!pair.chat.debugCanClose && pair.board.debugCanClose, "the pair's ✕ is the board's")
+        func card() -> TerminalStackController? { tree.panes.first { $0.boardOwner == id } }
+        check(await until(5) { card() != nil }, "its board has a card beside the chat")
+        if let card = card(), let chat = tree.panes.first(where: { $0.shownSession == id }) {
+            let isCanvas = card.debugStripShown.map { if case .canvas = $0 { true } else { false } } ?? false
+            check(isCanvas && card.debugCanClose, "its bar says it's a canvas, with a ✕")
+            check(tree.debugFrame(card).minX - tree.debugFrame(chat).maxX == DeskView.gap, "the desk shows between them")
         }
-        // The agent writes a page: drawing; the seam pulses, then stops.
+        check(window.sidebarList?.rows.contains { if case .canvas(id, _) = $0 { true } else { false } } == true, "and a row under the chat")
+        // The agent writes a page: the card lights up, then goes back.
         try? "<p>Drawn</p>".write(to: folder.appending(path: "drawn.html"), atomically: true, encoding: .utf8)
-        check(await until(6) { ws.drawingSessions.contains(id) && tree.debugSeams[id] == true },
-              "a write to its board: drawing, and the seam pulses")
+        check(await until(6) { ws.drawingSessions.contains(id) && card().map { $0.user != nil && tree.debugLight($0) > 0 } == true },
+              "a write to its board: drawing, its bar names who, and the light's behind it")
         snapshot(window, "canvas-design-drawing")
-        check(await until(10) { !ws.drawingSessions.contains(id) }, "it stops with no turn running")
+        check(await until(10) { !ws.drawingSessions.contains(id) && card().map { tree.debugLight($0) == 0 } == true }, "it stops with no turn running")
         // The Design chip: put the board away, show it again.
         tree.toggleBoard(ofSession: id)
         check(await until(5) { ws.session(id: id)?.boardHidden == true
@@ -3933,16 +3944,12 @@ enum SelfTest {
         check(await until(5) { ws.session(id: id)?.boardHidden == false
                   && tree.panes.contains { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL } },
               "and shows it again, beside the chat")
-        // The pair's ✕: both close (or, with no other pane, the board is put away).
-        _ = await until(5) { tree.designPairs().contains { $0.session == id } }
-        guard let pair = tree.designPairs().first(where: { $0.session == id }) else { return check(false, "the pair again") }
+        // Its ✕ closes it alone: the chat stays.
+        guard let board = card() else { return check(false, "the canvas's card again") }
         let before = tree.panes.count
-        tree.closeFromUser(pair.board)
-        if before > 2 {
-            check(await until(5) { tree.panes.count == before - 2 }, "the pair's ✕ closes both panes (\(before) → \(tree.panes.count))")
-        } else {
-            check(await until(5) { ws.session(id: id)?.boardHidden == true }, "the pair's ✕, alone in the window, puts the board away")
-        }
+        tree.closeFromUser(board)
+        check(await until(5) { tree.panes.count == before - 1 && tree.panes.contains { $0.shownSession == id } },
+              "closing the canvas leaves the chat (\(before) → \(tree.panes.count))")
     }
 
     /// With a design's board put away, a turn that wrote one of its pages

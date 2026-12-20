@@ -162,7 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Apply the one global light/dark/system setting app-wide before any
         // windows exist, and start following the system.
         AppAppearance.shared.start()
-        MainMenu.install(appName: "Sandshell")
+        // The bundle's name, as the menu bar shows it ("Sandshell - Debug" in a Debug build).
+        MainMenu.install(appName: Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Sandshell")
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
         KitStore.seedOfficialDefaultsIfNeeded()
@@ -332,8 +333,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let current = opened?.policy ?? saved?.policy ?? MountPolicy()
         let widened = (isNew ? [MountSpec(path: workspaceURL, readonly: false)] : []) + current.widened(by: extras)
         // Running on this Mac reaches everything you can: that's the person's call too.
-        let currentRunner = opened?.runner ?? saved?.runner ?? .sandbox
-        let toMac = runs == .mac && (isNew || currentRunner != .mac)
+        let usesMac = opened?.uses(.mac) ?? saved?.places.contains(where: \.isMac) ?? false
+        let toMac = runs == .mac && (isNew || !usesMac)
         if !widened.isEmpty || toMac {
             let list = widened.map { "\($0.path.path(percentEncoded: false).tildeAbbreviated) (\($0.readonly ? "read-only" : "read-write"))" }
                 + (toMac ? ["its agents running on this Mac, as you, with no sandbox"] : [])
@@ -372,7 +373,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .filter { $0.rootURL.standardizedFileURL.path == workspaceURL.standardizedFileURL.path }
         if let controller = open.first {
             controller.adoptPolicy(withExtras(controller.policy))
-            if let runs { controller.setRunner(runs) }
         } else {
             let (loaded, unreadable) = WorkspaceConfig.loadReportingProblems(root: workspaceURL, home: URL.homeDirectory)
             // An unreadable config.json was kept aside: the window says so, and
@@ -381,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var config = loaded
             config.policy = withExtras(config.policy)
             if unreadable == nil { config.configured = true }   // skip the mount-config setup wizard
-            if let runs { config.runner = runs == .sandbox ? nil : runs }
+            if isNew, let runs { config.runner = runs == .sandbox ? nil : runs }   // where it opens from now on
             do {
                 try config.save(root: workspaceURL)
             } catch {
@@ -391,8 +391,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let window = openWorkspace(workspaceURL)
-        if chat || prompt != nil { window?.newChat(draft: prompt ?? "", urls: [], send: false) }
+        guard let window = openWorkspace(workspaceURL) else { return }
+        let place = runs.flatMap { window.workspaceController?.place(in: $0) }
+        if let place { window.workspaceController?.addSection(place) }
+        if chat || prompt != nil { window.newChat(draft: prompt ?? "", urls: [], send: false, place: place) }
     }
 
     /// `sandshell://chat[?prompt=…]` (`sandshell chat`): a chat in the Chats
@@ -545,7 +547,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor @discardableResult
     func openWorkspace(_ root: URL) -> MainWindowController? {
         let key = root.standardizedFileURL.path
-        if let existing = windows.first(where: { $0.root.standardizedFileURL.path == key }) {
+        let open = windows.filter { $0.root.standardizedFileURL.path == key }
+        // Several: the one you were last in.
+        if let existing = open.first(where: { $0 === lastActiveController }) ?? open.first {
             existing.showWindow(nil)
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -580,8 +584,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let instanceIndex = MainWindowController.instanceIndex(
             requested: requested,
             used: windows.filter { $0.root.standardizedFileURL.path == key }.map(\.instanceIndex))
-        let controller = MainWindowController(root: root, instanceIndex: instanceIndex,
-                                              restoresLayout: restoresLayout)
+        let controller = MainWindowController(root: root, instanceIndex: instanceIndex, restoresLayout: restoresLayout)
         controller.onOpenWorkspace = { [weak self] r in self?.openWorkspace(r) }
         controller.onBecomeKey = { [weak self, weak controller] in self?.lastActiveController = controller }
         // Drop the window from the registry once it closes.
@@ -605,10 +608,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌘⇧N / File ▸ Duplicate Window — open another window on the active window's
     /// root (same folders + per-root settings, but its own fresh terminals).
     @MainActor @objc func duplicateWindow(_ sender: Any?) {
-        guard let root = activeController?.root else { return }
+        guard let active = activeController else { return }
         // One fresh pane: a saved layout's sessions run in the other window.
-        createWindow(root: root, restoresLayout: false)
+        createWindow(root: active.root, restoresLayout: false)
     }
+
+    /// File ▸ Add Account…: another Claude account, or the other place, in the active folder.
+    @MainActor @objc func addSection(_ sender: Any?) { activeController?.addSection() }
 
     /// ⌘O / File ▸ Open… — the Open palette: folders opened before, or any
     /// folder by its path.
@@ -629,7 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A folder picked in the Open palette. One opened before opens; a new
     /// one opens on defaults (no wizard), running where `OpenPalette.defaultRunner`
-    /// says. ⌥ (`otherRunner`) runs it the other way from now on; ⌘
+    /// says. ⌥ (`otherRunner`) starts a chat in its other place: on this Mac, or in its sandbox; ⌘
     /// (`customize`) sets a new one up in the wizard first.
     @MainActor func openFromPalette(_ url: URL, _ intent: OpenPalette.Intent) {
         let known = RootFolderStore.isKnown(url.path(percentEncoded: false))
@@ -642,8 +648,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             runner: intent == .otherRunner ? runner.other : runner)
             return
         }
-        guard let window = openWorkspace(url), intent == .otherRunner, let workspace = window.workspaceController else { return }
-        workspace.setRunner(workspace.runner.other)
+        let window = openWorkspace(url)
+        if intent == .otherRunner, let workspace = window?.workspaceController, !workspace.isChats {
+            window?.newChat(draft: "", urls: [], send: false, place: workspace.place(in: workspace.opensIn.other))
+        }
     }
 
     /// The palette's Choose a Folder…: the Open panel, then that folder as from the palette.
@@ -884,7 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Shortcuts' New Chat in Folder: the folder as from the Open palette (one
-    /// never opened on defaults), its runner switched if asked, then a chat.
+    /// never opened on defaults), then a chat, on this Mac or in its sandbox if asked.
     @MainActor func newChat(inFolder url: URL, runner: AgentRunner?, draft: String, send: Bool) {
         NSApp.activate()
         if !RootFolderStore.isKnown(url.path(percentEncoded: false)) {
@@ -894,8 +902,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             makeDefault: false, runner: runs)
         }
         guard let window = openWorkspace(url) else { return }
-        if let runner, let workspace = window.workspaceController, workspace.runner != runner { workspace.setRunner(runner) }
-        window.newChat(draft: draft, urls: [], send: send)
+        window.newChat(draft: draft, urls: [], send: send, place: runner.flatMap { window.workspaceController?.place(in: $0) })
     }
 
     /// Services ▸ New Sandshell Chat: selected text arrives quoted (type your
@@ -947,7 +954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Panes (View menu)
 
-    /// View ▸ Open Board: the active window's Canvas boards, listed as the menu opens.
+    /// View ▸ Open Canvas: the active window's canvases, listed as the menu opens.
     @MainActor static let boardsMenu = BoardsMenu()
 
     /// View ▸ Next / Previous Artboard, Go to Artboard: the canvas in focus,
@@ -984,7 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let boards = CanvasBoard.list(root: root)
             if boards.isEmpty {
-                menu.addItem(withTitle: "No Boards in .sandshell/canvas", action: nil, keyEquivalent: "")
+                menu.addItem(withTitle: "No Canvases in .sandshell/canvas", action: nil, keyEquivalent: "")
             }
             for folder in boards {
                 let title = (try? CanvasBoard.load(folder: folder).get().title) ?? folder.lastPathComponent
@@ -1252,7 +1259,8 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(showAllCanvasPages(_:)):
             guard let canvas = CanvasView.target(in: NSApp.keyWindow) else { return false }
             item.state = canvas.showsAllPages ? .on : .off
-            return (canvas.board?.pages.count ?? 0) > 1
+            // (Beside a chat, its canvases are the chat's rows in the sidebar.)
+            return canvas.isStandalone && (canvas.board?.pages.count ?? 0) > 1
         case #selector(openRemoteControl(_:)):
             return RemoteHub.shared.localURL != nil
         case #selector(showRemoteDevices(_:)):
@@ -1271,6 +1279,8 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(makeChatTextBigger(_:)): return ChatTextZoom.canZoomIn
         case #selector(makeChatTextSmaller(_:)): return ChatTextZoom.canZoomOut
         case #selector(makeChatTextActualSize(_:)): return !ChatTextZoom.isActualSize
+        case #selector(addSection(_:)):
+            return controller != nil
         case #selector(toggleFiles(_:)):
             item.title = controller?.isFilesShown == true ? "Hide Files" : "Show Files"
             return controller != nil
@@ -1291,7 +1301,8 @@ extension AppDelegate: NSMenuItemValidation {
                 item.title = "Close"
                 return true
             }
-            item.title = controller?.closesSession == true ? "Close Session" : "Close Window"
+            item.title = controller?.closesCanvas == true ? "Close Canvas"
+                : controller?.closesSession == true ? "Close Session" : "Close Window"
             return NSApp.keyWindow != nil
         case #selector(reopenClosedSession(_:)):
             return controller?.canReopenClosedSession ?? false

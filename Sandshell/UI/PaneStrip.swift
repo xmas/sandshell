@@ -1,18 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// What a pane strip of a given width spells out: its name always, the
-/// branch chip beside it while there's room (under 360 pt it's in ⋯ only).
-/// The controls never shrink or move. Widths are the strip's own.
+/// What a card's title bar of a given width spells out: its name always, the
+/// branch chip beside it from 360 pt, Chat | Terminal and Design from 560
+/// (narrower they're in ⋯ only, as they always are too). Widths are the strip's own.
 struct PaneStripCondensing: Equatable, Sendable {
-    /// The branch chip shows.
+    /// The branch chip shows, and where it runs is spelled out.
     var branch = true
+    /// Chat | Terminal and Design are on the bar.
+    var switches = true
 
     static let branchBelow: CGFloat = 360
+    static let switchesBelow: CGFloat = 560
 
-    init(branch: Bool = true) { self.branch = branch }
+    init(branch: Bool = true, switches: Bool = true) {
+        self.branch = branch
+        self.switches = switches
+    }
 
-    init(width: CGFloat) { self.init(branch: width >= Self.branchBelow) }
+    init(width: CGFloat) { self.init(branch: width >= Self.branchBelow, switches: width >= Self.switchesBelow) }
 }
 
 /// How a pane shows its session, for the strip's two-segment switch.
@@ -40,16 +46,10 @@ extension ThemeColors {
     fileprivate func termMix(_ fraction: CGFloat) -> NSColor {
         termBg.blended(withFraction: fraction, of: termText) ?? termText
     }
-    /// The focused pane's strip.
+    /// A card's title bar, a step off its content.
     var stripFill: NSColor { termMix(termIsDark ? 0.06 : 0.04) }
-    /// A design pair's two strips (and the knob on their seam): `fill` a
-    /// touch darker, or lighter in the dark.
-    func stripPairShade(of fill: NSColor) -> NSColor {
-        fill.blended(withFraction: termIsDark ? 0.05 : 0.035, of: termIsDark ? .white : .black) ?? fill
-    }
     var stripCrumb: NSColor { termMix(0.7) }
     var stripName: NSColor { termText }
-    var stripSeparator: NSColor { termMix(0.38) }
     var stripHover: NSColor { termText.withAlphaComponent(0.07) }
     /// The view switch's track and its selected segment.
     var stripTrack: NSColor { termText.withAlphaComponent(termIsDark ? 0.1 : 0.07) }
@@ -57,21 +57,19 @@ extension ThemeColors {
     var stripSegmentShadow: NSColor { NSColor.black.withAlphaComponent(termIsDark ? 0.35 : 0.1) }
 }
 
-/// A pane's title strip, the window's title bar: one 38 pt line that never
-/// wraps. On the left what the pane shows — its name, then the branch as a
-/// chip (it gives way first); on the right Chat | Terminal, Remote Control's
-/// antenna while it's on, ⋯ (everything else: the board, Remote Control,
-/// Stop / Restart, the sandbox, the folder, the branch, the splits, Close),
-/// Close itself while the window has several panes, and at the window's
-/// top-right corner the Files toggle.
+/// A card's title bar, and the window's: one 36 pt line that never wraps.
+/// A session's: its agent's badge, its name and the branch (which gives way
+/// first), then where it runs, Chat | Terminal and Design while there's room,
+/// Remote Control's antenna while it's on, ⋯ (everything else) and, with
+/// something to keep, ✕. An app's beside its chat (a canvas, a browser): what
+/// it is, who's using it — then the bar takes the sidebar's hue (`DeskColors`)
+/// — ⋯, a canvas's full screen, and ✕, which hides it.
 @MainActor
 final class PaneStripView: NSView {
-    /// Also the window's title bar (there's no toolbar): the traffic lights
-    /// center in it.
-    static let height: CGFloat = 38
-    /// Room for the traffic lights, for a strip at the window's top-left
-    /// while the sidebar is hidden.
-    static let trafficLightsWidth: CGFloat = 72
+    static let height: CGFloat = 36
+    /// Room for the traffic lights, for a card at the window's top-left
+    /// with neither the sidebar nor the rail beside it.
+    static let trafficLightsWidth: CGFloat = 62
     private static let sidePadding: CGFloat = 10
     private static let controlSize: CGFloat = 24
     private static let controlGap: CGFloat = 2
@@ -95,16 +93,18 @@ final class PaneStripView: NSView {
     var onRestartSession: (() -> Void)?
     /// Remote Control (its popover goes below the view passed).
     var onRemote: ((NSView) -> Void)?
-    /// The "Mac" chip's Run Agents in a Sandbox.
-    var onRunInSandbox: (() -> Void)?
+    /// "Continue on This Mac…" and the like: the sections the session could
+    /// move to (none: it can't).
+    var moveItems: () -> [NSMenuItem] = { [] }
     /// A board pane's "Open in Full Screen Window".
     var onBoardWindow: (() -> Void)?
-    /// A session's Open Designer (its board).
-    var onShowBoard: (() -> Void)?
+    /// The layouts for the chat and its apps: an app's little map, a chat's ⋯ (empty: none).
+    var layoutItems: () -> [NSMenuItem] = { [] }
+    /// A session's Hide Apps / Show Apps (nil: it has none).
+    var appsTitle: () -> String? = { nil }
+    var onToggleApps: (() -> Void)?
     /// The Design button: turn design on, then show or put away the board.
     var onToggleDesign: (() -> Void)?
-    /// A chat's canvas beside it: Hide Canvas (it's put away; the chat stays).
-    var onHideCanvas: (() -> Void)?
     /// The window's sidebar and Files toggles, on the strips at its corners.
     var onToggleSidebar: (() -> Void)?
     var onToggleFiles: (() -> Void)?
@@ -113,13 +113,17 @@ final class PaneStripView: NSView {
     private let crumbs = NSView()
     private let nameCrumb = StripCrumb(symbol: nil, role: .title)
     private let branchCrumb = StripCrumb(symbol: "arrow.triangle.branch", role: .code, padding: 6)
-    /// The session runs on this Mac, not in a sandbox (the Mac runner): an
-    /// amber "Mac" chip before the name (just its laptop when narrow).
+    /// Where the session runs, as its section's icon says it: a blue
+    /// "Sandbox" or an amber "This Mac" chip before the name (just its icon
+    /// when narrow).
+    private let boxCrumb = StripCrumb(symbol: "cube", role: .meta, padding: 6)
     private let macCrumb = StripCrumb(symbol: "laptopcomputer", role: .meta, padding: 6)
     private let viewSwitch = ViewModeSwitch()
     /// Everything that isn't on the bar.
     private let moreButton = StripIconButton()
     private let closeButton = StripIconButton()
+    /// A little map of the desk with this app's part filled: the layouts.
+    private let layoutButton = StripIconButton()
     /// A chat's Remote Control, on the bar only while it's on.
     private let remoteButton = StripIconButton()
     /// A designer pane's own full-screen window: always on its bar.
@@ -130,14 +134,14 @@ final class PaneStripView: NSView {
     private let filesButton = StripIconButton()
     /// Design: a board beside the session, then show it or put it away.
     let designButton = StripIconButton()
-    /// A design session's mark (chat side), or its board's palette.
-    private let designBadge = AgentBadgeView(side: 18, fontSize: 8, radius: 5)
-    private let boardGlyph = NSImageView()
-    /// A chat's canvas beside it (`pairedCanvas`): what's on it, and its two
-    /// actions spelled out.
-    private let canvasLabel = ClickableLabel(labelWithString: "Canvas")
-    private let fullscreenCanvasButton = StripIconButton()
-    private let hideCanvasButton = StripIconButton()
+    /// The session's agent (a palette in its color, a design), or an app's glyph.
+    private let badge = AgentBadgeView(side: 18, fontSize: 8, radius: 5)
+    private let appGlyph = NSImageView()
+    /// "● Claude is using it", after an app's name.
+    private let userDot = StatusDotView()
+    private let userLabel = NSTextField(labelWithString: "")
+    /// The session's view (nil: it has the one).
+    private var viewMode: PaneViewMode?
     /// Remote Control's state (nil: not a chat).
     private(set) var remoteState: Bool?
     /// The session's Stop / Restart (nil: none — no session, or a chat's,
@@ -154,24 +158,31 @@ final class PaneStripView: NSView {
     private var gitTask: Task<Void, Never>?
     private var gitTimer: Timer?
     private var popover: NSPopover?
-    private var name: String?
-    private var hovering = false
+    private(set) var name: String?
     private(set) var condensing = PaneStripCondensing()
 
-    /// The session runs on this Mac (no sandbox): the "Mac" chip shows, and ⋯ says so.
-    var runsOnMac = false {
-        didSet { if runsOnMac != oldValue { macCrumb.isHidden = !runsOnMac; needsLayout = true } }
+    /// Where the session runs (nil: no session, so no chip).
+    var runner: AgentRunner? {
+        didSet {
+            guard runner != oldValue else { return }
+            macCrumb.isHidden = runner != .mac
+            boxCrumb.isHidden = runner != .sandbox
+            needsLayout = true
+        }
     }
 
-    /// The pane has focus: the strip takes its fill.
-    var isFocusedPane = true { didSet { updateEmphasis() } }
-    /// Split windows dim the strips of the panes without focus.
-    var dimsUnfocused = false { didSet { updateEmphasis() } }
+    /// Several chats are up and this one isn't the one you're in: its name is quieter.
+    var stepsBack = false { didSet { if stepsBack != oldValue { restyleName() } } }
+    /// The window's colors (an app in use wears them).
+    var desk: DeskColors? { didSet { if desk != oldValue { restyleUser(animated: false) } } }
     /// At the window's top-left with the sidebar hidden: room for the
     /// traffic lights, then the sidebar's toggle.
     var isWindowLeading = false {
         didSet { if isWindowLeading != oldValue { sidebarButton.isHidden = !isWindowLeading; needsLayout = true } }
     }
+    /// The slim rail is beside it (`SidebarRail`): the traffic lights are over that.
+    var isBesideRail = false { didSet { if isBesideRail != oldValue { needsLayout = true } } }
+    private var sidebarButtonX: CGFloat { isBesideRail ? 6 : Self.trafficLightsWidth }
     /// At the window's top-right: the Files toggle.
     var isWindowTrailing = false {
         didSet { if isWindowTrailing != oldValue { filesButton.isHidden = !isWindowTrailing; needsLayout = true } }
@@ -182,28 +193,34 @@ final class PaneStripView: NSView {
     var canClose = false {
         didSet { if canClose != oldValue { closeButton.isHidden = !canClose; needsLayout = true } }
     }
-    /// Whether the pane shows a session, so ⋯ offers the session's board.
-    var showsBoardButton = false
+    /// Where this app is on the desk (nil: nothing to arrange it with).
+    var deskPosition: CGRect? {
+        didSet {
+            guard deskPosition != oldValue else { return }
+            if let deskPosition { layoutButton.image = DeskMap.image(of: [deskPosition], filled: 0) }
+            guard (deskPosition == nil) != (oldValue == nil) else { return }
+            layoutButton.isHidden = deskPosition == nil
+            needsLayout = true
+        }
+    }
     /// Whether the pane shows a board (the designer): its full-screen
     /// window's button is on the bar, and in ⋯.
     var showsBoardWindowButton = false {
         didSet { if showsBoardWindowButton != oldValue { boardWindowButton.isHidden = !showsBoardWindowButton; needsLayout = true } }
     }
 
-    /// A design session's pane, or its board's: a mark before the name in
-    /// the session's color (its badge; the board's palette). Side by side
-    /// (`seamSide`), the two strips share a slight shade and read as one.
-    enum Design: Equatable {
-        case chat(NSColor, AgentKind)
-        case board(NSColor)
-        var color: NSColor { switch self { case .chat(let c, _), .board(let c): c } }
+    /// What the card shows, for its mark before the name.
+    enum Shown: Equatable {
+        /// A session (`tint`: its color, a design).
+        case session(AgentKind, tint: NSColor?)
+        case canvas(tint: NSColor?)
+        case browser
+        var isApp: Bool { if case .session = self { false } else { true } }
     }
-    var design: Design? { didSet { if design != oldValue { applyDesign() } } }
+    var shown: Shown? { didSet { if shown != oldValue { restyleMark() } } }
 
-    /// The edge where a design pair's seam (and its link knob) meets this
-    /// strip: the controls or the mark keep clear of it.
-    enum SeamSide { case leading, trailing }
-    var seamSide: SeamSide? { didSet { if seamSide != oldValue { needsLayout = true; updateEmphasis() } } }
+    /// The agent using this app now (nil: none): the bar says so, in color.
+    var user: String? { didSet { if user != oldValue { restyleUser(animated: true) } } }
 
     /// The Design button's state (nil: no button — a board's pane, or no session).
     enum DesignToggle: Equatable {
@@ -213,19 +230,6 @@ final class PaneStripView: NSView {
         case on(NSColor, shown: Bool)
     }
     var designToggle: DesignToggle? { didSet { if designToggle != oldValue { restyleDesignToggle() } } }
-    /// Room kept clear at the strip's edge on a pair's seam, past the usual padding.
-    static let seamRoom: CGFloat = 16
-
-    /// A chat's canvas beside its chat: the pair reads as one title strip,
-    /// the chat's strip naming the session (its name, branch and controls)
-    /// and this one, the canvas's half, carrying only the canvas's controls —
-    /// "Canvas · Connections ▾" (its pages' menu), ⋯, Fullscreen Canvas and
-    /// Hide Canvas — with no name, branch or mark of its own. What it says
-    /// ("Canvas · <page>"); nil: not that.
-    var pairedCanvas: String? { didSet { if pairedCanvas != oldValue { applyPairedCanvas() } } }
-    /// The canvas's pages, for a click on its label (nil or empty: no menu).
-    var canvasMenu: (() -> NSMenu?)?
-
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -238,7 +242,13 @@ final class PaneStripView: NSView {
         branchCrumb.onPress = { [weak self] crumb in self?.branchMenu().popUp(below: crumb) }
         branchCrumb.setAccessibilityIdentifier("context-branch")
         branchCrumb.isHidden = true
-        macCrumb.set(title: "Mac", tip: Self.macTip)
+        boxCrumb.set(title: AgentRunner.sandbox.placeTitle, tip: "Runs in this folder’s sandbox. Click for what it can see.")
+        boxCrumb.setAccessibilityLabel("Runs in a sandbox")
+        boxCrumb.setAccessibilityIdentifier("pane-runs-in-sandbox")
+        boxCrumb.onPress = { [weak self] crumb in self?.showSandbox(below: crumb) }
+        boxCrumb.isHidden = true
+        content.addSubview(boxCrumb)
+        macCrumb.set(title: AgentRunner.mac.placeTitle, tip: Self.macTip)
         macCrumb.setAccessibilityLabel("Runs on this Mac")
         macCrumb.setAccessibilityIdentifier("pane-runs-on-mac")
         macCrumb.onPress = { [weak self] crumb in self?.macMenu().popUp(below: crumb) }
@@ -248,8 +258,9 @@ final class PaneStripView: NSView {
         viewSwitch.onPick = { [weak self] mode in self?.onPickView?(mode) }
         viewSwitch.isHidden = true
         for (button, symbol, tip, action, id) in [
-            (moreButton, "ellipsis", "More: the board, Remote Control, the sandbox and folder, splits",
+            (moreButton, "ellipsis", "More: the canvases, Remote Control, the sandbox and folder, splits",
              #selector(moreClicked), "pane-more"),
+            (layoutButton, "rectangle.split.2x1", "Layout", #selector(layoutClicked), "pane-layout"),
             (closeButton, "xmark", "Close Pane (⌥⌘W)", #selector(closeClicked), "pane-close"),
             (boardWindowButton, "arrow.up.left.and.arrow.down.right", "Open in Full Screen Window",
              #selector(boardWindowClicked), "pane-board-window"),
@@ -262,6 +273,7 @@ final class PaneStripView: NSView {
             content.addSubview(button)
         }
         closeButton.isHidden = true
+        layoutButton.isHidden = true
         boardWindowButton.isHidden = true
         designButton.isHidden = true
         designButton.setAccessibilityLabel("Design")
@@ -269,38 +281,12 @@ final class PaneStripView: NSView {
         filesButton.isHidden = true
         content.addSubview(remoteButton)
         remoteButton.isHidden = true
-        for (button, title, symbol, tip, action, id) in [
-            (fullscreenCanvasButton, "Fullscreen Canvas", "arrow.up.left.and.arrow.down.right",
-             "Show the canvas in its own full-screen window", #selector(boardWindowClicked), "pane-canvas-fullscreen"),
-            (hideCanvasButton, "Hide Canvas", "rectangle.righthalf.inset.filled.arrow.right",
-             "Put the canvas away (the chat stays; its Design button brings it back)", #selector(hideCanvasClicked),
-             "pane-canvas-hide"),
-        ] {
-            button.isBordered = false
-            button.title = title
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: Self.controlSymbol - 2, weight: .regular))
-            button.imagePosition = .imageLeading
-            button.imageHugsTitle = true
-            button.target = self
-            button.action = action
-            button.toolTip = tip
-            button.setAccessibilityLabel(title)
-            button.setAccessibilityIdentifier(id)
-            button.isHidden = true
-            content.addSubview(button)
-        }
-        canvasLabel.font = .role(.meta)
-        canvasLabel.lineBreakMode = .byTruncatingTail
-        canvasLabel.isHidden = true
-        canvasLabel.setAccessibilityIdentifier("pane-canvas-label")
-        canvasLabel.onClick = { [weak self] in self?.canvasLabelClicked() }
-        content.addSubview(canvasLabel)
-        designBadge.translatesAutoresizingMaskIntoConstraints = true
-        boardGlyph.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: "Board")?
-            .withSymbolConfiguration(.init(pointSize: Self.controlSymbol, weight: .medium))
-        boardGlyph.imageScaling = .scaleProportionallyUpOrDown
-        for v in [designBadge, boardGlyph] as [NSView] { v.isHidden = true; content.addSubview(v) }
+        userLabel.font = .role(.meta)
+        userLabel.lineBreakMode = .byTruncatingTail
+        userLabel.setAccessibilityIdentifier("pane-app-user")
+        appGlyph.imageScaling = .scaleProportionallyUpOrDown
+        badge.translatesAutoresizingMaskIntoConstraints = true
+        for v in [badge, appGlyph, userDot, userLabel] as [NSView] { v.isHidden = true; content.addSubview(v) }
 
         restyleRemote()
         // Commits and edits happen behind our back: re-read the branch now and then.
@@ -309,6 +295,8 @@ final class PaneStripView: NSView {
                 // Not for a window nobody can see (behind others, minimized, another Space).
                 guard let self, let window = self.window, window.occlusionState.contains(.visible),
                       !self.isHiddenOrHasHiddenAncestor else { return }
+                // (While you're in another app, less often.)
+                guard NSApp.isActive || Date.now.timeIntervalSince(self.gitLookedAt) > 14 else { return }
                 self.refreshGit()
             }
         }
@@ -361,11 +349,12 @@ final class PaneStripView: NSView {
 
     /// The view switch shows the session's current view (nil: no switch).
     func setViewMode(_ mode: PaneViewMode?) {
-        viewSwitch.isHidden = mode == nil
+        viewMode = mode
         if let mode { viewSwitch.mode = mode }
         needsLayout = true
     }
 
+    private var gitLookedAt = Date.distantPast
     /// Re-read the branch and its line counts (cheap; also on a slow tick).
     func refreshGit() {
         guard let folder, gitTask == nil else { return }
@@ -375,12 +364,14 @@ final class PaneStripView: NSView {
             self.gitTask = nil
             // Moved to another folder meanwhile: this is old news; read that one.
             guard self.folder == folder else { self.refreshGit(); return }
-            self.git = status
+            self.gitLookedAt = .now
             var added = 0, removed = 0
             for line in (numstat ?? "").split(separator: "\n") {
                 let cols = line.split(separator: "\t")
                 if cols.count >= 2 { added += Int(cols[0]) ?? 0; removed += Int(cols[1]) ?? 0 }
             }
+            guard status != self.git || self.diff != (added, removed) || self.hasBranch != (status.repoRoot != nil) else { return }
+            self.git = status
             self.diff = (added, removed)
             self.hasBranch = status.repoRoot != nil
             self.restyleBranch()
@@ -404,18 +395,17 @@ final class PaneStripView: NSView {
 
     private var branchName: String { git.branch ?? "detached" }
 
-    static let macTip = "Runs on this Mac, not in a sandbox: as you, in this folder, with your own ~/.claude. "
+    static let macTip = "Runs on this Mac, not in a sandbox: as you, in this folder. "
         + "It can open and change anything you can, so it asks before edits and commands."
 
     /// The "Mac" chip's menu (and ⋯'s Runs on This Mac): what that means,
-    /// and the way back to a sandbox.
+    /// and this session's way to the sandbox.
     private func macMenuItems() -> [NSMenuItem] {
         let what = NSMenuItem("Runs on This Mac, as You", symbol: "laptopcomputer")
         what.isEnabled = false
         what.toolTip = Self.macTip
-        let back = NSMenuItem("Run This Folder’s Agents in a Sandbox") { [weak self] in self?.onRunInSandbox?() }
-        back.image = NSImage(systemSymbolName: "cube", accessibilityDescription: nil)
-        return [what, .separator(), back]
+        let moves = moveItems()
+        return moves.isEmpty ? [what] : [what, .separator()] + moves
     }
 
     private func macMenu() -> NSMenu {
@@ -441,63 +431,49 @@ final class PaneStripView: NSView {
     }
 
     private func restyleName() {
-        // A design's board names itself quietly: the chat beside it is the subject.
-        if case .board? = design { nameCrumb.label.textColor = colors.stripCrumb } else { nameCrumb.label.textColor = colors.stripName }
+        nameCrumb.label.textColor = user != nil ? desk?.ink ?? colors.stripName : stepsBack ? colors.stripCrumb : colors.stripName
     }
 
-    private func applyPairedCanvas() {
-        let on = pairedCanvas != nil
-        for v in [canvasLabel, fullscreenCanvasButton, hideCanvasButton] as [NSView] { v.isHidden = !on }
-        crumbs.isHidden = on
-        if let text = pairedCanvas { canvasLabel.stringValue = text }
-        restyleCanvasButtons()
-        applyDesign()
-    }
-
-    /// The canvas's pages, under its label.
-    private func canvasLabelClicked() {
-        guard let menu = canvasMenu?(), !menu.items.isEmpty else { return }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: canvasLabel.isFlipped ? canvasLabel.bounds.height + 4 : -4), in: canvasLabel)
-    }
-
-    private func restyleCanvasButtons() {
-        canvasLabel.textColor = colors.stripCrumb
-        // A menu of its pages: a chevron after the label says so.
-        if let text = pairedCanvas, text != "Canvas" {
-            let title = NSMutableAttributedString(string: text + " ", attributes: [
-                .font: NSFont.role(.meta), .foregroundColor: colors.stripCrumb])
-            if let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 8, weight: .semibold)) {
-                let attachment = NSTextAttachment()
-                attachment.image = chevron
-                title.append(NSAttributedString(attachment: attachment))
-            }
-            canvasLabel.attributedStringValue = title
+    private func restyleMark() {
+        badge.isHidden = true
+        appGlyph.isHidden = true
+        func glyph(_ symbol: String, _ what: String) {
+            appGlyph.image = NSImage(systemSymbolName: symbol, accessibilityDescription: what)?
+                .withSymbolConfiguration(.init(pointSize: Self.controlSymbol, weight: .medium))
+            appGlyph.isHidden = false
         }
-        for button in [fullscreenCanvasButton, hideCanvasButton] {
-            button.attributedTitle = NSAttributedString(string: button.title, attributes: [
-                .font: NSFont.role(.meta, weight: .medium), .foregroundColor: colors.stripName])
-            button.contentTintColor = colors.stripName
-            button.hoverColor = colors.stripHover
-            button.restingColor = colors.stripTrack
+        switch shown {
+        case .session(let agent, let tint)?:
+            if let tint { badge.configureDesign(tint, agent: agent) } else { badge.configure(agent) }
+            badge.isHidden = false
+        case .canvas?: glyph("paintpalette", "Canvas")
+        case .browser?: glyph("globe", "Browser")
+        case nil: break
         }
+        let app = shown?.isApp == true
+        closeButton.toolTip = app ? "Hide (its row under the chat shows it again)" : "Close Pane (⌥⌘W)"
+        closeButton.setAccessibilityLabel(app ? "Hide" : "Close Pane")
+        restyleUser(animated: false)
+        needsLayout = true
     }
 
-    private func applyDesign() {
-        designBadge.isHidden = true
-        boardGlyph.isHidden = true
-        switch design {
-        case .chat(let color, let agent)?:
-            designBadge.configureDesign(color, agent: agent)
-            designBadge.isHidden = false
-        case .board(let color)?:
-            boardGlyph.contentTintColor = color
-            boardGlyph.isHidden = pairedCanvas != nil   // its chat's strip has the mark
-        case nil:
-            break
+    /// Who's using the app: the bar's color, its ink, and the words.
+    private func restyleUser(animated: Bool) {
+        let used = user != nil, desk = used ? desk : nil
+        userDot.isHidden = !used
+        userLabel.isHidden = !used
+        if let user { userLabel.stringValue = "\(user) is using it" }
+        userDot.color = .sessionWorking
+        userLabel.textColor = desk?.workInk ?? colors.stripCrumb
+        layer?.fade("backgroundColor", to: (desk?.workBar ?? colors.stripFill).cgColor, animated: animated)
+        let ink = desk?.workInk ?? colors.stripCrumb, hover = desk?.ink.withAlphaComponent(0.1) ?? colors.stripHover
+        for b in [moreButton, layoutButton, closeButton, boardWindowButton, sidebarButton] {
+            b.contentTintColor = ink
+            b.hoverColor = hover
         }
+        appGlyph.contentTintColor = if case .canvas(let tint?)? = shown { tint } else { ink }
         restyleName()
-        updateEmphasis()
+        restyleFiles()
         needsLayout = true
     }
 
@@ -521,45 +497,19 @@ final class PaneStripView: NSView {
         macCrumb.tint = .systemOrange
         macCrumb.restingColor = NSColor.systemOrange.withAlphaComponent(0.14)
         macCrumb.hoverColor = NSColor.systemOrange.withAlphaComponent(0.24)
-        for b in [moreButton, closeButton, remoteButton, boardWindowButton, designButton, sidebarButton, filesButton] {
+        boxCrumb.tint = .systemBlue
+        boxCrumb.restingColor = NSColor.systemBlue.withAlphaComponent(0.14)
+        boxCrumb.hoverColor = NSColor.systemBlue.withAlphaComponent(0.24)
+        for b in [remoteButton, designButton, filesButton] {
             b.contentTintColor = c.stripCrumb
             b.hoverColor = c.stripHover
         }
         restyleDesignToggle()
         restyleRemote()
-        restyleFiles()
-        restyleCanvasButtons()
         viewSwitch.applyTheme(c)
-        restyleName()
         if hasBranch { restyleBranch() }
-        updateEmphasis()
+        restyleUser(animated: false)   // (the bar's fill, the name and the rest of the controls)
     }
-
-    private func updateEmphasis() {
-        // A pair's two strips are one title: one slight shade, a touch off
-        // the rest, and neither dimmed for the other half having focus.
-        if seamSide != nil {
-            layer?.backgroundColor = colors.stripPairShade(of: colors.stripFill).cgColor
-            content.alphaValue = 1
-            return
-        }
-        let fill = isFocusedPane ? colors.stripFill : colors.termBg
-        layer?.backgroundColor = fill.cgColor
-        content.alphaValue = dimsUnfocused && !isFocusedPane && !hovering ? 0.4 : 1
-    }
-
-    /// Only our own area: AppKit keeps the tooltip's among `trackingAreas` too.
-    private var hoverArea: NSTrackingArea?
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true; updateEmphasis() }
-    override func mouseExited(with event: NSEvent) { hovering = false; updateEmphasis() }
 
     // MARK: Layout
 
@@ -571,7 +521,7 @@ final class PaneStripView: NSView {
 
         // Controls, right to left: fixed, whatever the crumbs need.
         let y = ((height - Self.controlSize) / 2).rounded()
-        var x = width - Self.sidePadding - (seamSide == .trailing ? Self.seamRoom : 0)
+        var x = width - Self.sidePadding + 2
         func place(_ button: NSView) {
             x -= Self.controlSize
             button.frame = NSRect(x: x, y: y, width: Self.controlSize, height: Self.controlSize)
@@ -579,47 +529,47 @@ final class PaneStripView: NSView {
         }
         // The window's Files toggle, at its far end.
         if !filesButton.isHidden { place(filesButton); x -= 4 }
-        if pairedCanvas != nil { return layoutPairedCanvas(right: x, y: y, height: height) }
         if !closeButton.isHidden { place(closeButton) }
-        place(moreButton)
-        if !remoteButton.isHidden { place(remoteButton) }
         if !boardWindowButton.isHidden { place(boardWindowButton) }
+        place(moreButton)
+        if !layoutButton.isHidden { place(layoutButton) }
+        if !remoteButton.isHidden { place(remoteButton) }
         x += Self.controlGap
+        viewSwitch.isHidden = viewMode == nil || !condensing.switches
         if !viewSwitch.isHidden {
             x -= 6 + ViewModeSwitch.size.width
             viewSwitch.frame = NSRect(origin: NSPoint(x: x, y: ((height - ViewModeSwitch.size.height) / 2).rounded()),
                                       size: ViewModeSwitch.size)
         }
         // Design, left of Chat | Terminal.
+        designButton.isHidden = designToggle == nil || !condensing.switches
         if !designButton.isHidden {
             x -= 6 + Self.controlSize
             designButton.frame = NSRect(x: x, y: y, width: Self.controlSize, height: Self.controlSize)
         }
+        // Where it runs, before the controls (narrow: just the icon).
+        if let chip = runner.map({ $0 == .mac ? macCrumb : boxCrumb }) {
+            chip.showsLabel = condensing.branch
+            let w = chip.naturalWidth
+            x -= 6 + w
+            chip.frame = NSRect(x: x, y: ((height - StripCrumb.height) / 2).rounded(), width: w, height: StripCrumb.height)
+        }
 
         // The traffic lights and the sidebar's toggle, at the window's top-left.
-        var leading = Self.sidePadding + (seamSide == .leading ? Self.seamRoom : 0)
+        var leading = Self.sidePadding
         if isWindowLeading {
-            sidebarButton.frame = NSRect(x: Self.trafficLightsWidth, y: y, width: Self.controlSize, height: Self.controlSize)
-            leading = Self.trafficLightsWidth + Self.controlSize + 6
+            sidebarButton.frame = NSRect(x: sidebarButtonX, y: y, width: Self.controlSize, height: Self.controlSize)
+            leading = sidebarButtonX + Self.controlSize + 6
         }
-        // A design's mark, before the name.
-        let mark: NSView? = design == nil ? nil : designBadge.isHidden ? boardGlyph as NSView : designBadge as NSView
-        if let mark {
-            let side: CGFloat = mark === designBadge ? 18 : 15
+        // What it is, before the name.
+        for (mark, side) in [(badge as NSView, CGFloat(18)), (appGlyph, 15)] where !mark.isHidden {
             mark.frame = NSRect(x: leading + 2, y: ((height - side) / 2).rounded(), width: side, height: side)
-            leading += side + 9
-        }
-        // Runs on this Mac: its chip, before the name (narrow: just the laptop).
-        if runsOnMac {
-            macCrumb.showsLabel = condensing.branch
-            let w = macCrumb.naturalWidth
-            macCrumb.frame = NSRect(x: leading, y: ((height - StripCrumb.height) / 2).rounded(), width: w, height: StripCrumb.height)
-            leading += w + Self.chipGap
+            leading += side + 3
         }
         // The name, then the branch chip while there's room; the chip gives way first.
         let crumbsWidth = max(x - Self.crumbsGap - leading, 0)
         crumbs.frame = NSRect(x: leading, y: 0, width: crumbsWidth, height: height)
-        let showsBranch = hasBranch && condensing.branch
+        let showsBranch = hasBranch && condensing.branch && shown?.isApp != true
         branchCrumb.isHidden = !showsBranch
         nameCrumb.isHidden = name == nil
         let items = [showsBranch ? branchCrumb : nil, name == nil ? nil : nameCrumb].compactMap { $0 }
@@ -634,41 +584,15 @@ final class PaneStripView: NSView {
             crumb.frame = NSRect(x: cx, y: crumbY, width: w, height: StripCrumb.height)
             cx += w + Self.chipGap
         }
-    }
-
-    /// A paired canvas's half of the title: Hide Canvas and Fullscreen Canvas
-    /// at the end, ⋯, then "Canvas · N artboards"; the rest is the strip
-    /// (it drags the window). Short of room the buttons drop their words
-    /// (their tooltips keep them), then the label goes.
-    private func layoutPairedCanvas(right: CGFloat, y: CGFloat, height: CGFloat) {
-        for b in [closeButton, boardWindowButton, remoteButton, designButton] { b.frame = .zero }
-        viewSwitch.frame = .zero
-        let leading = Self.sidePadding + (seamSide == .leading ? Self.seamRoom : 0)
-            + (isWindowLeading ? Self.trafficLightsWidth + Self.controlSize + 6 : 0)
-        if isWindowLeading {
-            sidebarButton.frame = NSRect(x: Self.trafficLightsWidth, y: y, width: Self.controlSize, height: Self.controlSize)
-        }
-        let buttons = [hideCanvasButton, fullscreenCanvasButton]
-        func width(_ b: NSButton) -> CGFloat { b.imagePosition == .imageOnly ? Self.controlSize : (b.fittingSize.width + 14).rounded() }
-        let label = min(canvasLabel.fittingSize.width.rounded(.up), 220)
-        for b in buttons { b.imagePosition = .imageLeading }
-        let worded = buttons.map(width).reduce(0, +) + 2 * Self.controlGap + Self.controlSize
-        if right - leading < worded + 12 + label { for b in buttons { b.imagePosition = .imageOnly } }
-        var x = right
-        for b in buttons {
-            let w = width(b)
-            x -= w
-            b.frame = NSRect(x: x, y: y, width: w, height: Self.controlSize)
-            x -= Self.controlGap
-        }
-        x -= Self.controlSize
-        moreButton.frame = NSRect(x: x, y: y, width: Self.controlSize, height: Self.controlSize)
-        x -= 8
-        let room = x - leading
-        canvasLabel.isHidden = room < 50
-        let w = min(label, max(room, 0))
-        let labelHeight = canvasLabel.fittingSize.height
-        canvasLabel.frame = NSRect(x: x - w, y: ((height - labelHeight) / 2).rounded(), width: w, height: labelHeight)
+        // Who's using it: its words go before its dot does.
+        guard user != nil else { return }
+        let start = leading + cx, room = x - Self.crumbsGap - start
+        userDot.isHidden = room < 7
+        userDot.frame = NSRect(x: start, y: ((height - 7) / 2).rounded(), width: 7, height: 7)
+        let size = userLabel.fittingSize
+        userLabel.isHidden = room < 60
+        userLabel.frame = NSRect(x: start + 12, y: ((height - size.height) / 2).rounded(),
+                                 width: min(ceil(size.width), max(room - 12, 0)), height: size.height)
     }
 
     /// The crumbs' widths in `room`: each its natural width while they fit;
@@ -689,27 +613,31 @@ final class PaneStripView: NSView {
     // MARK: Actions
 
     @objc private func moreClicked() { moreMenu().popUp(below: moreButton) }
+    @objc private func layoutClicked() {
+        let menu = NSMenu()
+        menu.items = layoutItems()
+        menu.popUp(below: layoutButton)
+    }
     @objc private func closeClicked() { onClose?() }
     @objc private func remoteClicked() { onRemote?(remoteButton) }
     @objc private func boardWindowClicked() { onBoardWindow?() }
     @objc private func designClicked() { onToggleDesign?() }
-    @objc private func hideCanvasClicked() { onHideCanvas?() }
 
     /// Design: the strip's grey until the session is a design; then its
     /// color, held (a faint fill of it) while the board shows.
     private func restyleDesignToggle() {
-        let hidden = designToggle == nil
-        if designButton.isHidden != hidden { designButton.isHidden = hidden; needsLayout = true }
+        designButton.isHidden = designToggle == nil || !condensing.switches
+        needsLayout = true
         switch designToggle {
         case .on(let color, let shown)?:
             designButton.contentTintColor = color
             designButton.restingColor = shown ? color.withAlphaComponent(0.16) : nil
-            designButton.toolTip = shown ? "Put the Board Away" : "Show the Board"
-            designButton.setAccessibilityValue(shown ? "board shown" : "board put away")
+            designButton.toolTip = shown ? "Hide Apps" : "Show Apps"
+            designButton.setAccessibilityValue(shown ? "apps shown" : "apps hidden")
         default:
             designButton.contentTintColor = colors.stripCrumb
             designButton.restingColor = nil
-            designButton.toolTip = "Design: Claude draws on a board beside this session"
+            designButton.toolTip = "Design: Claude draws on a canvas beside this session"
             designButton.setAccessibilityValue("off")
         }
     }
@@ -718,7 +646,7 @@ final class PaneStripView: NSView {
 
     /// The Files toggle: tinted while Files shows.
     private func restyleFiles() {
-        filesButton.contentTintColor = filesShown ? .controlAccentColor : colors.stripCrumb
+        filesButton.contentTintColor = filesShown ? .controlAccentColor : user != nil ? desk?.workInk ?? colors.stripCrumb : colors.stripCrumb
         filesButton.setAccessibilityValue(filesShown ? "on" : "off")
     }
 
@@ -792,7 +720,15 @@ final class PaneStripView: NSView {
         }
         func separate() { if let last = menu.items.last, !last.isSeparatorItem { menu.addItem(.separator()) } }
         // The session's.
-        if showsBoardButton { add("Open Designer", symbol: "paintpalette") { [weak self] in self?.onShowBoard?() } }
+        if let viewMode {
+            let other: PaneViewMode = viewMode == .chat ? .terminal : .chat
+            add(other == .chat ? "Show as Chat" : "Show as Terminal", symbol: other == .chat ? "bubble.left" : "terminal") { [weak self] in
+                self?.onPickView?(other)
+            }
+        }
+        if let title = appsTitle() {
+            add(title, symbol: "rectangle.split.2x1") { [weak self] in self?.onToggleApps?() }
+        }
         if showsBoardWindowButton {
             add("Open in Full Screen Window", symbol: "arrow.up.left.and.arrow.down.right") { [weak self] in self?.onBoardWindow?() }
         }
@@ -812,7 +748,7 @@ final class PaneStripView: NSView {
         }
         // Where it runs.
         separate()
-        if runsOnMac {
+        if runner == .mac {
             let item = NSMenuItem("Runs on This Mac", symbol: "laptopcomputer", submenu: macMenuItems())
             item.submenu?.autoenablesItems = false
             menu.addItem(item)
@@ -821,6 +757,7 @@ final class PaneStripView: NSView {
                 guard let self else { return }
                 self.showSandbox(below: self.moreButton)
             }
+            moveItems().forEach(menu.addItem)
         }
         if let folder {
             add("Open “\(folder.lastPathComponent)” in Finder", symbol: "folder") { [weak self] in self?.revealFolder() }
@@ -831,11 +768,13 @@ final class PaneStripView: NSView {
         }
         // The pane's.
         separate()
+        let layouts = shown?.isApp == true ? [] : layoutItems()   // (an app's are on its map)
+        if !layouts.isEmpty { menu.addItem(NSMenuItem("Layout", symbol: "rectangle.3.group", submenu: layouts)) }
         add("Split Right", symbol: "rectangle.split.2x1", key: "d") { [weak self] in self?.onSplitRight?() }
         add("Split Down", symbol: "rectangle.split.1x2", key: "d", modifiers: [.command, .shift]) { [weak self] in
             self?.onSplitDown?()
         }
-        add("Close Pane", symbol: "xmark", key: "w", modifiers: [.command, .option], enabled: canClose) { [weak self] in
+        add(shown?.isApp == true ? "Hide" : "Close Pane", symbol: "xmark", key: "w", modifiers: [.command, .option], enabled: canClose) { [weak self] in
             self?.onClose?()
         }
         return menu
@@ -850,7 +789,7 @@ final class PaneStripView: NSView {
     #endif
 }
 
-private extension NSMenu {
+extension NSMenu {
     @MainActor func popUp(below view: NSView) {
         popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY + 4 : -4), in: view)
     }
@@ -933,9 +872,6 @@ final class StripCrumb: NSView {
     /// The text's own width (the cell's, less its margins; the intrinsic
     /// width is short of what the cell needs and would truncate).
     private var labelWidth: CGFloat { ceil((label.cell?.cellSize.width ?? label.intrinsicContentSize.width) - 2 * Self.cellMargin) }
-
-    /// Just its icon (and padding).
-    var iconOnlyWidth: CGFloat { padding * 2 + (icon != nil ? iconSize : 0) }
 
     /// Its whole width: padding, icon, label (when shown), padding.
     var naturalWidth: CGFloat {
@@ -1122,8 +1058,10 @@ extension PaneStripView {
         var viewMode: PaneViewMode?
         /// Remote Control's antenna and Close are on the bar.
         var remoteShown, closeShown: Bool
-        /// Drawn at 40 % (an unfocused pane's strip, the pointer elsewhere).
+        /// Quieter: another chat is the one you're in.
         var dimmed: Bool
+        /// "Claude is using it" (nil: nobody is).
+        var user: String?
         /// The controls' frames in `view`'s coordinates.
         var controlFrames: [NSRect]
         /// The session's Stop / Restart (in ⋯): offered (and enabled), or nil.
@@ -1132,14 +1070,15 @@ extension PaneStripView {
 
     func debugState(in view: NSView) -> DebugState {
         layoutSubtreeIfNeeded()
-        let controls = [viewSwitch, boardWindowButton, remoteButton, moreButton, closeButton, filesButton]
+        let controls = [viewSwitch, boardWindowButton, remoteButton, layoutButton, moreButton, closeButton, filesButton]
             .filter { !$0.isHidden } as [NSView]
         return DebugState(
             height: bounds.height, condensing: condensing,
             branchShown: !branchCrumb.isHiddenOrHasHiddenAncestor && branchCrumb.frame.maxX <= crumbs.bounds.maxX + 0.5,
             nameShown: !nameCrumb.isHiddenOrHasHiddenAncestor, nameWidth: nameCrumb.isHidden ? 0 : nameCrumb.frame.width,
-            viewMode: viewSwitch.isHidden ? nil : viewSwitch.mode,
-            remoteShown: !remoteButton.isHidden, closeShown: !closeButton.isHidden, dimmed: content.alphaValue < 1,
+            viewMode: viewMode,
+            remoteShown: !remoteButton.isHidden, closeShown: !closeButton.isHidden, dimmed: stepsBack,
+            user: userLabel.isHidden ? nil : userLabel.stringValue,
             controlFrames: controls.map { $0.convert($0.bounds, to: view) },
             stopSession: stopSession, restartSession: restartSession)
     }
@@ -1149,13 +1088,3 @@ extension PaneStripView {
 }
 #endif
 
-/// A label that's a control: a click runs `onClick` (and doesn't drag the
-/// window, as the strip's empty space does).
-final class ClickableLabel: NSTextField {
-    var onClick: (() -> Void)?
-    override var mouseDownCanMoveWindow: Bool { onClick == nil }
-    override func mouseDown(with event: NSEvent) {
-        guard let onClick else { return super.mouseDown(with: event) }
-        onClick()
-    }
-}

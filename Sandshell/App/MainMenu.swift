@@ -66,6 +66,7 @@ enum MainMenu {
         let duplicateWindow = fileMenu.addItem(withTitle: "Duplicate Window",
                                                action: #selector(AppDelegate.duplicateWindow(_:)), keyEquivalent: "n")
         duplicateWindow.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(withTitle: "Add Account…", action: #selector(AppDelegate.addSection(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Open…",
                          action: #selector(AppDelegate.openWorkspaceBrowser(_:)), keyEquivalent: "o")
         // Rebuilt each time it opens (see RecentRootsMenu): recently opened
@@ -195,17 +196,17 @@ enum MainMenu {
         viewMenu.addItem(NSMenuItem("Show Diff Column", action: #selector(AppDelegate.toggleDiffColumn(_:)),
                                     key: "2", modifiers: [.command, .option]))
         viewMenu.addItem(.separator())
-        // The workspace's Canvas boards (filled when the menu opens).
-        let boards = NSMenuItem(title: "Open Board", action: nil, keyEquivalent: "")
-        boards.submenu = NSMenu(title: "Open Board")
+        // The workspace's canvases (filled when the menu opens).
+        let boards = NSMenuItem(title: "Open Canvas", action: nil, keyEquivalent: "")
+        boards.submenu = NSMenu(title: "Open Canvas")
         boards.submenu?.delegate = AppDelegate.boardsMenu
         viewMenu.addItem(boards)
         // The canvas in focus, or showing: its page's screens in order, its pages.
         viewMenu.addItem(withTitle: "Next Screen", action: #selector(AppDelegate.showNextArtboard(_:)), keyEquivalent: "]")
         viewMenu.addItem(withTitle: "Previous Screen", action: #selector(AppDelegate.showPreviousArtboard(_:)), keyEquivalent: "[")
-        viewMenu.addItem(NSMenuItem("Next Page", action: #selector(AppDelegate.showNextCanvasPage(_:)),
+        viewMenu.addItem(NSMenuItem("Next Canvas", action: #selector(AppDelegate.showNextCanvasPage(_:)),
                                     key: "]", modifiers: [.command, .option]))
-        viewMenu.addItem(NSMenuItem("Previous Page", action: #selector(AppDelegate.showPreviousCanvasPage(_:)),
+        viewMenu.addItem(NSMenuItem("Previous Canvas", action: #selector(AppDelegate.showPreviousCanvasPage(_:)),
                                     key: "[", modifiers: [.command, .option]))
         // ⌘↑ in the canvas (not here: it would take ⌘↑ from every text view).
         viewMenu.addItem(NSMenuItem("All Pages", action: #selector(AppDelegate.showAllCanvasPages(_:))))
@@ -230,6 +231,7 @@ enum MainMenu {
         // Titled Show/Hide by AppDelegate's validation.
         viewMenu.addItem(NSMenuItem("Hide Sidebar", action: #selector(AppDelegate.toggleSessionSidebar(_:)),
                                     key: "s", modifiers: [.command, .control]))
+        viewMenu.addItem(SidebarRailMenu.shared.item())
         // The sidebar's one setting: its rows' density (checked: the current one).
         for item in SidebarDensityMenu.shared.items() { viewMenu.addItem(item) }
         viewMenu.addItem(NSMenuItem("Show Session Details", action: #selector(AppDelegate.toggleSessionDetails(_:)),

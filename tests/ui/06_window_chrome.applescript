@@ -1,7 +1,7 @@
--- The redesigned chrome: the sidebar footer's terminal and Status Debug buttons (no gear /
--- bug / Search buttons), the sidebar header's sandbox status, the top-right strip's Files
--- toggle (there's no toolbar: the strips are the title bar), and the pane strip's breadcrumb. (How the strip condenses as a pane narrows is
--- checked by the title-strip self-test, which can resize panes.)
+-- The window's chrome: the sidebar's account heading (the sandbox's status), the folder
+-- heading and the open chat's apps (Files, Open…), Add Account at the foot; no footer
+-- buttons, no toolbar (the cards' bars are the title bar), and the card's breadcrumb.
+-- (How a bar condenses as its card narrows is checked by the title-strip self-test.)
 --
 -- argv: {bundleID, windowTitle}
 on run argv
@@ -11,7 +11,7 @@ on run argv
 	set Helpers to load script POSIX file (thisDir & "/lib/Helpers.scpt")
 	tell Helpers to waitUntilRunning(bundleID, 20)
 
-	repeat with ident in {"sidebar-sandbox", "context-folder"}
+	repeat with ident in {"sidebar-sandbox", "context-folder", "sidebar-folder", "session-files", "session-open"}
 		Helpers's axWaitForIdentifier(windowTitle, ident as text, 30)
 	end repeat
 	set ids to Helpers's axIdentifiers(windowTitle)
@@ -19,10 +19,8 @@ on run argv
 		if ids contains (gone as text) then error "the old pane buttons are still there: " & gone
 	end repeat
 	set tree to Helpers's axCommand("dump", windowTitle, "")
-	-- (A symbol button's identifier doesn't reach the accessibility tree; its label does.)
-	if tree does not contain "label=Open a Terminal on This Mac" or tree does not contain "label=Status Debug" then error "the sidebar footer's terminal and Status Debug buttons are missing"
-	if tree contains "label=Folder settings" then error "the sidebar footer still has its settings button"
-	if tree does not contain "label=Show or Hide Files" then error "the top-right strip has no Files toggle"
+	if tree contains "label=Open a Terminal on This Mac" or tree contains "label=Status Debug" then error "the old sidebar footer is still there"
+	if tree does not contain "label=Add Account" then error "the sidebar has no Add Account"
 	if ids contains "toolbar-files" or ids contains "toolbar-sandbox" then error "the old toolbar is still there"
-	return "PASS: 06_window_chrome — sidebar footer buttons, sidebar sandbox status, strip Files toggle, pane breadcrumb; no toolbar"
+	return "PASS: 06_window_chrome — account and folder headings, the open chat's apps, Add Account, pane breadcrumb; no footer, no toolbar"
 end run

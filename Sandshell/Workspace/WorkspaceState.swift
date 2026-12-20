@@ -42,6 +42,31 @@ struct Folder: Identifiable, Codable, Hashable {
     }
 }
 
+/// One canvas: a page of a board. Or one of its chat's browsers, which is
+/// listed under the chat and shown beside it the same way.
+struct CanvasRef: Codable, Hashable, Sendable {
+    /// The board's folder, relative to the workspace root.
+    var board: String
+    /// The page (its id); nil: the one the board opens on (an empty board's, say).
+    var page: String?
+    /// A browser (`BrowserRecord.id`), and not a page: `board` is empty.
+    private(set) var browser: UUID?
+
+    init(board: String, page: String? = nil) {
+        self.board = board
+        self.page = page
+    }
+    init(browser: UUID) {
+        board = ""
+        self.browser = browser
+    }
+
+    /// Whether `other` can be this canvas: the same page, or either leaves it open.
+    func matches(_ other: CanvasRef) -> Bool {
+        browser == other.browser && board == other.board && (page == nil || other.page == nil || page == other.page)
+    }
+}
+
 /// A design session's color: its sidebar mark, its strip and its board's,
 /// the seam between them. A short list that stands out on the sidebar's
 /// browns; picked from the row's menu.
@@ -134,20 +159,49 @@ struct Session: Identifiable, Codable, Hashable {
     /// The agent's own title for the conversation (Claude's `ai-title`), set
     /// once, after its first turn.
     var generatedName: String?
-    /// A design session's Canvas board (its folder, relative to the workspace
-    /// root): it opens beside the chat, and the agent is told to work on it.
-    var board: String?
+    /// The Canvas boards it draws on (their folders, relative to the workspace
+    /// root), oldest first. Each board's pages are its canvases: the rows under
+    /// it in the sidebar.
+    var boards: [String] = []
+    /// The canvases that show beside it, left to right (the ticked rows): it
+    /// opens on these again. Another chat's may be among them, as a guest.
+    var openCanvases: [CanvasRef] = []
+    /// The board the agent is told to work on at launch: the first one open,
+    /// else the latest. Setting it makes it the only one.
+    var board: String? {
+        get { openCanvases.first { boards.contains($0.board) }?.board ?? boards.last }
+        set {
+            boards = newValue.map { [$0] } ?? []
+            openCanvases = boards.map { CanvasRef(board: $0) }
+        }
+    }
     /// A design session's color (nil: not a design session, or one from
     /// before colors — `designTint` picks one).
     var designColor: DesignColor?
-    /// Its board is put away: selecting the session doesn't open it beside
-    /// the chat (the composer's Design chip shows it again).
+    /// Its canvases are put away: selecting the session doesn't open them
+    /// beside the chat (the strip's Design button shows the same ones again).
     var boardHidden = false
+    /// Where it runs: that and its account are its section in the sidebar.
+    /// Nil only before its folder is first opened by a build that records it
+    /// (`WorkspaceState.recordPlaces`): then it's the folder's own.
+    var runner: AgentRunner?
+    /// On this Mac, the Claude account it runs with (nil: the Mac's own).
+    var account: String?
+    /// It moved to a section whose Claude keeps conversations elsewhere, and
+    /// its own is still in this one's folder: its next launch takes it along
+    /// (`WorkspaceController.settleConversation`).
+    var transcriptPlace: AgentPlace?
+
+    /// Its section (nil: not recorded yet).
+    var place: AgentPlace? {
+        get { runner.map { AgentPlace(runner: $0, account: account) } }
+        set { runner = newValue?.runner; account = newValue?.account }
+    }
 
     /// A design session: it has a board.
-    var isDesign: Bool { board != nil }
+    var isDesign: Bool { !boards.isEmpty }
     /// A design session's color, whatever it was made with.
-    var designTint: DesignColor? { board == nil ? nil : designColor ?? DesignColor.fallback(for: id) }
+    var designTint: DesignColor? { boards.isEmpty ? nil : designColor ?? DesignColor.fallback(for: id) }
 
     /// The agent whose container this session runs in: the override when present,
     /// otherwise the session's own agent.
@@ -182,7 +236,7 @@ struct Session: Identifiable, Codable, Hashable {
             }
             return s.name.isEmpty ? "Fork" : s.name
         }
-        if s.board != nil { return "New design" }
+        if s.isDesign { return "New design" }
         // A shell is never asked anything: it keeps reading as what it is.
         return s.agent == .shell ? defaultName(for: s.agent, containerAgent: s.containerAgent) : "New session"
     }
@@ -251,6 +305,7 @@ struct Session: Identifiable, Codable, Hashable {
                            workdir: workdir, createdAt: date, isChat: true)
         fork.forkedFrom = source.id
         fork.forkedAt = date
+        fork.place = source.place
         return fork
     }
 
@@ -288,7 +343,9 @@ struct Session: Identifiable, Codable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, folderID, agent, name, order, workdir, transcriptID, createdAt, lastActiveAt, containerAgent
-        case transcriptWorkdir, forkedFrom, forkedAt, firstPrompt, recentPrompts, generatedName, board, designColor, boardHidden
+        case transcriptWorkdir, forkedFrom, forkedAt, firstPrompt, recentPrompts, generatedName, board, designColor, boardHidden, runner
+        case boards, openCanvases
+        case account, transcriptPlace
         case isChat = "chat"
         case isNamedByUser = "namedByUser"
         case isRemote = "remote"
@@ -318,9 +375,15 @@ struct Session: Identifiable, Codable, Hashable {
         firstPrompt = try c.decodeIfPresent(String.self, forKey: .firstPrompt)
         recentPrompts = try c.decodeIfPresent([String].self, forKey: .recentPrompts) ?? []
         generatedName = try c.decodeIfPresent(String.self, forKey: .generatedName)
+        // One board, before a chat could have several: it was open.
         board = try c.decodeIfPresent(String.self, forKey: .board)
+        if let several = (try? c.decodeIfPresent([String].self, forKey: .boards)) ?? nil, !several.isEmpty { boards = several }
+        if let open = (try? c.decodeIfPresent([CanvasRef].self, forKey: .openCanvases)) ?? nil { openCanvases = open }
         designColor = try? c.decodeIfPresent(DesignColor.self, forKey: .designColor)
         boardHidden = try c.decodeIfPresent(Bool.self, forKey: .boardHidden) ?? false
+        runner = (try? c.decodeIfPresent(AgentRunner.self, forKey: .runner)) ?? nil
+        account = try c.decodeIfPresent(String.self, forKey: .account).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
+        transcriptPlace = (try? c.decodeIfPresent(AgentPlace.self, forKey: .transcriptPlace)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -344,9 +407,15 @@ struct Session: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(firstPrompt, forKey: .firstPrompt)
         if !recentPrompts.isEmpty { try c.encode(recentPrompts, forKey: .recentPrompts) }
         try c.encodeIfPresent(generatedName, forKey: .generatedName)
-        try c.encodeIfPresent(board, forKey: .board)
+        try c.encodeIfPresent(board, forKey: .board)   // (all an earlier build reads)
+        if boards.count > 1 { try c.encode(boards, forKey: .boards) }
+        // (One board's, whole, is what decoding assumes; several's aren't.)
+        if boards.count > 1 || openCanvases != boards.map({ CanvasRef(board: $0) }) { try c.encode(openCanvases, forKey: .openCanvases) }
         try c.encodeIfPresent(designColor, forKey: .designColor)
         if boardHidden { try c.encode(true, forKey: .boardHidden) }
+        try c.encodeIfPresent(runner, forKey: .runner)
+        try c.encodeIfPresent(account, forKey: .account)
+        try c.encodeIfPresent(transcriptPlace, forKey: .transcriptPlace)
     }
 
     /// A workdir once the directory at `from` has moved to `to`: nil unless
@@ -388,6 +457,17 @@ struct WorkspaceState: Codable {
         guard slugAgent == nil else { return false }
         slugAgent = primary
         return true
+    }
+
+    /// Sessions from before each one recorded where it runs get `place`, the
+    /// folder's: changing that later doesn't move them. Whether any changed.
+    mutating func recordPlaces(_ place: AgentPlace) -> Bool {
+        var changed = false
+        for i in sessions.indices where sessions[i].runner == nil {
+            sessions[i].place = place
+            changed = true
+        }
+        return changed
     }
 
     /// The schema new states are made with (older ones migrate in
@@ -831,9 +911,10 @@ enum OpenWindows {
            stored.count == paths.count {
             indexes = stored
         }
-        return zip(paths, indexes)
-            .filter { FileManager.default.fileExists(atPath: $0.0) }
-            .map { Window(root: URL(filePath: $0.0, directoryHint: .checkFileSystem), instanceIndex: $0.1) }
+        return paths.indices
+            .filter { FileManager.default.fileExists(atPath: paths[$0]) }
+            .map { Window(root: URL(filePath: paths[$0], directoryHint: .checkFileSystem),
+                          instanceIndex: indexes[$0]) }
     }
 
     /// Replace the persisted set with the given windows (call whenever windows change).

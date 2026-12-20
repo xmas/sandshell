@@ -1,81 +1,64 @@
 # Sandshell Window Layout
 
-The chrome as of the redesign in `CHROME-REDESIGN.md`: two sidebars, one per
-side, and between them a content area that splits into panes.
+One window per folder: the accounts and their chats on the left, and beside
+them a desk. The open chat and its apps (canvases, browsers, Files) lie on it
+as cards. Design: `.sandshell/canvas/window-layout`, BD21.
 
 ## Structure
 
 ```
-┌────────────────────┬───────────────────────────────────┬──────────────────┐
-│ ☰                  │ Session name      [Sandbox|Stop|Restart] [Files]     │
-├────────────────────┼───────────────────────────────────┼──────────────────┤
-│ ▣ workspace ▾    + │ sandbox › folder › main +9 −2     │ Files  main · 6  │
-│ [Search sessions ] │          [Chat|Terminal] ⊞ ⊟ ✕    │ [filter        ] │
-│                    ├───────────────────────────────────┤ tree             │
-│ ▣ Title       4:12 │                                   │                  │
-│   ◌ Working · Opus │   transcript (chat) or terminal   │                  │
-│   “instruction”    │                                   ├──────────────────┤
-│   ⑂ Fork row       │                                   │ editor           │
-│   ▸ 4 subagents    │ ╭───────────────────────────────╮ │                  │
-│ ▣ Title         3m │ │ Message…                  (↑) │ │                  │
-│   ● Finished · 12m │ ╰───────────────────────────────╯ ├──────────────────┤
-│                    │ + MCP     model · effort · Auto ⓘ │ Commits          │
-├────────────────────┤                                   │                  │
-│ ● Sandbox · rw main│                                   │                  │
-└────────────────────┴───────────────────────────────────┴──────────────────┘
+┌────┬──────────────────┬─────────────────────────────────────────────────┐
+│●●● │              ☰   │ ╭───────────────╮ ╭──────────────╮ ╭───────────╮ │
+│    │ you@home ▾    +  │ │ ✳ Chat    ⋯   │ │ ◍ Shop ▣ ⋯ ✕ │ │ Files ▣ ✕ │ │
+│[R] │ ▭ This Mac       │ │               │ │              │ │ tree │ ed │ │
+│[Y] │ [Search        ] │ │  transcript   │ ╰──────────────╯ │      │    │ │
+│    │ ▾ folder         │ │  or terminal  │ ╭──────────────╮ │      │    │ │
+│    │   ✳ Chat       ● │ │               │ │ ▤ Canvas     │ │      │    │ │
+│    │     ◍ Shop  ✕ ▣  │ │ (Message…  ↑) │ │              │ │      │    │ │
+│[+] │     + Open…      │ ╰───────────────╯ ╰──────────────╯ ╰───────────╯ │
+└────┴──────────────────┴─────────────────────────────────────────────────┘
 ```
 
-## Title bar (`UI/MainWindowController.swift`, `UI/TitleBarViews.swift`)
+## The desk (`DeskGround`, `DeskSplitView` in `UI/TitleBarViews.swift`)
 
-Left to right: sidebar toggle · the focused pane's session name (title role,
-truncating; no status, timer or subtitle) · flexible space · the **Sandbox**
-group · **Files**.
+One ground behind the window's whole split: the sidebar's color fading out to
+the right, the cards' soft edges, and a faint light behind the app an agent is
+using (its title bar takes the color too). Everything over it is clear, so
+nothing cuts a shadow off; never paint a piece of it anywhere else. Its colors
+are `DeskColors` (`WorkspaceController.desk`). Cards are `DeskView.gap` apart,
+and the whole gap is grabbed to resize (`DeskView.grabMargin` into each side).
 
-- **Sandbox group** — one bordered pill: the focused session's sandbox by
-  name (click it for the sandbox menu: Inspect…, Keep What Was Added as a
-  Kit…, Stop/Start, Restart, Rebuild…), then **Stop** (**Start** while it's
-  stopped) and **Rebuild** for the sandbox itself. Rebuild first looks for what
-  was installed in it and offers to keep that as a workspace kit. A session's
-  own Stop / Restart are in its pane strip; a chat's turn stops in its composer.
-- **Files** — toggles the Files sidebar (⇧⌥⌘0, View ▸ Show Files); pressed
-  while it's shown.
+**Layouts** (`DeskLayout`, `PaneTreeController.arrange`): the little map on an
+app's title bar, or its row, picks how the chat and its apps are arranged
+(beside the chat, columns, above the chat, a grid, one app large; the chat on
+the right); a chat has them in ⋯ ▸ Layout. What's picked holds as apps come and
+go, and is saved with the window's layout. Files' map sets how wide Files is.
 
-The toolbar is a fixed set (no customization).
+## Title bars (`UI/PaneStrip.swift`)
 
-## Session sidebar (`UI/SidebarOutlineController.swift`, `UI/SidebarRows.swift`)
+No toolbar: the cards' bars are the title bar. A chat's has its name, branch,
+a blue **Sandbox** or orange **This Mac** chip, Design, Chat | Terminal and ⋯.
+An app's has its name, who's using it, its map, ⋯ and ✕ (Hide).
 
-- **Header** — workspace mark · workspace name with ▾ (workspace switcher) ·
-  **+** (new session menu); below it the search field, the sidebar's only
-  search (⌥⌘F focuses it).
-- **Rows** — `[badge] Title …… time` / `<glyph> StatusWord · detail` /
-  `“first instruction”` (comfortable density only, when the title isn't it).
-  The badge is the only place the agent is named. Six states, one grammar
-  (`UI/SidebarRowStatus.swift`): Needs you, Working (the only spinner),
-  Finished (unread: blue dot, semibold title), Finished (seen), Stopped, Idle.
-- **Order** — needs-you first, then working, then by last activity; forks nest
-  under their parent on a rail; subagents and background tasks collapse into
-  one `▸ N subagents · M running` child row.
-- **Selection** — the focused pane's row has the selected fill; sessions open
-  in other panes a quieter fill. Background fills only.
-- **Density** — View ▸ Comfortable / Compact (the only sidebar setting).
-- **Footer** — one button, `● Sandbox · read-write  main`: opens the sandbox
-  access popover; beside it, a terminal on this Mac and the Status Debug
-  window (also in the Help menu). Settings is ⌘,.
+## Sidebar (`UI/SidebarOutlineController.swift`, `UI/SidebarRows.swift`)
+
+- **Accounts** (`AccountRail`): a tile per Claude account and place (a cube: its
+  sandbox; a laptop: this Mac), the one listed ringed; **Add Account** at its foot.
+- **Header**: the account, where it runs, ▾ (the sandbox's Stop, Restart,
+  Rebuild…, sign in, remove from this folder) and the window's one **+**.
+- **Rows**: a chat is one line by default (View ▸ has the roomier densities);
+  six states, one grammar (`UI/SidebarRowStatus.swift`). Under the open chat:
+  its canvases and browsers, Files, and **Open…**. A click shows one or goes to
+  it, ⌥-click only it; ✕ (on hover) puts it away; its map has the layouts.
+- **Other folders** are listed under this one's chats; a click opens one.
+- **Hidden (⌃⌘S)**: a slim rail stays, a tile per session, unless View ▸ Slim
+  Rail When Sidebar Is Hidden is off.
 
 ## Content area (`UI/PaneTreeController.swift`)
 
 Splits into panes (⌘D right, ⇧⌘D down, ⌥⌘W close; drag a session onto a pane
 edge). Each pane is a `TerminalStackController` showing one session's chat or
 terminal. Files is never a pane.
-
-### Pane strip (`UI/PaneStrip.swift`)
-
-One 34 pt line that never wraps: crumbs on the left (sandbox › folder ›
-branch, plus the session name when the window has more than one pane),
-controls on the right (Chat | Terminal; the session's Stop — terminals only — and Restart; split right, split down, close).
-As the pane narrows: under 560 pt the sandbox label goes (icon stays), under
-480 the folder label, under 410 sandbox/folder/branch fold into a ⋯ menu.
-The controls never move or clip. Unfocused panes draw the strip at 40 %.
 
 ### Chat pane (`Chat/ChatSessionView.swift`, `Chat/ChatComposerView.swift`)
 
@@ -95,7 +78,7 @@ empty pane offers New Session / Close.
 
 The window's trailing split item: full height, one per window, its
 visibility saved per window. No maximum width; its minimum is what its shown
-columns need. Header `◧ Files · main · 6 changed … ◨` and a close button.
+columns need. Header `◧ Files · main · 6 changed`, its map and a close button.
 Below it three columns side by side: the tree (filter, tree, Commits at its
 foot) · the open file (tabs, editor) · the diff column (the open file's
 changes, with Stage / Revert). The tree (◧, View ▸ File Tree ⌥⌘1) and the

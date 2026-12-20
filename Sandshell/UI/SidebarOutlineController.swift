@@ -78,11 +78,13 @@ final class SidebarTableView: NSTableView {
     }
 }
 
-/// The workspace sidebar: a header (workspace switcher, +, search field), a
-/// flat list of sessions — whatever needs you, then what's working, then the
-/// rest by recency, forks under their source — and a footer with a terminal
-/// on this Mac and Status Debug. Every row reads `<glyph> Status · detail`
-/// (`SessionRowStatus`); its views are in SidebarRows.swift.
+/// The sidebar: the accounts down its edge (`AccountRail`: each Claude account
+/// in each place, `AgentPlace`), and beside them the picked one's chats —
+/// its heading, a +, the search field, then this folder's chats in order
+/// (whatever needs you, what's working, the rest by recency, forks under their
+/// source), the open one with its apps under it (canvases, browsers, Files,
+/// Open…), and your other folders. Searching lists every account's. What a row
+/// says is `SessionRowStatus`; the views are in SidebarRows.swift.
 /// Mutations route through `WorkspaceController`; the view reloads on changes.
 @MainActor
 final class SidebarListController: NSViewController {
@@ -106,12 +108,23 @@ final class SidebarListController: NSViewController {
     /// row — one of its subagents or workflows.
     enum Row: Equatable, Identifiable {
         case session(UUID), summary(UUID), subagent(SubagentInfo), workflow(UUID, WorkflowRun)
-        /// A group's heading: Needs you, Working, Earlier (and how many).
-        case group(SessionGroup, count: Int)
+        /// One of the shown chat's canvases, with a checkbox: beside it or not.
+        case canvas(UUID, CanvasSummary)
+        /// One of its browsers, the same way.
+        case browser(UUID, BrowserSummary)
+        /// "Show 4 more" of them (0: "Show fewer").
+        case moreCanvases(UUID, hidden: Int)
+        /// The Files pane, beside whichever chat is open.
+        case files(UUID)
+        /// "Open…": what else could be beside the chat.
+        case openApp(UUID)
+        /// Searching several accounts: whose matches follow.
+        case account(AgentPlace)
 
         /// Which row it is, whatever it shows now (a subagent's state, a run's progress).
         enum ID: Hashable {
-            case session(UUID), summary(UUID), subagent(UUID, String), workflow(UUID, String), group(SessionGroup)
+            case session(UUID), summary(UUID), subagent(UUID, String), workflow(UUID, String), files(UUID), openApp(UUID)
+            case account(AgentPlace), canvas(UUID, CanvasRef), moreCanvases(UUID), browser(UUID, UUID)
         }
         var id: ID {
             switch self {
@@ -119,7 +132,25 @@ final class SidebarListController: NSViewController {
             case .summary(let id): .summary(id)
             case .subagent(let info): .subagent(info.sessionID, info.id)
             case .workflow(let session, let run): .workflow(session, run.id)
-            case .group(let group, _): .group(group)
+            case .files(let session): .files(session)
+            case .openApp(let session): .openApp(session)
+            case .account(let place): .account(place)
+            case .canvas(let session, let canvas): .canvas(session, canvas.ref)
+            case .moreCanvases(let session, _): .moreCanvases(session)
+            case .browser(let session, let browser): .browser(session, browser.id)
+            }
+        }
+        /// One of a chat's apps, or what opens more: a click acts, it isn't picked.
+        var isApp: Bool {
+            switch self {
+            case .canvas, .browser, .moreCanvases, .files, .openApp: true
+            default: false
+            }
+        }
+        var isHeading: Bool {
+            switch self {
+            case .account: true
+            default: false
             }
         }
         /// The session it is, or sits under (a heading: none).
@@ -127,42 +158,23 @@ final class SidebarListController: NSViewController {
             switch self {
             case .session(let id), .summary(let id): id
             case .subagent(let info): info.sessionID
-            case .workflow(let session, _): session
-            case .group: nil
+            case .workflow(let session, _), .canvas(let session, _), .moreCanvases(let session, _), .browser(let session, _),
+                 .files(let session), .openApp(let session): session
+            case .account: nil
             }
         }
     }
 
-    /// The sidebar's groups, in its order (`SessionRowStatus.rank`): what
-    /// needs you, what's working, everything else.
-    enum SessionGroup: Int, Hashable, Sendable {
-        case needsYou, working, earlier
-
-        init(rank: Int) { self = rank == 0 ? .needsYou : rank == 1 ? .working : .earlier }
-
-        var title: String {
-            switch self {
-            case .needsYou: "Needs you"
-            case .working: "Working"
-            case .earlier: "Earlier"
-            }
+    /// The list. Not searching: the chats of the account shown (a window is
+    /// one folder; others have their own). Searching: every account's matches, each
+    /// account named when the folder has several.
+    nonisolated static func listedRows(_ accounts: [(place: AgentPlace, sessions: [UUID])], shown: AgentPlace, searching: Bool,
+                                       rowsOf: (UUID) -> [Row]) -> [Row] {
+        guard searching else {
+            return (accounts.first { $0.place == shown }?.sessions ?? []).flatMap(rowsOf)
         }
-    }
-
-    /// The rows for `sessions` in the sidebar's order: each session (and the
-    /// rows under it), headed by its group when there's more than one group.
-    /// A fork listed under its group's top session stays in that one's group.
-    nonisolated static func groupedRows(_ sessions: [UUID], nested: Set<UUID>, group: (UUID) -> SessionGroup,
-                                        rowsOf: (UUID) -> [Row]) -> [Row] {
-        var groups: [(SessionGroup, [UUID])] = []
-        for id in sessions {
-            if nested.contains(id), !groups.isEmpty { groups[groups.count - 1].1.append(id); continue }
-            let g = group(id)
-            if let last = groups.last, last.0 == g { groups[groups.count - 1].1.append(id) } else { groups.append((g, [id])) }
-        }
-        let headed = Set(groups.map(\.0)).count > 1
-        return groups.flatMap { g, ids in
-            (headed ? [Row.group(g, count: ids.count)] : []) + ids.flatMap(rowsOf)
+        return accounts.filter { !$0.sessions.isEmpty }.flatMap { account in
+            (accounts.count > 1 ? [.account(account.place)] : []) + account.sessions.flatMap(rowsOf)
         }
     }
     private(set) var rows: [Row] = []
@@ -189,9 +201,194 @@ final class SidebarListController: NSViewController {
         guard rows.indices.contains(row), case .summary(let id) = rows[row] else { return nil }
         return id
     }
-    /// The session a child row (subagents row, subagent or workflow) sits under; nil for a session row.
+    /// The session a child row (a canvas, the subagents row, a subagent or workflow) sits under; nil for a session row.
     func parentSession(ofRow row: Int) -> UUID? {
-        summarySession(atRow: row) ?? subagent(atRow: row)?.sessionID ?? workflow(atRow: row)?.session
+        sessionID(atRow: row) == nil && rows.indices.contains(row) ? rows[row].sessionID : nil
+    }
+
+    // MARK: A chat's apps (its canvases and browsers, Files)
+
+    /// The chats opened in this window: they keep Files and Open… under them,
+    /// with their canvases and browsers, when another one is open.
+    private var openedChats: Set<UUID> = []
+    /// Chats whose canvases the person asked to see all of.
+    private var showsAllCanvases: Set<UUID> = []
+    /// Canvases listed before "Show more".
+    nonisolated static let canvasesListed = 3
+
+    func canvas(atRow row: Int) -> (session: UUID, canvas: CanvasSummary)? {
+        guard rows.indices.contains(row), case .canvas(let session, let canvas) = rows[row] else { return nil }
+        return (session, canvas)
+    }
+    func browser(atRow row: Int) -> (session: UUID, browser: BrowserSummary)? {
+        guard rows.indices.contains(row), case .browser(let session, let browser) = rows[row] else { return nil }
+        return (session, browser)
+    }
+    private func moreCanvases(atRow row: Int) -> (session: UUID, hidden: Int)? {
+        guard rows.indices.contains(row), case .moreCanvases(let session, let hidden) = rows[row] else { return nil }
+        return (session, hidden)
+    }
+
+    /// A chat's canvases as rows: the last few changed and any that are open,
+    /// then how many more there are.
+    nonisolated static func canvasRows(of id: UUID, _ canvases: [CanvasSummary], open: [CanvasRef], all: Bool) -> [Row] {
+        let listed = canvases.enumerated().filter { i, canvas in
+            all || i < canvasesListed || open.contains { $0.matches(canvas.ref) }
+        }.map(\.element)
+        let hidden = canvases.count - listed.count
+        let more: [Row] = hidden > 0 ? [.moreCanvases(id, hidden: hidden)]
+            : all && canvases.count > canvasesListed ? [.moreCanvases(id, hidden: 0)] : []
+        return listed.map { .canvas(id, $0) } + more
+    }
+
+    /// What's under a chat: its canvases and browsers; once it's been open,
+    /// Files and Open… too.
+    private func appRows(of id: UUID) -> [Row] {
+        guard let session = controller.session(id: id) else { return [] }
+        return Self.canvasRows(of: id, controller.canvasList(of: session), open: controller.shownCanvases(of: id),
+                               all: showsAllCanvases.contains(id))
+            + (controller.browsers[id] ?? []).map { .browser(id, $0) } + (openedChats.contains(id) ? [.files(id), .openApp(id)] : [])
+    }
+
+    /// A chat shows: its apps are listed from now on.
+    private func listApps(of id: UUID?) {
+        if let id, openedChats.insert(id).inserted { return reloadAfterEvent(revealingShown: true) }
+        // Which are up follows the chat that shows.
+        Self.afterEvent { [weak self] in self?.refreshApps() }
+    }
+
+    /// A chat is on the desk, so its open apps are too.
+    private func isUp(_ id: UUID) -> Bool {
+        id == shownSession || window?.paneTree?.panes.contains { $0.shownSession == id } == true
+    }
+
+    /// An app's row, as it is now (nil: the row isn't one).
+    private func app(atRow row: Int) -> SidebarApp? {
+        guard rows.indices.contains(row) else { return nil }
+        func user(_ id: UUID, _ used: Bool) -> String? { used ? controller.session(id: id)?.agent.displayName ?? "An agent" : nil }
+        switch rows[row] {
+        case .canvas(let id, let canvas):
+            let drawn = controller.drawingCanvases.contains { $0.matches(canvas.ref) }
+            return SidebarApp(canvas, tint: controller.session(id: id)?.designTint?.color, isOpen: isUp(id) && isOpen(canvas.ref, in: id),
+                              user: user(id, drawn), position: window?.paneTree?.position(of: canvas.ref, in: id))
+        case .browser(let id, let browser):
+            let now = controller.browsers[id]?.first { $0.id == browser.id } ?? browser
+            return SidebarApp(now, isOpen: isUp(id) && isOpen(now.ref, in: id), user: user(id, now.isWorking),
+                              position: window?.paneTree?.position(of: now.ref, in: id))
+        case .files(let id):
+            var files = SidebarApp(kind: .files, title: "Files")
+            files.isOpen = id == shownSession && window?.isFilesShown == true
+            files.position = files.isOpen ? window?.filesPosition : nil
+            return files
+        case .openApp: return SidebarApp(kind: .open, title: "Open…")
+        case .moreCanvases(_, let hidden): return .more(hidden)
+        default: return nil
+        }
+    }
+
+    /// The apps' rows as they are now — what's up, where on the desk, who's
+    /// using it — in place.
+    func refreshApps() {
+        guard !reloading, isViewLoaded else { return }
+        for row in 0..<outline.numberOfRows {
+            guard let app = app(atRow: row),
+                  let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarAppCellView, cell.app != app else { continue }
+            cell.show(app)
+            (outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView)?.isOpenElsewhere = app.isOpen
+        }
+    }
+
+    private func openCanvas(_ canvas: CanvasRef, of id: UUID, alone: Bool) {
+        window?.paneTree?.showCanvas(canvas, of: id, alone: alone)
+    }
+
+    /// An app's row clicked: it comes up beside its chat, or takes the focus if
+    /// it's there. `alone` (⌥): the others go.
+    private func appClicked(_ canvas: CanvasRef, of id: UUID, alone: Bool) {
+        window?.paneTree?.pickApp(canvas, of: id, alone: alone)
+    }
+
+    /// Its ✕, and its menu: beside its chat, or not.
+    func setCanvas(_ canvas: CanvasRef, of id: UUID, open: Bool) {
+        if open { openCanvas(canvas, of: id, alone: false) } else { controller.closeCanvas(canvas, in: id) }
+    }
+
+    private func isOpen(_ canvas: CanvasRef, in id: UUID) -> Bool { controller.shownCanvases(of: id).contains { $0.matches(canvas) } }
+
+    /// An app's row's map: how the chat and its apps, or Files, are arranged.
+    private func layoutItems(for row: Row) -> [NSMenuItem] {
+        switch row {
+        case .canvas(let id, let canvas): window?.paneTree?.layoutMenuItems(for: canvas.ref, of: id) ?? []
+        case .browser(let id, let browser): window?.paneTree?.layoutMenuItems(for: browser.ref, of: id) ?? []
+        case .files: window?.filesLayoutItems() ?? []
+        default: []
+        }
+    }
+
+    /// Put an app's row away (its ✕).
+    private func putAway(row: Int) {
+        guard rows.indices.contains(row) else { return }
+        switch rows[row] {
+        case .canvas(let id, let canvas): setCanvas(canvas.ref, of: id, open: false)
+        case .browser(let id, let browser): setCanvas(browser.ref, of: id, open: false)
+        case .files: window?.setFilesShown(false)
+        default: break
+        }
+    }
+
+    /// Files under a chat: beside it, or away; another chat's comes up with it.
+    private func filesClicked(_ id: UUID) {
+        guard id != shownSession else { window?.toggleFiles(); return }
+        controller.selection = .session(id)
+        window?.setFilesShown(true)
+    }
+
+    /// "Open…" clicked: its chat comes up, and what opens goes beside it.
+    private func openAppClicked(_ id: UUID) {
+        controller.selection = .session(id)
+        pop(openMenu(for: id), under: .openApp(id))
+    }
+
+    /// "Open…" under a chat: what else could be beside it.
+    func openMenu(for id: UUID) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem("New Browser", symbol: "globe") { [weak self] in
+            guard let self, let browser = BrowserHub.hub(for: self.controller.workspace.rootURL).newBrowser(for: id) else { return }
+            self.openCanvas(CanvasRef(browser: browser), of: id, alone: false)
+        })
+        menu.addItem(NSMenuItem("New Canvas", symbol: "paintpalette") { [weak self] in self?.window?.paneTree?.newCanvas(for: id) })
+        let files = id == shownSession && window?.isFilesShown == true
+        menu.addItem(NSMenuItem(files ? "Hide Files" : "Files", symbol: "doc.text") { [weak self] in self?.filesClicked(id) })
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem("Terminal on This Mac", symbol: "apple.terminal") { [weak self] in self?.openHostTerminal() })
+        for item in menu.items { item.showingImage() }
+        return menu
+    }
+
+    private func canvasMenu(_ canvas: CanvasSummary, of id: UUID) -> NSMenu {
+        let menu = NSMenu(), open = isOpen(canvas.ref, in: id)
+        menu.addItem(NSMenuItem("Show Only This Canvas") { [weak self] in self?.openCanvas(canvas.ref, of: id, alone: true) })
+        menu.addItem(NSMenuItem(open ? "Close" : "Show Beside the Others") { [weak self] in
+            self?.setCanvas(canvas.ref, of: id, open: !open)
+        })
+        guard let folder = controller.boardFolder(canvas.ref.board) else { return menu }
+        menu.addItem(NSMenuItem("Open in Full Screen Window") { BoardWindowController.show(folder, page: canvas.ref.page) })
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) })
+        return menu
+    }
+
+    private func browserMenu(_ browser: BrowserSummary, of id: UUID) -> NSMenu {
+        let menu = NSMenu(), open = isOpen(browser.ref, in: id)
+        menu.addItem(NSMenuItem("Show Only This Browser") { [weak self] in self?.openCanvas(browser.ref, of: id, alone: true) })
+        menu.addItem(NSMenuItem(open ? "Hide" : "Show Beside the Others") { [weak self] in
+            self?.setCanvas(browser.ref, of: id, open: !open)
+        })
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem("Close Browser") { [weak self] in
+            if let self { BrowserHub.hub(for: self.controller.rootURL).close(browser.id) }
+        })
+        return menu
     }
 
     private func openWorkflow(_ run: WorkflowRun, in session: UUID) {
@@ -300,9 +497,6 @@ final class SidebarListController: NSViewController {
         symbolName: "sidebar.left", configuration: .role(.body), accessibilityDescription: "Hide Sidebar")
     /// The window hides the sidebar (its toggle in the band).
     var onToggleSidebar: (() -> Void)?
-    /// What sits between the folder's name and +: the sandbox's state (the window's).
-    private var headerAccessory: NSView?
-    private weak var headerRow: NSView?
 
     /// Overlay shown in place of the (empty) list: the container's build
     /// status while one is coming up, else "No sessions yet"/"No matches".
@@ -312,22 +506,14 @@ final class SidebarListController: NSViewController {
     private let emptyStateSpinner = NSProgressIndicator.spinner()
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
 
-    private let appMark = NSImageView()
-    private let brandBox = NSView()
-    private let titleLabel = NSTextField(labelWithString: "Sandshell")
-    private let headerChevron = NSImageView()
-    private let rightBorder = NSView()
-    /// `● Sandbox · read-write  main`: opens the sandbox access popover.
-    /// The footer: a terminal on this Mac, and the Status Debug window. (What
-    /// the sandbox can see of the folder is the title bar's sandbox pill.)
-    private let footer = NSStackView()
-    private lazy var terminalButton = NSButton.symbol(
-        "apple.terminal", label: "Open a Terminal on This Mac", pointSize: TypeRole.body.symbolPointSize,
-        size: NSSize(width: 32, height: 30), target: self, action: #selector(openHostTerminal), id: "sidebar-terminal")
-    private lazy var debugButton = NSButton.symbol(
-        "ladybug", label: "Status Debug", pointSize: TypeRole.body.symbolPointSize,
-        size: NSSize(width: 32, height: 30), target: self, action: #selector(statusDebugClicked), id: "sidebar-debug")
-    private let footerBorder = NSView()
+    /// The accounts, down the leading edge.
+    private lazy var rail = AccountRail(colors: controller.desk, onPick: { [weak self] in self?.pickAccount($0) },
+                                        onAdd: { [weak self] in self?.window?.addSection() },
+                                        menu: { [weak self] in self?.window?.sectionMenu($0) })
+    private lazy var railHost = NSHostingView(rootView: rail)
+    /// The window's folder, and under it the account whose chats are listed.
+    private let folderHeader = SidebarFolderHeader()
+    private let accountHeader = SidebarAccountHeader()
     /// A host (Mac) shell terminal window, kept open across re-clicks.
     private var hostTerminal: HostTerminalWindowController?
     /// Terminal opened to the most-recent changed-drops staging directory.
@@ -342,26 +528,6 @@ final class SidebarListController: NSViewController {
     /// True while a container is building/rebuilding (drives the empty-state
     /// placeholder — session creation itself is never gated on this).
     var isBuilding: Bool { controller.isBuilding }
-    private var theme: ThemeColors { controller.theme.colors }
-    /// The sidebar is themed independently (it can be forced dark).
-    /// The sidebar palette is driven by this folder's chosen background + color
-    /// (independent of the detail theme): text adapts to the bg's luminance, and
-    /// the brand color tints the selection.
-    private var sidebarTheme: ThemeColors { sidebarTheme(for: controller.rootProfile) }
-
-    private func sidebarTheme(for p: RootProfile) -> ThemeColors {
-        let dark = NSColor.hex(p.sidebarHex).prefersLightInk
-        var c = ThemeColors.base(dark: dark)
-        c.sidebar = .hex(p.sidebarHex)
-        c.sidebarFg = c.sidebar.readableInk
-        c.accent = .hex(p.colorHex)
-        // Derive muted text from the foreground as a translucent tint rather than a
-        // fixed slate-gray — a flat gray reads as washed-out over a vivid sidebar,
-        // while a faded foreground lets the background color show through.
-        c.sidebarMuted = c.sidebarFg.withAlphaComponent(0.6)
-        return c
-    }
-
     init(controller: WorkspaceController) {
         self.controller = controller
         super.init(nibName: nil, bundle: nil)
@@ -373,7 +539,7 @@ final class SidebarListController: NSViewController {
 
     override func loadView() {
         let container = NSView()
-        container.wantsLayer = true   // explicit sidebar background (see applyTheme)
+        container.wantsLayer = true   // its color is the desk's (see applyTheme)
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -436,38 +602,15 @@ final class SidebarListController: NSViewController {
             .store(in: &cancellables)
         scroll.documentView = outline
 
-        // ── Header, row 1: the folder's mark and name with a ▾ (the workspace
-        //    switcher), then the one + (New Session). Below the traffic lights.
-        brandBox.translatesAutoresizingMaskIntoConstraints = false
-        brandBox.wantsLayer = true
-        brandBox.layer?.cornerRadius = 5
-        appMark.translatesAutoresizingMaskIntoConstraints = false
-        appMark.imageScaling = .scaleProportionallyUpOrDown
-        appMark.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
-        brandBox.addSubview(appMark)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = .role(.title)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.maximumNumberOfLines = 1
-        titleLabel.cell?.usesSingleLineMode = true
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        updateHeaderIdentity()   // icon/color/title from the folder profile
-
-        headerChevron.translatesAutoresizingMaskIntoConstraints = false
-        headerChevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Workspace")
-        headerChevron.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
-        headerChevron.setContentHuggingPriority(.required, for: .horizontal)
-        headerChevron.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let header = SidebarHeaderView(views: [brandBox, titleLabel, headerChevron])
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 8
-        header.setCustomSpacing(5, after: titleLabel)
-        header.setHuggingPriority(.defaultLow, for: .horizontal)
-        header.translatesAutoresizingMaskIntoConstraints = false
-        header.onClick = { [weak self] in self?.headerClicked() }
+        // ── The accounts; the folder with the sidebar's one +, over the picked account.
+        railHost.sizingOptions = []
+        railHost.safeAreaRegions = []
+        railHost.translatesAutoresizingMaskIntoConstraints = false
+        accountHeader.translatesAutoresizingMaskIntoConstraints = false
+        folderHeader.translatesAutoresizingMaskIntoConstraints = false
+        folderHeader.headerMenu = { [weak self] in self?.workspaceMenu() }
+        folderHeader.onDuplicate = { (NSApp.delegate as? AppDelegate)?.duplicateWindow(nil) }
+        accountHeader.headerMenu = { [weak self] in self.flatMap { $0.window?.sectionMenu($0.shownPlace) } }
 
         newSessionButton.translatesAutoresizingMaskIntoConstraints = false
         newSessionButton.target = self
@@ -478,9 +621,8 @@ final class SidebarListController: NSViewController {
         sidebarToggle.action = #selector(sidebarToggleClicked)
         sidebarToggle.toolTip = "Hide Sidebar (⌃⌘S)"
         sidebarToggle.setAccessibilityIdentifier("sidebar-hide")
-        headerRow = header
 
-        // ── Row 2: the search field — the sidebar's one search.
+        // ── The search field — the sidebar's one search.
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.onChange = { [weak self] text in
             self?.searchQuery = text
@@ -492,18 +634,6 @@ final class SidebarListController: NSViewController {
             if self.outline.selectedRow < 0 { self.controller.selection = .session(self.displayedSessionIDs[0]) }
         }
         searchField.toolTip = "Search sessions (\(Self.filterShortcut))"
-
-        rightBorder.translatesAutoresizingMaskIntoConstraints = false
-        rightBorder.wantsLayer = true
-        // ── Footer: its buttons, roomy.
-        footer.translatesAutoresizingMaskIntoConstraints = false
-        footer.orientation = .horizontal
-        footer.spacing = 6
-        footer.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        footer.setViews([terminalButton, debugButton], in: .leading)
-        footer.setAccessibilityIdentifier("sidebar-footer")
-        footerBorder.translatesAutoresizingMaskIntoConstraints = false
-        footerBorder.wantsLayer = true
 
         emptyStateLabel.alignment = .center
         emptyStateLabel.font = .role(.body)
@@ -518,126 +648,120 @@ final class SidebarListController: NSViewController {
         emptyStateStack.addArrangedSubview(emptyStateSpinner)
         emptyStateStack.addArrangedSubview(emptyStateLabel)
 
-        for v in [header, newSessionButton, sidebarToggle, searchField, scroll, emptyStateStack, footer, footerBorder,
-                  rightBorder] as [NSView] {
+        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, searchField, scroll, emptyStateStack] as [NSView] {
             container.addSubview(v)
         }
         NSLayoutConstraint.activate([
-            brandBox.widthAnchor.constraint(equalToConstant: 20),
-            brandBox.heightAnchor.constraint(equalToConstant: 20),
-            appMark.centerXAnchor.constraint(equalTo: brandBox.centerXAnchor),
-            appMark.centerYAnchor.constraint(equalTo: brandBox.centerYAnchor),
-            appMark.widthAnchor.constraint(equalToConstant: 12),
-            appMark.heightAnchor.constraint(equalToConstant: 12),
+            railHost.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            railHost.topAnchor.constraint(equalTo: container.topAnchor),
+            railHost.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            railHost.widthAnchor.constraint(equalToConstant: AccountRail.width),
 
-            // The traffic lights' band (a strip's height: the title bar), with
-            // the sidebar's toggle at its end; the folder's line below it.
-            sidebarToggle.centerYAnchor.constraint(equalTo: container.topAnchor, constant: PaneStripView.height / 2),
-            sidebarToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            // The traffic lights' band, with the sidebar's toggle at its end.
+            sidebarToggle.centerYAnchor.constraint(equalTo: container.topAnchor, constant: TrafficLightInsetWindow.lightsCenter),
+            sidebarToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
             sidebarToggle.widthAnchor.constraint(equalToConstant: 26),
             sidebarToggle.heightAnchor.constraint(equalToConstant: 26),
-            newSessionButton.topAnchor.constraint(equalTo: container.topAnchor, constant: PaneStripView.height + 4),
-            newSessionButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
-            newSessionButton.widthAnchor.constraint(equalToConstant: 26),
-            newSessionButton.heightAnchor.constraint(equalToConstant: 26),
-            header.centerYAnchor.constraint(equalTo: newSessionButton.centerYAnchor),
-            header.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: newSessionButton.leadingAnchor, constant: -8),
+            folderHeader.topAnchor.constraint(equalTo: container.topAnchor, constant: 42),
+            folderHeader.leadingAnchor.constraint(equalTo: railHost.trailingAnchor, constant: SidebarMetrics.rowInset),
+            folderHeader.trailingAnchor.constraint(lessThanOrEqualTo: newSessionButton.leadingAnchor, constant: -6),
+            accountHeader.topAnchor.constraint(equalTo: folderHeader.bottomAnchor, constant: 2),
+            accountHeader.leadingAnchor.constraint(equalTo: folderHeader.leadingAnchor),
+            accountHeader.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -SidebarMetrics.rowInset),
+            newSessionButton.centerYAnchor.constraint(equalTo: folderHeader.centerYAnchor),
+            newSessionButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            newSessionButton.widthAnchor.constraint(equalToConstant: 28),
+            newSessionButton.heightAnchor.constraint(equalToConstant: 28),
 
-            searchField.topAnchor.constraint(equalTo: newSessionButton.bottomAnchor, constant: 14),
-            searchField.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
-            searchField.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -16),
+            searchField.topAnchor.constraint(equalTo: accountHeader.bottomAnchor, constant: 8),
+            searchField.leadingAnchor.constraint(equalTo: railHost.trailingAnchor, constant: 12),
+            searchField.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
 
-            scroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 12),
-            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: railHost.trailingAnchor),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: footerBorder.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
 
             emptyStateStack.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyStateStack.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -20),
             emptyStateStack.leadingAnchor.constraint(greaterThanOrEqualTo: scroll.leadingAnchor, constant: 20),
             emptyStateStack.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -20),
             emptyStateLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 170),
-
-            footerBorder.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            footerBorder.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            footerBorder.bottomAnchor.constraint(equalTo: footer.topAnchor),
-            footerBorder.heightAnchor.constraint(equalToConstant: 1),
-            footer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 40),
-
-            rightBorder.topAnchor.constraint(equalTo: container.topAnchor),
-            rightBorder.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            rightBorder.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            rightBorder.widthAnchor.constraint(equalToConstant: 1),
         ])
         self.view = container
     }
 
-    /// Refresh the header mark + title from this folder's profile.
-    private func updateHeaderIdentity(_ profile: RootProfile? = nil) {
-        let p = profile ?? controller.rootProfile
-        titleLabel.stringValue = controller.workspace.rootURL.lastPathComponent
-        brandBox.layer?.backgroundColor = NSColor.hex(p.colorHex).cgColor
-        let img = NSImage(systemSymbolName: p.icon, accessibilityDescription: nil)
-        img?.isTemplate = true
-        appMark.image = img
-        appMark.contentTintColor = .white
-    }
+    /// The sidebar's colors: the desk's (`DeskColors`).
+    private var palette: SidebarPalette { SidebarPalette(controller.desk) }
 
-    /// The sidebar's colours (derived from its theme's background and foreground).
-    private var palette: SidebarPalette { SidebarPalette(sidebarTheme) }
-
-    private func applyTheme(_ c: ThemeColors) {
-        // Force the sidebar's own appearance so its text and controls render
-        // in the chosen scheme regardless of the app's overall mode (enables
-        // "Sidebar always dark"), then paint the explicit background on top.
-        let p = SidebarPalette(c)
-        view.appearance = NSAppearance(named: c.isDark ? .darkAqua : .aqua)
-        view.layer?.backgroundColor = c.sidebar.cgColor
-        // Mixed from the sidebar's own color, not the theme's fixed border: a
-        // mid-tone sidebar takes dark ink, and the light theme's near-white
-        // line glared beside a dark detail.
-        rightBorder.layer?.backgroundColor = p.separator.cgColor
-        footerBorder.layer?.backgroundColor = p.separator.cgColor
-        terminalButton.contentTintColor = p.muted
-        debugButton.contentTintColor = p.muted
-        titleLabel.textColor = p.foreground
-        headerChevron.contentTintColor = p.muted
+    private func applyTheme() {
+        let desk = controller.desk, p = palette
+        // Its controls draw for the desk's own darkness.
+        view.appearance = NSAppearance(named: desk.isDark ? .darkAqua : .aqua)
+        view.layer?.backgroundColor = nil   // the desk is behind it
         searchField.style(p)
         emptyStateLabel.textColor = p.muted
         newSessionButton.contentTintColor = p.foreground
         newSessionButton.restingBackgroundColor = p.selectedFill
-        newSessionButton.hoverBackgroundColor = p.background.mixed(with: p.foreground, 0.16)
+        newSessionButton.hoverBackgroundColor = p.background.mixed(with: p.foreground, 0.2)
+        newSessionButton.layer?.cornerRadius = 8
         sidebarToggle.contentTintColor = p.muted
-        sidebarToggle.hoverBackgroundColor = p.background.mixed(with: p.foreground, 0.16)
-        (headerAccessory as? SandboxStatusButton)?.apply(tint: p.muted, hover: p.background.mixed(with: p.foreground, 0.16))
+        sidebarToggle.hoverBackgroundColor = p.hoverFill
+        rail.colors = desk
+        refreshAccounts()
     }
 
-    /// Put `view` (the sandbox's state) between the folder's name and +.
-    func setHeaderAccessory(_ view: NSView) {
-        guard headerAccessory !== view, let header = headerRow, let container = header.superview else { return }
-        headerAccessory?.removeFromSuperview()
-        headerAccessory = view
-        view.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.centerYAnchor.constraint(equalTo: newSessionButton.centerYAnchor),
-            view.trailingAnchor.constraint(equalTo: newSessionButton.leadingAnchor, constant: -4),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: -6),
-        ])
-        applyTheme(sidebarTheme)
+    // MARK: Accounts
+
+    /// The account whose chats are listed: the open chat's, or one picked that
+    /// has none yet.
+    var shownPlace: AgentPlace { controller.currentPlace }
+    /// The account the list was made for.
+    private var listedPlace: AgentPlace?
+    /// The chat last open in each account: picking the account goes back to it.
+    private var lastShown: [AgentPlace: UUID] = [:]
+
+    /// An account's tile: its chats, with the one last open there.
+    func pickAccount(_ place: AgentPlace) {
+        if !searchQuery.isEmpty { searchField.clear() }
+        guard place != shownPlace else { return }
+        let here = controller.sessionOrder.map(\.id).filter { id in controller.session(id: id).map { controller.place(of: $0) } == place }
+        if let id = lastShown[place].flatMap({ here.contains($0) ? $0 : nil }) ?? here.first {
+            controller.selection = .session(id)
+        } else {
+            controller.pickedPlace = place
+            reload()
+        }
     }
+
+    /// The accounts' tiles and the heading, as they are now.
+    private func refreshAccounts() {
+        let palette = self.palette
+        let root = controller.workspace.rootURL
+        folderHeader.show(controller.isChats ? "Chats" : root.lastPathComponent, mark: controller.rootProfile.menuImage(side: SidebarMetrics.badgeSide),
+                          tip: "\(root.path(percentEncoded: false).tildeAbbreviated)\nClick to open another folder in its own window",
+                          palette: palette)
+        accountHeader.show(section(shownPlace), tip: sectionTip(shownPlace), palette: palette)
+        var rail = self.rail
+        rail.shown = shownPlace
+        rail.tiles = controller.places.map { place in
+            let states = controller.sessions(in: place).map { SessionRowStatus.state(of: controller.runtime($0.id)) }
+            let section = section(place)
+            return .init(place: place, title: section.account.text, placeLine: section.placeLine,
+                         needsYou: states.contains(.needsYou), isWorking: states.contains(.working))
+        }
+        guard rail.tiles != self.rail.tiles || rail.shown != self.rail.shown || rail.colors != railHost.rootView.colors else { return }
+        self.rail = rail
+        railHost.rootView = rail
+    }
+
+    private var window: MainWindowController? { view.window?.windowController as? MainWindowController }
 
     @objc private func sidebarToggleClicked() { onToggleSidebar?() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        applyTheme(sidebarTheme)
-        // The sidebar is driven by the folder's profile (icon/color/background);
-        // re-theme + re-render the header when it's edited in General.
+        applyTheme()
         // A pane's "Edit Kits…" / "Edit Mounts…" opens this workspace's settings there.
         NotificationCenter.default.publisher(for: InspectorView.openRequest)
             .sink { [weak self] note in
@@ -646,12 +770,12 @@ final class SidebarListController: NSViewController {
                 self.presentInspector(pane: pane)
             }
             .store(in: &cancellables)
-        controller.$rootProfile.dropFirst().sink { [weak self] profile in
-            guard let self else { return }
-            self.updateHeaderIdentity(profile)
-            self.applyTheme(self.sidebarTheme(for: profile))
-            self.reload()
-        }.store(in: &cancellables)
+        // Its colors are the folder's, in the theme's light or dark.
+        controller.$rootProfile.dropFirst().map { _ in () }.merge(with: controller.theme.$colors.dropFirst().map { _ in () })
+            .sink { [weak self] in
+                self?.applyTheme()
+                self?.reload()
+            }.store(in: &cancellables)
         reload()
         // Reload only on structural changes (revision), not on selection/busy —
         // otherwise selecting a row or opening an inline editor would tear the
@@ -665,6 +789,12 @@ final class SidebarListController: NSViewController {
             guard let self else { return }
             let previous = self.lastActiveSession
             self.lastActiveSession = if case let .session(id) = sel { id } else { nil }
+            self.controller.pickedPlace = nil
+            if let id = self.lastActiveSession, let session = self.controller.session(id: id) {
+                self.lastShown[self.controller.place(of: session)] = id
+            }
+            // Another account's chat: its account's chats are listed.
+            if self.listedPlace != nil, self.listedPlace != self.shownPlace { self.reload() }
             self.syncSelection(sel)
             // The newly-shown title at full strength at once (and the previous
             // one dimmed unless it's live) — no wait for the terminal to launch.
@@ -672,7 +802,28 @@ final class SidebarListController: NSViewController {
             self.refreshActive(self.lastActiveSession)
             // Which rows are open in another pane follows the focused pane.
             self.refreshRowFills()
+            self.listApps(of: self.lastActiveSession)
         }.store(in: &cancellables)
+        // A canvas made, renamed, its options or choice changed (a write that
+        // changes none of that leaves the rows be).
+        Publishers.Merge(controller.$canvases.dropFirst().map { _ in () }, controller.$browsers.dropFirst().map { _ in () }).sink { [weak self] in
+            guard let self, !self.reloading else { return }
+            func shown(_ rows: [Row]) -> [String] {
+                rows.compactMap {
+                    switch $0 {
+                    case .canvas(_, let c): "\(c.ref) \(c.title) \(c.detail)"
+                    case .moreCanvases(_, let hidden): "\(hidden)"
+                    case .browser(_, let b): "\(b.id) \(b.title) \(b.address)"
+                    default: nil
+                    }
+                }
+            }
+            if shown(self.rows) != shown(self.displayedSessionIDs.flatMap(self.appRows)) { self.reloadAfterEvent() }
+        }.store(in: &cancellables)
+        // What an agent is using now.
+        controller.$drawingCanvases.dropFirst().removeDuplicates().map { _ in () }.merge(with: controller.$browsers.dropFirst().map { _ in () })
+            .sink { [weak self] in self?.refreshApps() }
+            .store(in: &cancellables)
         // The subagents row counts running background tasks: reload when that
         // count changes (not on every write their output gets).
         controller.$backgroundTasks.dropFirst()
@@ -680,7 +831,7 @@ final class SidebarListController: NSViewController {
             .removeDuplicates()
             .sink { [weak self] _ in self?.reloadAfterEvent() }
             .store(in: &cancellables)
-        // View ▸ Comfortable / Compact.
+        // View ▸ One Line / Compact / Comfortable.
         NotificationCenter.default.publisher(for: SidebarDensity.didChange)
             .sink { [weak self] _ in self?.reload() }
             .store(in: &cancellables)
@@ -783,6 +934,7 @@ final class SidebarListController: NSViewController {
                 || new[id]?.status != lastRuntimes[id]?.status { needsReorder = true }
         }
         lastRuntimes = new
+        // (An account's tile shows no more of a chat than its rank does.)
         if needsReorder { reload() }
     }
 
@@ -863,7 +1015,7 @@ final class SidebarListController: NSViewController {
         let elsewhere = sessionsOpenElsewhere
         outline.enumerateAvailableRowViews { rowView, row in
             guard let rowView = rowView as? SidebarRowView else { return }
-            rowView.isOpenElsewhere = sessionID(atRow: row).map(elsewhere.contains) ?? false
+            rowView.isOpenElsewhere = sessionID(atRow: row).map(elsewhere.contains) ?? app(atRow: row)?.isOpen ?? false
             rowView.needsDisplay = true
         }
     }
@@ -942,18 +1094,49 @@ final class SidebarListController: NSViewController {
         // What's picked, by identity: rows come, go and move with every reload.
         let picked = Set(outline.selectedRowIndexes.compactMap { rows.indices.contains($0) ? rows[$0].id : nil })
         let order = controller.sessionOrder
-        displayedSessionIDs = order.compactMap { controller.session(id: $0.id) }.filter(matchesSearch).map(\.id)
-        let displayed = Set(displayedSessionIDs)
-        nestedForkIDs = Set(order.filter { $0.nestedUnder.map(displayed.contains) == true && displayed.contains($0.id) }.map(\.id))
-        rows = Self.groupedRows(displayedSessionIDs, nested: nestedForkIDs,
-                                group: { [controller] in SessionGroup(rank: SessionRowStatus.rank(controller.runtime($0))) }) { id in
-            [.session(id)] + (summary(of: id).isEmpty ? [] : [.summary(id)])
+        let matching = order.compactMap { controller.session(id: $0.id) }.filter(matchesSearch)
+        let inPlace = Dictionary(uniqueKeysWithValues: matching.map { ($0.id, controller.place(of: $0)) })
+        let accounts = controller.places.map { place in
+            (place: place, sessions: matching.map(\.id).filter { inPlace[$0] == place })
+        }
+        let searching = !searchQuery.isEmpty, shown = shownPlace
+        listedPlace = shown
+        displayedSessionIDs = accounts.filter { searching || $0.place == shown }.flatMap(\.sessions)
+        // Under its source only where that's in the same account's list.
+        nestedForkIDs = Set(order.filter { entry in
+            entry.nestedUnder.flatMap { inPlace[$0] }.map { $0 == inPlace[entry.id] } == true
+        }.map(\.id))
+        rows = Self.listedRows(accounts, shown: shown, searching: searching) { id in
+            [.session(id)] + appRows(of: id) + (summary(of: id).isEmpty ? [] : [.summary(id)])
                 + (showsSubagents(of: id) ? childRows(of: id) : [])
         }
         outline.reloadData()
         applySelectionToOutline(keeping: picked)
         updateEmptyState()
         refreshRowFills()
+        refreshAccounts()
+    }
+
+    /// The accounts as they are now (their sandbox's state, whose they are),
+    /// and the apps' rows, in place.
+    func refreshSections() {
+        guard !reloading, isViewLoaded else { return }
+        // Its last session went, or the account did.
+        if searchQuery.isEmpty, listedPlace != shownPlace { return reloadAfterEvent() }
+        refreshAccounts()
+        refreshApps()
+    }
+
+    /// What an account's popovers hang from, while it's the one shown.
+    func sectionButton(_ place: AgentPlace) -> NSView? { isViewLoaded && shownPlace == place ? accountHeader : nil }
+
+    private func section(_ place: AgentPlace) -> SidebarSection {
+        SidebarSection(place: place, account: controller.accountTitle(place),
+                       state: place.isMac ? nil : SidebarSection.state(controller.containerPhases[controller.sandboxAgent]))
+    }
+
+    private func sectionTip(_ place: AgentPlace) -> String? {
+        place.isMac ? "Runs on this Mac, as you, with no sandbox: it can open and change anything you can." : window?.sandboxTip
     }
 
     /// The session the detail shows (the controller's selection).
@@ -1031,6 +1214,24 @@ final class SidebarListController: NSViewController {
             guard modifiers.isDisjoint(with: [.command, .shift]) else { return }
             return Self.afterEvent { [weak self] in self?.summaryClicked(id) }
         }
+        // Nor are a chat's apps: a click opens one.
+        let alone = modifiers.contains(.option)
+        if rows.indices.contains(row) {
+            switch rows[row] {
+            case .canvas(let id, let canvas):
+                return Self.afterEvent { [weak self] in self?.appClicked(canvas.ref, of: id, alone: alone) }
+            case .browser(let id, let browser):
+                return Self.afterEvent { [weak self] in self?.appClicked(browser.ref, of: id, alone: alone) }
+            case .files(let id): return Self.afterEvent { [weak self] in self?.filesClicked(id) }
+            case .openApp(let id):
+                return Self.afterEvent { [weak self] in self?.openAppClicked(id) }
+            case .moreCanvases(let id, let hidden):
+                if hidden > 0 { showsAllCanvases.insert(id) } else { showsAllCanvases.remove(id) }
+                return reloadAfterEvent()
+            case .account: return
+            default: break
+            }
+        }
         guard modifiers.isDisjoint(with: [.command, .shift]), outline.selectedRowIndexes.contains(row) else { return }
         if let info = subagent(atRow: row) {
             controller.selection = .session(info.sessionID)
@@ -1061,26 +1262,24 @@ final class SidebarListController: NSViewController {
         var containerAgent: AgentKind? = nil
         /// Native chat (ACP) instead of a terminal.
         var chat = false
+        /// The section it starts in.
+        let place: AgentPlace
     }
 
     @objc private func addSessionFromMenu(_ sender: NSMenuItem) {
         guard let req = sender.representedObject as? NewSessionRequest else { return }
-        addSession(folderID: req.folderID, agent: req.agent, containerAgent: req.containerAgent, chat: req.chat)
+        addSession(folderID: req.folderID, agent: req.agent, containerAgent: req.containerAgent, chat: req.chat, place: req.place)
     }
 
-    /// Header click: Option-click duplicates this window; a plain click pops the
-    /// workspace-folder switcher menu.
-    private func headerClicked() {
-        if NSApp.currentEvent?.modifierFlags.contains(.option) == true {
-            (NSApp.delegate as? AppDelegate)?.duplicateWindow(nil)
-        } else {
-            presentWorkspaceMenu()
-        }
+    private func pop(_ menu: NSMenu, under row: Row) {
+        guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return }
+        let rect = outline.rect(ofRow: index)
+        menu.popUp(positioning: nil, at: NSPoint(x: rect.minX + SidebarMetrics.rowInset, y: rect.maxY + 2), in: outline)
     }
 
-    /// Pop a menu of other workspace folders (recent roots) below the header
-    /// mark — picking one opens it in its own window (Obsidian-vault style).
-    private func presentWorkspaceMenu() {
+    /// The folder's menu: the other folders (recent roots) — picking one opens
+    /// it in its own window (Obsidian-vault style).
+    private func workspaceMenu() -> NSMenu {
         let menu = NSMenu()
         let current = controller.workspace.rootURL.standardizedFileURL.path
 
@@ -1109,7 +1308,7 @@ final class SidebarListController: NSViewController {
         menu.addItem(NSMenuItem("Open Folder…", action: #selector(openFolderFromMenu), target: self,
                                 symbol: "plus", key: "n", modifiers: [.command, .option]))
 
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 36), in: appMark)
+        return menu
     }
 
     @objc private func openRecentRoot(_ sender: NSMenuItem) {
@@ -1136,7 +1335,7 @@ final class SidebarListController: NSViewController {
             existing.focus()
             return
         }
-        let host = HostTerminalWindowController(root: controller.workspace.rootURL, theme: controller.theme)
+        let host = HostTerminalWindowController(root: controller.workspace.rootURL, theme: controller.theme, look: controller.$rootProfile)
         host.onClose = { [weak self] in self?.hostTerminal = nil }
         hostTerminal = host
         host.focus()
@@ -1175,15 +1374,6 @@ final class SidebarListController: NSViewController {
     }
 
     private var statusDebugWindow: StatusDebugWindowController?
-
-    @objc private func statusDebugClicked() { openStatusDebugWindow() }
-    #if DEBUG
-    /// Self-test: the buttons beside the footer that show, left to right.
-    var debugFooterButtons: [String] {
-        let shown: [NSButton] = [terminalButton, debugButton].filter { !$0.isHidden && $0.frame.width > 0 }
-        return shown.sorted { $0.frame.minX < $1.frame.minX }.map { $0.accessibilityIdentifier() }
-    }
-    #endif
 
     func openStatusDebugWindow() {
         if statusDebugWindow == nil {
@@ -1227,7 +1417,8 @@ final class SidebarListController: NSViewController {
                                in: newSessionButton)
     }
 
-    /// The "+ New Session" menu, also popped by an empty pane's New Session.
+    /// The "+ New Session" menu, also popped by an empty pane's New Session:
+    /// in the account shown, or `place`.
     func newSessionMenu() -> NSMenu {
         let menu = NSMenu()
         for item in newSessionMenuItems() { menu.addItem(item) }
@@ -1240,27 +1431,36 @@ final class SidebarListController: NSViewController {
     /// (or adding) another working directory. (Search is the sidebar's field.)
     private func newSessionMenuItems() -> [NSMenuItem] {
         var items: [NSMenuItem] = []
+        let place = controller.currentPlace
+        // Say which section, with several to choose from.
+        if controller.places.count > 1 {
+            items.append(.sectionHeader(title: "\(controller.accountTitle(place).text) · \(place.runner.placeTitle)"))
+        }
         let defaultFolder = currentContextFolderID()
         if let defaultFolder {
             // Say where "New …" lands only when there's a choice of folders.
             if controller.folders.count > 1, let folder = controller.folders.first(where: { $0.id == defaultFolder }) {
                 items.append(.sectionHeader(title: "In \(controller.displayName(for: folder))"))
             }
-            items.append(contentsOf: newSessionActions(folderID: defaultFolder))
+            items.append(contentsOf: newSessionActions(folderID: defaultFolder, place: place))
             items.append(.separator())
         }
-        items.append(NSMenuItem("In Folder", symbol: "folder", submenu: folderSubmenuItems()))
+        items.append(NSMenuItem("In Folder", symbol: "folder", submenu: folderSubmenuItems(place: place)))
         return items
     }
 
     /// New chats, "New <Agent>" for the builtins + custom agents, and shells attached to an
-    /// agent's sandbox — all in `folderID`.
-    private func newSessionActions(folderID: UUID) -> [NSMenuItem] {
+    /// agent's sandbox — all in `folderID` and the section `place`. On this
+    /// Mac: what runs there (custom agents are kits, for a sandbox).
+    private func newSessionActions(folderID: UUID, place: AgentPlace) -> [NSMenuItem] {
         func action(_ title: String, _ icon: NSImage?, _ req: NewSessionRequest) -> NSMenuItem {
             NSMenuItem(title, action: #selector(addSessionFromMenu(_:)), target: self, image: icon, object: req)
         }
+        func chats(_ agent: AgentKind) -> Bool {
+            SbxCommand.supportsACP(agent) && WorkspaceController.canRun(agent, chat: true, in: place)
+        }
         var items: [NSMenuItem] = []
-        let custom = controller.customAgents
+        let custom = place.isMac ? [] : controller.customAgents
         var featured: [AgentKind] = [.claude, .codex, .gemini, .shell]
         if !featured.contains(controller.primaryAgent), controller.primaryAgent.isBuiltin {
             featured.insert(controller.primaryAgent, at: 0)
@@ -1269,26 +1469,27 @@ final class SidebarListController: NSViewController {
         // own sandbox. The pane's Chat/Terminal switch flips it later.
         for agent in featured + custom {
             items.append(action("New \(agent.displayName)", agent.menuIcon,
-                                NewSessionRequest(folderID: folderID, agent: agent,
-                                                  chat: SbxCommand.supportsACP(agent))))
+                                NewSessionRequest(folderID: folderID, agent: agent, chat: chats(agent), place: place)))
         }
-        let design = NSMenuItem("New Design Session") { [weak self] in self?.controller.newDesignSession() }
+        let design = NSMenuItem("New Design Session") { [weak self] in self?.controller.newDesignSession(place: place) }
         design.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: nil)
         items.append(design)
-        items.append(NSMenuItem("In Terminal", symbol: "terminal", submenu: SbxCommand.acpAgents.map { agent in
+        items.append(NSMenuItem("In Terminal", symbol: "terminal", submenu: SbxCommand.acpAgents.filter(chats).map { agent in
             action("New \(agent.displayName) in Terminal", agent.menuIcon,
-                   NewSessionRequest(folderID: folderID, agent: agent))
+                   NewSessionRequest(folderID: folderID, agent: agent, place: place))
         }))
         let others = AgentKind.builtins.filter { !featured.contains($0) }
         if !others.isEmpty {
             items.append(NSMenuItem("Other Agents", symbol: "ellipsis.circle", submenu: others.map { agent in
-                action("New \(agent.displayName)", agent.menuIcon, NewSessionRequest(folderID: folderID, agent: agent))
+                action("New \(agent.displayName)", agent.menuIcon,
+                       NewSessionRequest(folderID: folderID, agent: agent, place: place))
             }))
         }
+        if place.isMac { return items }
         items.append(.separator())
         for host in [AgentKind.claude, .codex] + custom {
             items.append(action("Shell in \(host.displayName) Sandbox", host.menuIcon,
-                                NewSessionRequest(folderID: folderID, agent: .shell, containerAgent: host)))
+                                NewSessionRequest(folderID: folderID, agent: .shell, containerAgent: host, place: place)))
         }
         return items
     }
@@ -1310,10 +1511,10 @@ final class SidebarListController: NSViewController {
 
     /// "In Folder ▸": each known folder opens the same New … actions there,
     /// plus ways to add another folder.
-    private func folderSubmenuItems() -> [NSMenuItem] {
+    private func folderSubmenuItems(place: AgentPlace) -> [NSMenuItem] {
         var items = controller.folders.map { folder in
             NSMenuItem(controller.displayName(for: folder), symbol: "folder",
-                       submenu: newSessionActions(folderID: folder.id))
+                       submenu: newSessionActions(folderID: folder.id, place: place))
         }
         if !items.isEmpty { items.append(.separator()) }
         items.append(menuItem("Add Folder…", #selector(newFolderClicked)))
@@ -1322,9 +1523,9 @@ final class SidebarListController: NSViewController {
     }
 
     private func addSession(folderID: UUID, agent: AgentKind, containerAgent: AgentKind? = nil,
-                            chat: Bool = false) {
-        if let session = controller.addSession(folderID: folderID, agent: agent,
-                                               containerAgent: containerAgent, chat: chat) {
+                            chat: Bool = false, place: AgentPlace) {
+        if let session = controller.addSession(folderID: folderID, agent: agent, containerAgent: containerAgent, chat: chat,
+                                               place: place, makeWorkdir: controller.newChatsWorkdir) {
             controller.selection = .session(session.id)
             applySelectionToOutline()
         }
@@ -1494,7 +1695,7 @@ final class SidebarListController: NSViewController {
 
     @objc private func contextOpenTerminalToDrops(_ sender: NSMenuItem) {
         guard let stagingDir = exportChangedDrops(sender) else { return }
-        let term = HostTerminalWindowController(root: stagingDir, theme: controller.theme)
+        let term = HostTerminalWindowController(root: stagingDir, theme: controller.theme, look: controller.$rootProfile)
         term.onClose = { [weak self] in self?.dropsTerminal = nil }
         dropsTerminal = term
         term.focus()
@@ -1511,12 +1712,7 @@ final class SidebarListController: NSViewController {
 
     // MARK: Context menu
 
-    /// A design session's board, from its row.
-    func showBoard(of id: UUID) {
-        (view.window?.windowController as? MainWindowController)?.paneTree?.openBoard(ofSession: id)
-    }
-
-    /// Board Color ▸ the design colors, the session's checked.
+    /// Canvas Color ▸ the design colors, the session's checked.
     private func designColorItem(_ id: UUID, current: DesignColor) -> NSMenuItem {
         let submenu = NSMenu()
         for color in DesignColor.allCases {
@@ -1525,7 +1721,7 @@ final class SidebarListController: NSViewController {
             item.state = color == current ? .on : .off
             submenu.addItem(item)
         }
-        let item = NSMenuItem(title: "Board Color", action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: "Canvas Color", action: nil, keyEquivalent: "")
         item.submenu = submenu
         return item
     }
@@ -1543,6 +1739,17 @@ final class SidebarListController: NSViewController {
         let menu = NSMenu()
         if let info = subagent(atRow: row) { return subagentMenu(info) }
         if let wf = workflow(atRow: row) { return workflowMenu(wf.run, in: wf.session) }
+        if rows.indices.contains(row) {
+            switch rows[row] {
+            case .account(let place): return window?.sectionMenu(place)
+            case .openApp(let id): return openMenu(for: id)
+            case .files: return nil
+            default: break
+            }
+        }
+        if let (id, canvas) = canvas(atRow: row) { return canvasMenu(canvas, of: id) }
+        if let (id, browser) = browser(atRow: row) { return browserMenu(browser, of: id) }
+        if moreCanvases(atRow: row) != nil { return nil }
         if let id = summarySession(atRow: row) {
             let hidden = hiddenFinishedCount(of: id)
             if revealedFinished.contains(id) {
@@ -1564,11 +1771,10 @@ final class SidebarListController: NSViewController {
             return menu
         }
         let boardSession = session.id
-        let board = NSMenuItem(session.isDesign ? "Show Board" : "Open Designer") { [weak self] in
-            self?.showBoard(of: boardSession)
+        if let title = controller.appsTitle(of: boardSession) {
+            menu.addItem(NSMenuItem(title, symbol: "rectangle.split.2x1") { [weak self] in self?.window?.paneTree?.toggleApps(of: boardSession) })
         }
-        board.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: nil)
-        menu.addItem(board)
+        menu.addItem(NSMenuItem("New Canvas", symbol: "paintpalette") { [weak self] in self?.window?.paneTree?.newCanvas(for: boardSession) })
         if let tint = session.designTint { menu.addItem(designColorItem(boardSession, current: tint)) }
         menu.addItem(menuItem("Rename…", #selector(contextRename), object: session.id))
         menu.addItem(menuItem("Close Session", #selector(contextCloseSession), object: session.id))
@@ -1577,6 +1783,7 @@ final class SidebarListController: NSViewController {
             menu.addItem(menuItem(session.isChat ? "Show as Terminal" : "Show as Chat",
                                   #selector(contextToggleChat), object: session.id))
         }
+        for item in window?.moveItems(for: boardSession) ?? [] { menu.addItem(item) }
         menu.addItem(menuItem("Reveal in Finder", #selector(contextReveal), object: session.id))
         menu.addItem(menuItem("Copy", #selector(contextCopy), object: [session.id]))
         menu.addItem(.separator())
@@ -1693,8 +1900,10 @@ extension SidebarListController: NSTableViewDataSource {
     /// goes to its session.
     nonisolated static func dropRow(proposed row: Int, between: Bool, pointer: Int, in rows: [Row]) -> Int {
         var target = min(max(between ? (pointer >= 0 ? pointer : row - 1) : row, 0), rows.count - 1)
-        // A heading: the first session under it.
-        if rows.indices.contains(target), case .group = rows[target], rows.indices.contains(target + 1) { target += 1 }
+        // A heading: the first session under it (past the last one: the last).
+        if rows.indices.contains(target), rows[target].sessionID == nil {
+            target = rows[target...].firstIndex { $0.sessionID != nil } ?? rows.lastIndex { $0.sessionID != nil } ?? target
+        }
         guard rows.indices.contains(target) else { return target }
         return rows[target].sessionID.flatMap { rows.firstIndex(of: .session($0)) } ?? target
     }
@@ -1715,7 +1924,7 @@ extension SidebarListController: NSTableViewDataSource {
 extension SidebarListController: NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         // A heading has no fill of its own.
-        if groupHeading(atRow: row) != nil { return NSTableRowView() }
+        if rows.indices.contains(row), rows[row].isHeading { return NSTableRowView() }
         let view = SidebarRowView(palette: palette)
         let id = rows.indices.contains(row) ? rows[row].sessionID : nil
         if sessionID(atRow: row) != nil {
@@ -1728,6 +1937,7 @@ extension SidebarListController: NSTableViewDelegate {
             // The subagents row and the rows it opens hang from the rail too.
             view.indent = SidebarMetrics.childIndent
             view.drawsRail = true
+            view.isOpenElsewhere = app(atRow: row)?.isOpen ?? false
         }
         return view
     }
@@ -1735,14 +1945,11 @@ extension SidebarListController: NSTableViewDelegate {
     /// The density, read once per reload's worth of rows.
     private var density: SidebarDensity { SidebarDensity.current }
 
-    /// The group a heading row heads, and how many sessions are in it.
-    private func groupHeading(atRow row: Int) -> (group: SessionGroup, count: Int)? {
-        guard rows.indices.contains(row), case .group(let group, let count) = rows[row] else { return nil }
-        return (group, count)
-    }
-
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if groupHeading(atRow: row) != nil { return SidebarMetrics.groupRowHeight }
+        if rows.indices.contains(row) {
+            if rows[row].isHeading { return SidebarMetrics.headingRowHeight }
+            if rows[row].isApp { return SidebarMetrics.appRowHeight }
+        }
         if summarySession(atRow: row) != nil { return SidebarMetrics.summaryRowHeight }
         guard let id = sessionID(atRow: row) else { return SidebarMetrics.childRowHeight }
         let card = card(id)
@@ -1756,15 +1963,37 @@ extension SidebarListController: NSTableViewDelegate {
         return SessionRowStatus.instruction(displayName: controller.displayName(of: s), firstPrompt: s.firstPrompt)
     }
 
-    /// The subagents row isn't picked (a click toggles what it sums up).
+    /// The subagents row isn't picked (a click toggles what it sums up), nor an
+    /// app (a click shows it; its chat stays picked), nor a heading.
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        summarySession(atRow: row) == nil && groupHeading(atRow: row) == nil
+        rows.indices.contains(row) && !rows[row].isApp && !rows[row].isHeading && summarySession(atRow: row) == nil
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let palette = self.palette
-        if let heading = groupHeading(atRow: row) {
-            return SidebarGroupCellView(title: heading.group.title, count: heading.count, palette: palette)
+        if rows.indices.contains(row) {
+            switch rows[row] {
+            case .account(let place):
+                let section = section(place)
+                return SidebarHeadingCellView("\(section.account.text) · \(place.runner.placeTitle)",
+                                              id: "sidebar-search-account", palette: palette)
+            default: break
+            }
+        }
+        if let app = app(atRow: row) {
+            let cell = SidebarAppCellView(app, palette: palette), id = rows[row].id
+            cell.onClose = { [weak self] in
+                guard let self, let row = self.rows.firstIndex(where: { $0.id == id }) else { return }
+                self.putAway(row: row)
+            }
+            cell.onOpen = { [weak self] in self?.pressApp(id) }
+            cell.onLayout = { [weak self] anchor in
+                guard let self, let row = self.rows.first(where: { $0.id == id }) else { return }
+                let menu = NSMenu()
+                menu.items = self.layoutItems(for: row)
+                menu.popUp(below: anchor)
+            }
+            return cell
         }
         if let id = summarySession(atRow: row) {
             return SubagentSummaryCellView(summary(of: id), expanded: childRowsShown(of: id), palette: palette)
@@ -1782,6 +2011,21 @@ extension SidebarListController: NSTableViewDelegate {
                        selected: isSelected(id), live: controller.runtime(id)?.isLive == true, card: card(id))
         cell.setDrawing(controller.drawingSessions.contains(id))
         return cell
+    }
+
+    /// An app's row pressed from VoiceOver: what a click does.
+    private func pressApp(_ id: Row.ID) {
+        guard let row = rows.first(where: { $0.id == id }) else { return }
+        switch row {
+        case .canvas(let session, let canvas): appClicked(canvas.ref, of: session, alone: false)
+        case .browser(let session, let browser): appClicked(browser.ref, of: session, alone: false)
+        case .files(let session): filesClicked(session)
+        case .openApp(let session): openAppClicked(session)
+        case .moreCanvases(let session, let hidden):
+            if hidden > 0 { showsAllCanvases.insert(session) } else { showsAllCanvases.remove(session) }
+            reloadAfterEvent()
+        default: break
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -1829,8 +2073,6 @@ extension SidebarListController: NSTableViewDelegate {
 }
 
 
-/// Coarse relative time for the session subline: "just now" → "2m ago" → "3h ago".
-func relativeActivity(_ date: Date, now: Date = .now) -> String { Format.ago(date, now: now) }
 func compactWorkTime(_ seconds: TimeInterval) -> String? { Format.compactWorkTime(seconds) }
 func formatWorkTime(_ seconds: TimeInterval) -> String { Format.workTime(seconds) }
 

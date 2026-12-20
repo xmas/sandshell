@@ -241,7 +241,9 @@ final class TerminalSession {
         // On the Mac runner: the agent in your login shell, in its folder
         // (the caller checked it can run there).
         let mac = macScript ? MacAgent.terminalScript(agent: agent, workdir: workdir, resumeID: resumeID, claude: claude,
-                                                      tag: tag, notifyDir: notifyDir, claudeConfigDir: claudeConfigDir) : nil
+                                                      tag: tag, notifyDir: notifyDir, claudeConfigDir: claudeConfigDir,
+                                                      plugin: MacAgent.claudePluginPath, tools: MacAgent.toolsPath,
+                                                      node: MacAgent.which("node", path: ProcessInfo.processInfo.environment["PATH"])) : nil
         runsOnMac = mac != nil
         let body = mac ?? SbxCommand.sessionScript(
             containerName: containerName, workdir: workdir, agent: agent,

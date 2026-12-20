@@ -35,3 +35,23 @@ struct RemoteTailscaleRow: View {
             : "Turn on to reach your chats from your devices on Tailscale, wherever they are."
     }
 }
+
+/// Remote Control on the home network: its switch, and what it means.
+struct RemoteHomeNetworkRow: View {
+    @ObservedObject var hub: RemoteHub
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(get: { hub.homeNetwork }, set: { hub.setHomeNetwork($0) })) {
+                Text("Home network").font(.role(.bodyEmphasis))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityIdentifier("remote-home-network")
+            Text(hub.homeNetwork ? "Paired devices on this Wi-Fi can open your chats. Nothing else can."
+                                 : "Turn on to reach your chats from your phone or another computer on this Wi-Fi.")
+                .font(.role(.meta)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

@@ -46,8 +46,12 @@ final class WorkspaceStore {
     static func shared(root: URL) throws -> WorkspaceStore {
         let key = root.standardizedPath
         if let store = open[key]?.store { return store }
-        let (state, stateProblem) = try WorkspaceBootstrap.openReportingProblems(root: root)
+        var (state, stateProblem) = try WorkspaceBootstrap.openReportingProblems(root: root)
         let (config, configProblem) = WorkspaceConfig.loadReportingProblems(root: root, home: URL.homeDirectory)
+        // Saved now: the folder's runner may change before anything else saves these.
+        if state.recordPlaces(config.defaultPlace) {
+            do { try state.save(root: root) } catch { Log.error(.workspace, "couldn't record where the sessions run: \(error)") }
+        }
         let store = WorkspaceStore(root: root, state: state, config: config)
         // Reported ones first: they found the original (that write may have failed).
         for problem in (pending.removeValue(forKey: key) ?? []) + [stateProblem, configProblem].compactMap(\.self) {

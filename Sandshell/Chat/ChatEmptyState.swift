@@ -19,7 +19,10 @@ struct ChatEmptyFact: Equatable, Identifiable {
                       sandbox: String, system: SandboxSystem?, phase: ChatSession.Phase,
                       mode: String?) -> [ChatEmptyFact] {
         var facts: [ChatEmptyFact] = []
+        // On this Mac nothing is shared or kept out: it's you, in the folder.
+        let onMac = sandbox == MacAgent.placeName
         let shared = switch access {
+        case _ where onMac: "The chat’s folder"
         case .readWrite: "Shared read-write"
         case .readOnly: "Shared read-only"
         case .notShared: "Not shared with the sandbox"
@@ -38,10 +41,10 @@ struct ChatEmptyFact: Equatable, Identifiable {
         case .ready, .running: (.running, "Running")
         case .closed: (.stopped, "Stopped")
         }
-        let about = status == .running ? [system?.shortDistribution, system?.memory] : []
-        facts.append(ChatEmptyFact(id: "sandbox", symbol: "shippingbox", title: sandbox,
+        let about = status == .running && !onMac ? [system?.shortDistribution, system?.memory] : []
+        facts.append(ChatEmptyFact(id: "sandbox", symbol: onMac ? "laptopcomputer" : "shippingbox", title: onMac ? "This Mac" : sandbox,
                                    detail: ([state] + about.compactMap { $0 }).joined(separator: " · "),
-                                   status: status, code: true))
+                                   status: status, code: !onMac))
         if let mode {
             facts.append(ChatEmptyFact(id: "mode", symbol: "hand.raised", title: mode,
                                        detail: "Approval mode"))
@@ -76,6 +79,12 @@ final class ChatEmptyModel: ObservableObject {
     var facts: [ChatEmptyFact] {
         ChatEmptyFact.facts(folder: folder, access: access?.mode, git: git, sandbox: sandbox,
                             system: access?.system, phase: phase, mode: mode)
+    }
+
+    /// Where it works, and so what it can reach.
+    var about: String {
+        sandbox == MacAgent.placeName ? "It works on this Mac, as you, and can open anything you can."
+            : "It works in its sandbox, and sees only what’s shared with it."
     }
 
     /// Re-read the branch and what's changed (each time the empty chat shows).
@@ -142,7 +151,7 @@ struct ChatEmptyState: View {
             VStack(spacing: 4) {
                 Text("What should \(model.agent) work on?")
                     .font(.role(.title))
-                Text("It works in its sandbox, and sees only what's shared with it.")
+                Text(model.about)
                     .font(.role(.meta))
                     .foregroundStyle(.secondary)
             }

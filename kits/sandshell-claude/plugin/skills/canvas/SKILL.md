@@ -17,7 +17,16 @@ reloads each screen as you write its file. A board is a folder in the workspace:
 
 Use a short kebab-case board name (`onboarding`, `pricing-page`). Make the
 folder and files with your ordinary file tools; the user opens the board with
-View ▸ Open Board in Sandshell (say so when you make a new one).
+Open… under this chat in Sandshell's sidebar (say so when you make a new one).
+
+Before making a new board, look for the blank one the user may have opened
+beside you: a `board.json` with no pages whose `session` is
+`$SANDSHELL_SESSION`. Draw on that one, give it a fitting title, and keep its
+`session`.
+
+```sh
+grep -l "$SANDSHELL_SESSION" .sandshell/canvas/*/board.json
+```
 
 ## board.json
 
@@ -25,7 +34,7 @@ A board has **pages**, one per question you're working on; a page has
 **designs**, the options that answer it (A, B, C…); a design has one screen,
 or several **screens** — its states or steps (A1, A2…). Sandshell shows one
 page at a time, each design a row, its screens left to right; the user
-switches pages from the canvas's title (`Canvas · Connections ▾`).
+has each page as a row under this chat in the sidebar, and can open several.
 
 ```json
 {

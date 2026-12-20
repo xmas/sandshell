@@ -160,6 +160,17 @@ struct RemoteAuthTests {
         #expect(String(decoding: r.body, as: UTF8.self).contains("\"pairing\":\"required\""))
     }
 
+    /// A browser's pairing is for the address it opened: that's the one to open again.
+    @Test func aDevicesAddressIsRemembered() throws {
+        let s = Scratch()
+        let (device, token) = s.devices.add(name: "iPhone")
+        let routes = RemoteRoutes(hub: .shared, devices: s.devices, pairing: s.pairing)
+        routes.homeNetwork = true
+        _ = routes.handle(request(host: "127.0.0.1:47820", loopback: false,
+                                  headers: ["cookie": "\(RemoteRoutes.cookieName)=\(token)"]))
+        #expect(s.devices.devices.first { $0.id == device.id }?.lastHost == "127.0.0.1")
+    }
+
     @Test func pairingSetsTheCookie() throws {
         let s = Scratch()
         let routes = RemoteRoutes(hub: .shared, devices: s.devices, pairing: s.pairing)
@@ -190,10 +201,9 @@ struct RemoteAuthTests {
 struct RemotePairingQRTests {
     @Test func theQRCodeReadsBackAsTheLink() throws {
         let link = "http://Rowan-Mentor-Pro.local:47820/pair#" + RemoteDevices.newSecret()
-        let image = try #require(RemoteDevicesView.qrImage(link))
+        let image = try #require(RemoteQRCode.image(link))
         let cg = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        // Scaled up, as it's shown: the detector wants more than one pixel a module.
-        let big = CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let big = CIImage(cgImage: cg)
         let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: nil))
         let read = detector.features(in: big).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
         #expect(read == [link])
@@ -226,5 +236,60 @@ struct RemoteAddressTests {
         #expect(list.last?.url.absoluteString == "http://mac.tail1.ts.net:47820/")
         #expect(list.last?.kind == .tailnet)
         #expect(!list.contains { $0.kind == .homeNetwork })
+    }
+}
+
+/// Which address to share (`RemoteShare`), and a paired device's own.
+struct RemoteShareTests {
+    private static func address(_ kind: RemoteAddresses.Address.Kind, _ host: String) -> RemoteAddresses.Address {
+        .init(kind: kind, url: URL(string: "http://\(host):47820/")!)
+    }
+    private static let mac = address(.thisMac, "127.0.0.1")
+    private static let name = address(.homeNetwork, "My-Mac.local")
+    private static let wifi = address(.homeNetwork, "192.168.1.20")
+    private static let tailnet = address(.tailnet, "mac.tail1234.ts.net")
+    private static let all = [mac, name, wifi, tailnet]
+
+    @Test func theLikeliestIsOneOtherDevicesReach() {
+        #expect(RemoteShare.picked(nil, in: Self.all) == Self.tailnet)
+        #expect(RemoteShare.picked(nil, in: [Self.mac, Self.name, Self.wifi]) == Self.name)
+        #expect(RemoteShare.picked(nil, in: [Self.mac]) == Self.mac)
+        #expect(RemoteShare.picked(nil, in: []) == nil)
+        #expect(RemoteShare.picked(Self.wifi.url, in: Self.all) == Self.wifi, "the one picked")
+        #expect(RemoteShare.picked(Self.tailnet.url, in: [Self.mac, Self.name]) == Self.name, "gone: the likeliest again")
+        #expect(RemoteShare.kinds(Self.all) == [.thisMac, .homeNetwork, .tailnet])
+    }
+
+    @Test(arguments: [
+        ("my-mac.local", "192.168.1.9", name),
+        ("192.168.1.20", "192.168.1.9", wifi),
+        (nil, "192.168.1.9", name),
+        (nil, "100.101.2.3", tailnet),
+        (nil, "fd7a:115c:a1e0::5", tailnet),
+        ("old-name.local", "192.168.1.9", nil),
+        (nil, nil, nil),
+    ] as [(String?, String?, RemoteAddresses.Address?)])
+    func aDeviceGoesBackWhereItWasPaired(host: String?, from: String?, expected: RemoteAddresses.Address?) {
+        var device = RemoteDevice(id: UUID(), name: "iPhone", tokenHash: "", pairedAt: .now)
+        device.lastHost = host
+        device.lastAddress = from
+        #expect(RemoteShare.address(for: device, in: Self.all) == expected)
+    }
+
+    @Test @MainActor func anotherAddressNeedsANewCode() {
+        var device = RemoteDevice(id: UUID(), name: "iPhone", tokenHash: "", pairedAt: .now)
+        device.lastHost = "my-mac.local"
+        #expect(RemoteDevicesView.reopenNote(device, at: Self.name).contains("already paired"))
+        #expect(RemoteDevicesView.reopenNote(device, at: Self.tailnet).contains("ask for a new code"))
+    }
+
+    @Test(arguments: [("100.64.0.1", true), ("100.127.9.9", true), ("100.128.0.1", false), ("10.0.0.1", false), ("fe80::1", false)])
+    func tailscalesRanges(ip: String, expected: Bool) { #expect(RemoteShare.isTailnet(ip) == expected) }
+
+    @Test func linksCarryThePathAndTheSecret() {
+        let base = Self.name.url
+        #expect(RemoteShare.link(base).absoluteString == "http://My-Mac.local:47820/")
+        #expect(RemoteShare.link(base, path: "s/ABC").absoluteString == "http://My-Mac.local:47820/s/ABC")
+        #expect(RemoteShare.link(base, secret: "xyz").fragment() == "xyz")
     }
 }

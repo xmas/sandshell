@@ -15,12 +15,31 @@ enum PathFixer {
         "/usr/local/sbin",
     ]
 
-    /// Run once at startup. Idempotent.
-    static func patchProcessPath() {
+    /// What the login shell said last time: it can take seconds to start
+    /// (its rc files), and launch waits on it only the first time.
+    static let savedPathKey = "loginShellPath"
+
+    /// Run once at startup.
+    @MainActor static func patchProcessPath() {
+        if !AutomatedRun.isActive, let saved = UserDefaults.standard.string(forKey: savedPathKey), !saved.isEmpty {
+            patch(with: saved)
+            Task.detached(priority: .utility) {
+                guard let now = loginShellPath(), !now.isEmpty, now != saved else { return }
+                UserDefaults.standard.set(now, forKey: savedPathKey)
+                await patch(with: now)
+            }
+        } else {
+            let now = loginShellPath()
+            if let now, !now.isEmpty { UserDefaults.standard.set(now, forKey: savedPathKey) }
+            patch(with: now)
+        }
+    }
+
+    @MainActor private static func patch(with loginPath: String?) {
         let current = ProcessInfo.processInfo.environment["PATH"] ?? ""
         var dirs: [String] = []
 
-        if let loginPath = loginShellPath(), !loginPath.isEmpty {
+        if let loginPath, !loginPath.isEmpty {
             dirs.append(contentsOf: loginPath.split(separator: ":").map(String.init))
         }
         dirs.append(contentsOf: current.split(separator: ":").map(String.init))

@@ -17,6 +17,8 @@ actor SbxClient {
     /// Commands that may change what those reads say, counted as each starts
     /// and ends: a read begun before one of them isn't shared after it.
     private var changes = 0
+    /// Source kits build one at a time (sbx's builder can't take two).
+    let kitBuilds = KitBuildQueue()
 
     init() {
         self.sbx = PathFixer.sbxPath()
@@ -240,8 +242,8 @@ actor SbxClient {
         await signInToBerg(for: kits)
         _ = try? await stop(sandbox.name)
         _ = try? await remove(sandbox.name)
-        return try await createAndPoll(Self.recreateArguments(sandbox, kits: kits), cwd: sandbox.primaryWorkdir,
-                                       name: sandbox.name, waitForKitSetup: !kits.isEmpty)
+        return try await createBuildingKits(Self.recreateArguments(sandbox, kits: kits), cwd: sandbox.primaryWorkdir,
+                                            name: sandbox.name, waitForKitSetup: !kits.isEmpty)
     }
 
     /// `sbx create` for a sandbox being rebuilt with `kits`.
@@ -295,9 +297,62 @@ actor SbxClient {
         await signInToBerg(for: kits)
         args.append(agent.createReference)   // a custom agent is created from its kit
         args += mounts.map(\.spec)
-        return try await createAndPoll(args, cwd: workspace.rootURL.path(percentEncoded: false),
-                                       name: name, waitForKitSetup: !kits.isEmpty,
-                                       onProgress: onProgress, onExists: onExists)
+        return try await createBuildingKits(args, cwd: workspace.rootURL.path(percentEncoded: false),
+                                            name: name, waitForKitSetup: !kits.isEmpty,
+                                            onProgress: onProgress, onExists: onExists)
+    }
+
+    /// `createAndPoll`, waiting its turn for sbx's kit builder when it builds
+    /// a kit (`KitBuildQueue`): held until the sandbox shows up, which it does
+    /// once its kits are built. A stuck builder is replaced and the create tried again.
+    private func createBuildingKits(_ args: [String], cwd: String?, name: String, waitForKitSetup: Bool,
+                                    onProgress: ProgressHandler? = nil,
+                                    onExists: (@MainActor @Sendable () -> Void)? = nil) async throws -> Sandbox {
+        let builds = Self.kitArguments(in: args).contains(where: KitBuildQueue.buildsFromSource)
+        let ticket = builds ? await waitForKitBuilder(for: name, onProgress: onProgress) : nil
+        var retried = false
+        while true {
+            do {
+                let sandbox = try await createAndPoll(args, cwd: cwd, name: name, waitForKitSetup: waitForKitSetup,
+                                                      onProgress: onProgress, onExists: onExists,
+                                                      onRunning: { await ticket?.release() })
+                await ticket?.release()
+                return sandbox
+            } catch {
+                // A builder left stuck (by builds run together, by sbx elsewhere): a fresh one,
+                // and once more — if the create stopped before there was a sandbox.
+                if ticket != nil, !retried, KitBuildQueue.isStuckBuilder(error.localizedDescription),
+                   let listed = try? await list(), !listed.contains(where: { $0.name == name }) {
+                    retried = true
+                    await resetKitBuilder(onProgress: onProgress)
+                    continue
+                }
+                await ticket?.release()
+                throw error
+            }
+        }
+    }
+
+    /// The kits an `sbx create` is given (each `--kit`'s value).
+    nonisolated static func kitArguments(in args: [String]) -> [String] {
+        zip(args, args.dropFirst()).compactMap { $0 == "--kit" ? $1 : nil }
+    }
+
+    /// The kit builder for `name`'s build, saying so while another build has it.
+    private func waitForKitBuilder(for name: String, onProgress: ProgressHandler?) async -> KitBuildQueue.Ticket {
+        await kitBuilds.acquire {
+            Log.info(.sbx, "“\(name)” waits for another kit build to finish")
+            await onProgress?(["Waiting for another sandbox's kit build to finish…"])
+        }
+    }
+
+    /// `sbx kit builder rm --force`: a stuck builder (and its build cache)
+    /// goes; the next build makes a new one. Only while holding `kitBuilds`.
+    private func resetKitBuilder(onProgress: ProgressHandler?) async {
+        Log.error(.sbx, "sbx's kit builder lost a build's output; removing it and building again")
+        await onProgress?(["sbx's kit builder is stuck; starting a new one and building again…"])
+        let out = try? await run(["kit", "builder", "rm", "--force"], timeout: 120)
+        if out?.ok != true { Log.error(.sbx, "sbx kit builder rm failed: \(out?.stderr ?? "didn't run")") }
     }
 
     /// Kick off an `sbx create …` invocation without blocking on it (`sbx create`
@@ -308,7 +363,8 @@ actor SbxClient {
     private func createAndPoll(_ args: [String], cwd: String?,
                                name: String, waitForKitSetup: Bool = false,
                                onProgress: ProgressHandler? = nil,
-                               onExists: (@MainActor @Sendable () -> Void)? = nil) async throws -> Sandbox {
+                               onExists: (@MainActor @Sendable () -> Void)? = nil,
+                               onRunning: (@Sendable () async -> Void)? = nil) async throws -> Sandbox {
         Log.info(.sbx, "creating “\(name)”: sbx \(args.joined(separator: " "))")
         changes += 1
         defer { changes += 1 }
@@ -369,6 +425,7 @@ actor SbxClient {
         }
         do {
             var sandbox = try await waitUntilRunning(name: name, failureMessage: failure)
+            await onRunning?()
             if let onExists { await onExists() }
             // A kit's install steps run after the sandbox first shows as
             // running, and sbx restarts it when they're done: anything started
@@ -496,6 +553,14 @@ actor SbxClient {
     /// Serve a registered server in a sandbox (`sbx mcp load <server> --sandbox <name>`).
     func loadMCP(server: String, sandbox: String) async throws {
         let out = try await run(["mcp", "load", server, "--sandbox", sandbox], timeout: 60)
+        if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+    }
+
+    /// Publish a sandbox's port on this Mac (`sbx ports <name> --publish`): on
+    /// the same port, or if something here has that one, a free one.
+    func publishPort(_ port: Int, of sandbox: String) async throws {
+        var out = try await run(["ports", sandbox, "--publish", "\(port):\(port)"], timeout: 30)
+        if !out.ok { out = try await run(["ports", sandbox, "--publish", "\(port)"], timeout: 30) }
         if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
     }
 
@@ -704,6 +769,28 @@ actor SbxClient {
     /// inherits a pipe fd would stall Foundation's shared callback queue.
     func kitAdd(sandbox name: String, ref: String, cwd: String,
                 onProgress: ProgressHandler? = nil) async throws -> CommandOutput {
+        guard KitBuildQueue.buildsFromSource(KitStore.resolve(ref)) else {
+            return try await runKitAdd(sandbox: name, ref: ref, cwd: cwd, onProgress: onProgress)
+        }
+        // It builds the kit first: one build at a time, and a stuck builder replaced
+        // (sbx refused before changing the sandbox, so it's tried once more).
+        let ticket = await waitForKitBuilder(for: name, onProgress: onProgress)
+        do {
+            var out = try await runKitAdd(sandbox: name, ref: ref, cwd: cwd, onProgress: onProgress)
+            if !out.ok, KitBuildQueue.isStuckBuilder(out.stderr + "\n" + out.stdout) {
+                await resetKitBuilder(onProgress: onProgress)
+                out = try await runKitAdd(sandbox: name, ref: ref, cwd: cwd, onProgress: onProgress)
+            }
+            await ticket.release()
+            return out
+        } catch {
+            await ticket.release()
+            throw error
+        }
+    }
+
+    private func runKitAdd(sandbox name: String, ref: String, cwd: String,
+                           onProgress: ProgressHandler?) async throws -> CommandOutput {
         let args = ["kit", "add", name, KitStore.resolve(ref)] + KitStore.kitArguments(for: [ref])
         await signInToBerg(for: [ref])
         Log.info(.sbx, "$ sbx \(args.joined(separator: " "))")

@@ -1,0 +1,6 @@
+#!/bin/sh
+# sandshell-notify for a session on this Mac: the app's copy of the kit's script
+# (MacAgent puts this folder on the session's PATH).
+node="${SANDSHELL_NODE:-node}"
+command -v "$node" >/dev/null || { echo "sandshell-notify: needs Node.js, which isn't on your PATH" >&2; exit 127; }
+exec "$node" "$(dirname "$0")/../scripts/sandshell-notify.mjs" "$@"

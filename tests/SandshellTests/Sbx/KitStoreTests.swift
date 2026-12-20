@@ -420,6 +420,9 @@ struct KitOfferTests {
         (["docker.io/docker/sandbox-kit-git:latest"], [], true, ["beads"]),
         (["beads"], [], true, []),                                   // already on
         (["berg"], [], true, []),                                    // berg's kit has bd
+        (["/Users/someone/Code/sandshell-kits/berg"], [], true, []), // a clone of it
+        (["git+https://github.com/xmas/sandshell-kits.git#dir=berg"], [], true, []),
+        (["/Users/someone/Code/sandshell-kits/beads"], [], true, []),
         ([], ["beads"], true, []),                                   // Don't Ask for This Folder
         ([], [], false, []),                                         // a sandbox that takes no kits (Gemini)
     ] as [([String], [String], Bool, [String])])
@@ -428,9 +431,42 @@ struct KitOfferTests {
         #expect(KitStore.kitsToOffer(configured: configured, declined: declined, takesKits: takesKits).map(\.ref) == offered)
     }
 
+    /// sbx refuses two kits that provide bd, so a folder that has both (each
+    /// turned on at some time) makes its sandboxes with berg's alone.
+    @Test(arguments: [
+        (["beads", "berg"], ["berg"]),
+        (["/Users/someone/Code/sandshell-kits/berg", "docker.io/sbx/github-ssh:latest", "beads"],
+         ["/Users/someone/Code/sandshell-kits/berg", "docker.io/sbx/github-ssh:latest"]),
+        (["beads", "docker.io/sbx/github-ssh:latest"], ["beads", "docker.io/sbx/github-ssh:latest"]),
+        (["docker.io/someone/berg:latest", "beads"], ["docker.io/someone/berg:latest", "beads"]),   // another berg
+    ] as [([String], [String])])
+    func beadsGivesWayToTheBergKit(configured: [String], kept: [String]) {
+        #expect(KitStore.withoutRedundant(configured) == kept)
+        #expect(KitStore.kits(configured, for: .claude) == kept)
+    }
+
     @Test func theBeadsKitIsBundled() {
         #expect(KitStore.bundledKitNames.contains("beads"))
         #expect(KitStore.bundledKitName("beads") == "beads")
+    }
+
+    /// The beads and berg kits carry the same skill: where sbx finds it for any
+    /// agent, and as the plugin Sandshell gives Claude.
+    @Test func bothBeadsKitsShipTheSkill() throws {
+        let kits = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "kits")
+        let plugin = try #require(SbxCommand.kitPlugins.first)
+        let stages = try ["beads", "berg"].map { kit in
+            let spec = try String(contentsOf: kits.appending(path: "\(kit)/spec.yaml"), encoding: .utf8)
+            #expect(spec.contains("type: com.docker.sandbox/agent-skill@1"), "\(kit)")
+            #expect(spec.contains("path: \(plugin)/skills/beads\n"), "\(kit)")
+            let dockerfile = try String(contentsOf: kits.appending(path: "\(kit)/Dockerfile"), encoding: .utf8)
+            let stage = try #require(dockerfile.components(separatedBy: " AS skill\n").dropFirst().first?
+                .components(separatedBy: "\nFROM ").first, "\(kit) builds the skill")
+            #expect(stage.contains("plugin=/out\(plugin) "), "\(kit)")
+            return stage
+        }
+        #expect(stages[0] == stages[1], "the same skill in both")
     }
 
     @Test func aDeclinedOfferSurvivesSavingTheConfig() throws {

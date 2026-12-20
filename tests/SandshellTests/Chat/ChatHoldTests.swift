@@ -70,7 +70,7 @@ struct ChatHoldTests {
     }
 
     /// Both kits ship the same supervisor and notify command, and install them.
-    @Test(arguments: ["sandshell-hold", "sandshell-notify"])
+    @Test(arguments: ["sandshell-hold", "sandshell-notify", "sandshell-browser"])
     func bothKitsShipTheSame(_ name: String) throws {
         let claude = try String(contentsOf: Self.repo.appending(path: "kits/sandshell-claude/scripts/\(name).mjs"), encoding: .utf8)
         let codex = try String(contentsOf: Self.repo.appending(path: "kits/sandshell-codex/scripts/\(name).mjs"), encoding: .utf8)

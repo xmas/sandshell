@@ -107,7 +107,9 @@ struct CanvasBoard: Equatable, Sendable {
 
     /// Make a new empty board, under the first free name (design, design-2, …).
     /// Its folder, and that relative to `root` (what a session keeps).
-    static func create(root: URL) throws -> (folder: URL, relative: String) {
+    /// `session`: whose it is, by which its agent finds it (the canvas skill):
+    /// one in a terminal can't be told.
+    static func create(root: URL, session: UUID? = nil) throws -> (folder: URL, relative: String) {
         let boards = boardsFolder(root: root)
         var name = "design"
         var n = 1
@@ -118,7 +120,8 @@ struct CanvasBoard: Equatable, Sendable {
         let folder = boards.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let title = n == 1 ? "Design" : "Design \(n)"
-        try Data(#"{"title": "\#(title)", "pages": []}"#.utf8).write(to: folder.appending(path: fileName))
+        let owner = session.map { #""session": "\#($0.uuidString)", "# } ?? ""
+        try Data(#"{"title": "\#(title)", \#(owner)"pages": []}"#.utf8).write(to: folder.appending(path: fileName))
         return (folder, ".sandshell/canvas/\(name)")
     }
 
@@ -251,6 +254,11 @@ struct CanvasBoard: Equatable, Sendable {
         index < 26 ? String(UnicodeScalar(UInt8(65 + index))) : "\(index + 1)"
     }
 
+    /// A screen's label in its design: "A2"; after a digit "0.2" ("02" read as a number).
+    static func screenCode(_ label: String, _ index: Int) -> String {
+        label.last?.isNumber == true ? "\(label).\(index + 1)" : "\(label)\(index + 1)"
+    }
+
     /// `pages` → the artboards (every screen, in order) and the pages they're on.
     private static func parsePages(_ raw: [[String: Any]], seen: inout Set<String>) -> ([Artboard], [Page]) {
         var artboards: [Artboard] = []
@@ -278,8 +286,9 @@ struct CanvasBoard: Equatable, Sendable {
                     screens[i].page = pageID
                     screens[i].design = designID
                     screens[i].name = single ? designTitle : screens[i].title
-                    screens[i].code = single ? label : "\(label)\(i + 1)"
-                    screens[i].title = single ? "\(label) · \(designTitle)" : "\(label)\(i + 1) · \(designTitle) · \(screens[i].name)"
+                    let code = single ? label : screenCode(label, i)
+                    screens[i].code = code
+                    screens[i].title = single ? "\(label) · \(designTitle)" : "\(code) · \(designTitle) · \(screens[i].name)"
                 }
                 designs.append(Design(id: designID, title: designTitle, label: label, screens: screens.map(\.id)))
                 artboards += screens
@@ -389,26 +398,11 @@ struct CanvasBoard: Equatable, Sendable {
         return (values?.creationDate, values?.contentModificationDate)
     }
 
-    /// The order the canvas's page menu lists its pages in.
-    enum PageOrder: String, CaseIterable {
-        case updated, created, board
-
-        var title: String {
-            switch self {
-            case .updated: "Last Updated"
-            case .created: "Date Created"
-            case .board: "Canvas Order"
-            }
-        }
-    }
-
-    /// Its pages in `order`, newest first (by when made or last changed);
-    /// pages with no files after the rest, in the canvas's order.
-    func pages(in order: PageOrder, dates: [String: (created: Date?, updated: Date?)]) -> [Page] {
-        guard order != .board else { return pages }
-        func key(_ page: Page) -> Date? { order == .created ? dates[page.id]?.created : dates[page.id]?.updated }
-        return pages.enumerated().sorted { a, b in
-            switch (key(a.element), key(b.element)) {
+    /// Its pages, the last changed first (`dates`: when each was); pages with
+    /// no files after the rest, in the board's order.
+    func pagesByUpdate(_ dates: [String: Date]) -> [Page] {
+        pages.enumerated().sorted { a, b in
+            switch (dates[a.element.id], dates[b.element.id]) {
             case let (x?, y?) where x != y: return x > y
             case (_?, nil): return true
             case (nil, _?): return false
@@ -416,9 +410,6 @@ struct CanvasBoard: Equatable, Sendable {
             }
         }.map(\.element)
     }
-
-    /// Changed this recently, a page is being worked on now.
-    static let activeFor: TimeInterval = 10 * 60
 
     /// Where a page's artboards go, and the headings over its designs.
     struct PageLayout: Equatable {
@@ -623,3 +614,38 @@ struct CanvasNote: Equatable, Sendable {
     }
 }
 
+/// A canvas as the sidebar lists it under its chat: one page of a board.
+struct CanvasSummary: Equatable, Sendable, Identifiable {
+    /// Which one (its page is always named).
+    let ref: CanvasRef
+    let title: String
+    /// How many options are on it.
+    let options: Int
+    /// What was picked, from its note ("Chosen: G + H").
+    let chosen: String?
+    /// When one of its files last changed.
+    let updated: Date?
+
+    var id: CanvasRef { ref }
+
+    func titled(_ title: String) -> CanvasSummary {
+        CanvasSummary(ref: ref, title: title, options: options, chosen: chosen, updated: updated)
+    }
+
+    /// The quiet text after its name: what was chosen, else how many options.
+    var detail: String { chosen.map { "Chose \($0)" } ?? "\(options) option\(options == 1 ? "" : "s")" }
+
+    /// A board's canvases, in its order, but for pages with nothing on them.
+    static func list(of board: CanvasBoard, at path: String) -> [CanvasSummary] {
+        board.pages.filter { !$0.screens.isEmpty }.map { page in
+            CanvasSummary(ref: CanvasRef(board: path, page: page.id), title: page.title, options: page.designs.count,
+                          chosen: page.note.flatMap(chosen(in:)), updated: board.dates(of: page).updated)
+        }
+    }
+
+    /// "Chosen: G + H. The rest stay." → "G + H"; nil: nothing's chosen yet.
+    static func chosen(in note: String) -> String? {
+        note.firstMatch(of: /(?i)\bchosen:\s*([^.,;(\n]+)/).map { $0.1.trimmingCharacters(in: .whitespaces) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+    }
+}

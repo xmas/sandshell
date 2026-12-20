@@ -38,7 +38,7 @@ enum OpenPalette {
     enum Intent: Equatable {
         /// ↩: as it is (a new folder on defaults).
         case open
-        /// ⌥↩: with the other runner (on this Mac / in a sandbox), kept as the folder's.
+        /// ⌥↩: a chat in its other place (on this Mac / in a sandbox); a new folder starts there.
         case otherRunner
         /// ⌘↩: a new folder through the setup wizard first.
         case customize

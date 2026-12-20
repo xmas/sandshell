@@ -10,7 +10,25 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-cert
       | tar -xz -C /tmp \
  && install -D -m 0755 "$(find /tmp -type f -name bd | head -1)" /opt/berg-kit/bin/bd
 
+# beads' own skill (SKILL.md and its resources), from the same release's
+# source: the release archives hold only bd. Laid out as a Claude Code plugin
+# of just that skill — Sandshell's Claude reads your Mac's ~/.claude, not the
+# sandbox's, so it's given the plugin; sbx puts the skill itself where other
+# agents look (agent-skill@1 in spec.yaml). Not called `beads`: that's the
+# plugin beads publishes, which you may have, hooks and all.
+FROM debian:trixie-slim AS skill
+ARG BD_VERSION
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null \
+ && mkdir /src && curl -fsSL "https://github.com/gastownhall/beads/archive/refs/tags/v${BD_VERSION}.tar.gz" \
+      | tar -xz -C /src --strip-components=1 \
+ && plugin=/out/usr/share/beads/plugin && mkdir -p "$plugin/.claude-plugin" "$plugin/skills" \
+ && cp -R /src/plugins/beads/skills/beads "$plugin/skills/beads" && cp /src/LICENSE "$plugin/" \
+ && printf '{"name":"beads-kit","version":"%s","description":"How to use bd (beads), the issue tracker."}\n' "$BD_VERSION" \
+      > "$plugin/.claude-plugin/plugin.json" \
+ && test -s "$plugin/skills/beads/SKILL.md" && chmod -R a+rX /out
+
 FROM scratch
 COPY --from=build /opt/berg-kit/bin/bd /opt/berg-kit/bin/bd
 COPY --from=build /opt/berg-kit/bin/bd /usr/local/bin/bd
+COPY --from=skill /out/ /
 COPY --chmod=0755 scripts/berg-kit-setup /opt/berg-kit/bin/berg-kit-setup

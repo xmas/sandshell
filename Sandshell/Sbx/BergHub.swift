@@ -21,14 +21,7 @@ struct BergHub: Equatable {
     /// Whether `ref` is the berg kit, however it was added: by name, from the
     /// app or its published image, a clone of xmas/sandshell-kits, or that
     /// repository's git reference. Anything else takes no hub or sign-in.
-    static func isKit(_ ref: String) -> Bool {
-        if KitStore.bundledKitName(ref) == kitName { return true }
-        let t = ref.hasSuffix("/") ? String(ref.dropLast()) : ref
-        if t.hasSuffix("/sandshell-kits/\(kitName)") { return true }
-        guard t.hasPrefix("git+"), let url = URLComponents(string: String(t.dropFirst(4))), url.host == "github.com",
-              url.path == "/xmas/sandshell-kits" || url.path == "/xmas/sandshell-kits.git" else { return false }
-        return (url.fragment ?? "").split(separator: "&").map(String.init).contains("dir=\(kitName)")
-    }
+    static func isKit(_ ref: String) -> Bool { KitStore.isKit(ref, named: kitName) }
 
     /// berg's config (`internal/cliconfig`: Go's user config dir), unless
     /// `BERG_CONFIG` says otherwise.

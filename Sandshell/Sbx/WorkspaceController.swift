@@ -26,6 +26,7 @@ final class WorkspaceController: ObservableObject {
     /// The sidebar's current selection (drives the Phase 3 terminal host).
     @Committed var selection: SidebarSelection? {
         didSet {
+            pickedPlace = nil
             if case let .session(id) = selection, var rt = runtimes[id] {
                 rt.isUnread = false
                 runtimes[id] = rt
@@ -44,7 +45,13 @@ final class WorkspaceController: ObservableObject {
     /// Design sessions whose agent is drawing now (writing to their board
     /// during the turn): their marks and seams pulse.
     @Committed private(set) var drawingSessions: Set<UUID> = []
-    /// A watcher per design session's board (by `Session.board`), and when
+    /// The canvases being drawn now (their rows' spinners).
+    @Committed private(set) var drawingCanvases: Set<CanvasRef> = []
+    /// Each chat's boards' canvases (their pages), by board, as last read.
+    @Committed private(set) var canvases: [String: [CanvasSummary]] = [:]
+    /// Each chat's browsers, as its rows list them (`BrowserHub` keeps them).
+    @Committed private(set) var browsers: [UUID: [BrowserSummary]] = [:]
+    /// A watcher per chat's board (by `Session.boards`), and when
     /// each was last written.
     private var boardWatchers: [String: FileWatcher] = [:]
     private var boardWrites: [String: Date] = [:]
@@ -86,7 +93,7 @@ final class WorkspaceController: ObservableObject {
     /// Absent = in sync, not checked yet, or a rebuild is already pending.
     @Committed private(set) var kitDrift: [AgentKind: KitDrift] = [:]
 
-    let home = URL.homeDirectory
+    let home: URL
     /// The folder's persisted state and config, shared with any other window
     /// open on it (see `WorkspaceStore`).
     private let store: WorkspaceStore
@@ -100,6 +107,9 @@ final class WorkspaceController: ObservableObject {
     }
     /// The window's undo manager: closing, renaming… sessions can be undone.
     weak var undoManager: UndoManager?
+    /// Sessions on their way out of the sandbox to another section, while what
+    /// they left running there ends: their next launch waits.
+    private(set) var leaving: [UUID: Task<Void, Never>] = [:]
     /// Sessions closed in this window, most recent last (Reopen Closed Session).
     var recentlyClosed: [Session] = []
     private var containerPollTask: Task<Void, Never>?
@@ -137,8 +147,10 @@ final class WorkspaceController: ObservableObject {
     /// Current mount policy (for the mount-config UI to edit).
     var policy: MountPolicy { workspace.policy }
 
-    init(workspace: Workspace, store: WorkspaceStore) {
+    /// `home`: a test's, else this Mac's.
+    init(workspace: Workspace, store: WorkspaceStore, home: URL = .homeDirectory) {
         let config = store.config
+        self.home = home
         self.workspace = workspace
         self.store = store
         self.rootProfile = RootFolderStore.profile(for: workspace.rootURL.path)
@@ -166,6 +178,7 @@ final class WorkspaceController: ObservableObject {
         startStatusFeedPolling()
         // Another window on this folder changed it: show that here.
         store.observe(self) { [weak self] parts in self?.sharedStoreChanged(parts) }
+        BrowserHub.attach(self)
     }
 
     deinit {
@@ -179,6 +192,7 @@ final class WorkspaceController: ObservableObject {
     /// bring-up still running declines a rebuild rather than prompt).
     func windowClosed() {
         isClosed = true
+        BrowserHub.detach(self)
         containerPollTask?.cancel()
         subagentPollTask?.cancel()
         // Its 1 Hz polls too: one left running takes the folder's agent notes
@@ -263,8 +277,12 @@ final class WorkspaceController: ObservableObject {
     /// the agent asked to be heard), and to the Remote Control devices that
     /// can see the session.
     func deliver(_ note: AgentNote) {
-        let id = note.processSession.flatMap { session(id: $0) != nil ? $0 : sessionForProcess($0) }
-        let session = id.flatMap { self.session(id: $0) }
+        // Whichever of the folder's windows read it: the session may run in another.
+        let id = note.processSession.flatMap { process in
+            state.sessions.contains { $0.id == process } ? process
+                : sessionForProcess(process) ?? store.others(than: self).lazy.compactMap { $0.sessionForProcess(process) }.first
+        }
+        let session = id.flatMap { id in state.sessions.first { $0.id == id } }
         let name = session.map { displayName(of: $0) }
         Log.info(.workspace, "agent note from \(name ?? "an unknown session"): \(note.title ?? "") \(note.message.prefix(80))")
         NotificationManager.shared.sendAgentNote(sessionID: id, agentName: session?.agent.displayName ?? "Agent",
@@ -488,7 +506,7 @@ final class WorkspaceController: ObservableObject {
 
     /// How many sessions run in `agent`'s sandbox right now.
     func liveSessionCount(inSandboxOf agent: AgentKind) -> Int {
-        state.sessions.filter { $0.containerAgentKind == agent && runtimes[$0.id]?.isLive == true }.count
+        sessions.filter { $0.containerAgentKind == agent && !runsOnMac($0) && runtimes[$0.id]?.isLive == true }.count
     }
     func stopSandbox(_ name: String) { sandboxAction(name) { _ = try await SbxClient.shared.stop(name) } }
     func deleteSandbox(_ name: String) { sandboxAction(name) { _ = try await SbxClient.shared.remove(name) } }
@@ -622,7 +640,8 @@ final class WorkspaceController: ObservableObject {
     /// The full ordered mount set for the workspace under the current policy,
     /// capped at the sbx mount limit. Logs any folders dropped by the cap.
     func resolvedMounts() -> [MountSpec] {
-        let (mounts, dropped) = workspace.policy.resolved(home: home, root: workspace.rootURL, claudeHome: claudeHome)
+        let (mounts, dropped) = workspace.policy.resolved(home: home, root: workspace.rootURL,
+                                                          claudeHome: claudeHome(of: .sandbox))
         if !dropped.isEmpty {
             let names = dropped.map { $0.path.lastPathComponent }.joined(separator: ", ")
             Log.info(.workspace, "mount limit (\(MountPolicy.mountLimit)) reached — dropped \(dropped.count): \(names)")
@@ -719,7 +738,7 @@ final class WorkspaceController: ObservableObject {
     func kits(for agent: AgentKind, from refs: [String]) -> [String] {
         let kept = KitStore.kits(refs, for: agent)
         let skipped = refs.filter { !kept.contains($0) }
-        let note = "\(agent.rawValue) sandbox: skipping kit(s) made for another agent or for sbx's older kit format: "
+        let note = "\(agent.rawValue) sandbox: skipping kit(s) made for another agent, for sbx's older kit format, or already in another of its kits: "
             + skipped.joined(separator: ", ")
         // Asked every few seconds (the create signature): said once.
         if !skipped.isEmpty, Self.loggedSkips.insert(note).inserted { Log.info(.workspace, note) }
@@ -757,38 +776,192 @@ final class WorkspaceController: ObservableObject {
     /// The Chats window (`ChatsHome`): chats each in a folder of their own.
     var isChats: Bool { ChatsHome.isChats(workspace.rootURL) }
 
-    /// Where this workspace's agents run: its sandbox, or this Mac (no sbx).
-    /// The Chats window's always on this Mac.
-    var runner: AgentRunner { isChats ? .mac : config.runner ?? .sandbox }
-    var runsOnMac: Bool { runner == .mac }
-    /// Posted when a folder's runner changes (object: its standardized path):
-    /// every window on it shows the new one.
-    static let runnerChanged = Notification.Name("SandshellRunnerChanged")
+    // MARK: Sections (an account in one place)
 
-    /// Run this workspace's agents in its sandbox or on this Mac. Chats
-    /// already open keep running where they are until they're restarted.
-    func setRunner(_ runner: AgentRunner) {
-        guard runner != self.runner, !isChats else { return }
+    /// The folder's sections, in the sidebar's order: an account's sandbox and
+    /// Mac ones together. Any place a session runs has one, listed or not.
+    var places: [AgentPlace] {
+        if isChats {   // always this Mac
+            return (config.places + state.sessions.map(place(of:))).filter(\.isMac).uniqued()
+        }
+        let all = (config.places + state.sessions.map(place(of:))).uniqued()
+        let titles = all.map { accountTitle($0) }
+        return titles.uniqued().flatMap { title in zip(all, titles).filter { $0.1 == title }.map(\.0) }
+    }
+
+    /// Where a session runs, and as whom (not recorded yet: the folder's own).
+    func place(of session: Session) -> AgentPlace { session.place ?? defaultPlace }
+
+    /// The section new sessions start in when no session is picked.
+    var defaultPlace: AgentPlace {
+        guard isChats, !config.defaultPlace.isMac else { return config.defaultPlace }
+        return config.sections?.first(where: \.isMac) ?? .mac
+    }
+
+    /// An account picked in the sidebar that has no sessions yet; picking a
+    /// session goes back to its own.
+    var pickedPlace: AgentPlace?
+
+    /// The section ⌘N and the like start in: the picked session's.
+    var currentPlace: AgentPlace {
+        if let pickedPlace, places.contains(pickedPlace) { return pickedPlace }
+        if case .session(let id) = selection, let s = session(id: id) { return place(of: s) }
+        return defaultPlace
+    }
+
+    func runsOnMac(_ session: Session) -> Bool { place(of: session).isMac }
+
+    /// Whether the folder has a section on this Mac, or one in its sandbox.
+    func uses(_ runner: AgentRunner) -> Bool { places.contains { $0.runner == runner } }
+
+    /// The account a section's heading names.
+    func accountTitle(_ place: AgentPlace) -> AccountTitle {
+        ClaudeAccounts.title(of: place, sandbox: containerName(for: .claude),
+                             email: place.isMac ? ClaudeAccounts.email(place.account, home: home) : nil)
+    }
+
+    /// The section for what's asked to run on this Mac, or in a sandbox (a
+    /// link, Shortcuts, ⌥↩ in the Open palette).
+    func place(in runner: AgentRunner) -> AgentPlace {
+        guard !isChats, defaultPlace.runner != runner else { return defaultPlace }
+        return places.first { $0.runner == runner } ?? AgentPlace(runner: runner)
+    }
+
+    /// The agent whose sandbox the sandbox section speaks for: the picked
+    /// session's, else the primary agent's (or one its sessions use).
+    var sandboxAgent: AgentKind {
+        if case .session(let id) = selection, let s = session(id: id), !runsOnMac(s) { return s.containerAgentKind }
+        let used = sessions(in: .sandbox).map(\.containerAgentKind)
+        return used.contains(workspace.primaryAgent) ? workspace.primaryAgent : used.first ?? workspace.primaryAgent
+    }
+
+    /// Where new sessions start: the folder's sandbox, or this Mac.
+    var opensIn: AgentRunner { defaultPlace.runner }
+
+    /// Start new sessions in the sandbox or on this Mac from now on, when no
+    /// session is picked. The ones there are stay where they run.
+    func setOpensIn(_ runner: AgentRunner) {
+        guard runner != opensIn, !isChats else { return }
+        // Any session not recorded yet goes by the place the folder had.
+        if state.recordPlaces(defaultPlace) { writeState() }
+        let had = config.places, usedSandbox = uses(.sandbox)
         config.runner = runner == .sandbox ? nil : runner
+        config.sections = (had + [config.defaultPlace]).uniqued()
         saveConfig()
-        objectWillChange.send()
-        Log.info(.workspace, "runner → \(runner.rawValue)")
-        NotificationCenter.default.post(name: Self.runnerChanged, object: workspace.rootURL.standardizedFileURL.path)
-        if runner == .sandbox { openPrimaryContainer() }
+        revision += 1
+        if !usedSandbox { firstSandboxSection() }
+        Log.info(.workspace, "new sessions start in → \(runner.rawValue)")
+    }
+
+    /// Add a section (or leave one that's there already).
+    func addSection(_ place: AgentPlace) {
+        guard !config.places.contains(place) else { return }
+        if let account = place.account { ClaudeAccounts.make(account, home: home) }
+        let usedSandbox = uses(.sandbox)
+        config.sections = config.places + [place]
+        saveConfig()
+        revision += 1
+        if !usedSandbox { firstSandboxSection() }
+        Log.info(.workspace, "added section: \(place.runner.rawValue)\(place.account.map { " (\($0))" } ?? "")")
+    }
+
+    /// The folder has a sandbox section now: attach to its sandbox, if it was
+    /// made already, as opening the window would have.
+    private func firstSandboxSection() {
+        guard !AppDelegate.isHostingTests else { return }
+        openPrimaryContainer()
+    }
+
+    /// Remove a section and close its sessions (undo puts those back, and it
+    /// with them). Its sandbox, its account and their conversations stay. The
+    /// last one can't be removed.
+    func removeSection(_ place: AgentPlace) {
+        let left = places.filter { $0 != place }
+        guard let first = left.first else { return }
+        let wasDefault = defaultPlace == place
+        closeSessions(sessions(in: place).map(\.id))
+        config.sections = left
+        if wasDefault { config.runner = first.runner == .sandbox ? nil : first.runner }
+        saveConfig()
+        revision += 1
+        Log.info(.workspace, "removed section: \(place.runner.rawValue)\(place.account.map { " (\($0))" } ?? "")")
+    }
+
+    /// The sessions a section lists.
+    func sessions(in place: AgentPlace) -> [Session] { sessions.filter { self.place(of: $0) == place } }
+
+    /// Whether `agent` can run in `place`: anything in a sandbox, and on this
+    /// Mac what it can run there.
+    nonisolated static func canRun(_ agent: AgentKind, chat: Bool, in place: AgentPlace) -> Bool {
+        !place.isMac || (chat ? MacAgent.supports(agent) : agent.isBuiltin)
+    }
+
+    /// The other sections a session could continue in: the folder's, and —
+    /// with none in the other place yet — that place's plain one.
+    func moveTargets(_ session: Session) -> [AgentPlace] {
+        let here = place(of: session)
+        var all = places
+        if !isChats {
+            for plain in [AgentPlace.sandbox, .mac] where !all.contains(where: { $0.runner == plain.runner }) { all.append(plain) }
+        }
+        return all.filter { target in
+            guard target != here, Self.canRun(session.agent, chat: session.isChat, in: target) else { return false }
+            // Only Claude has accounts here: another agent would move to the same thing.
+            return session.agent == .claude || target.runner != here.runner
+        }
+    }
+
+    /// Put a session in another section, with its conversation. The window
+    /// has ended its agent here; the next launch is there.
+    /// `leftover`: another tag its processes carry (a chat begun on a warm spare).
+    func move(_ id: UUID, to place: AgentPlace, leftover: String? = nil) {
+        guard let session = session(id: id), moveTargets(session).contains(place),
+              let index = state.sessions.firstIndex(where: { $0.id == id }) else { return }
+        let from = self.place(of: session)
+        // Where its Claude keeps conversations changes: the next launch takes this one along.
+        let kept = session.transcriptPlace ?? from
+        state.sessions[index].transcriptPlace = claudeHome(of: kept) == claudeHome(of: place) ? nil : kept
+        state.sessions[index].place = place
+        // Both listed: the one it left may be empty now, and stays till it's removed.
+        config.sections = (config.places + [from, place]).uniqued()
+        saveConfig()
+        Log.info(.workspace, "moved “\(displayName(of: session))” from \(from.runner.rawValue) to \(place.runner.rawValue)")
+        // A turn left running in the sandbox would write to the same
+        // conversation: the next launch waits for it to end.
+        let agent = session.containerAgentKind
+        if !from.isMac, containerPhases[agent] == .running {
+            let container = containerName(for: agent)
+            leaving[id] = Task { [weak self] in
+                for match in ["SANDSHELL_SESSION=\(id.uuidString)", leftover].compactMap(\.self) {
+                    await SbxClient.reapSessionProcessesAndWait(container: container, match: match)
+                }
+                self?.leaving[id] = nil
+            }
+        }
+        saveState()
     }
 
     // MARK: - Claude account
 
-    /// The workspace's own Claude account (nil: this Mac's `~/.claude`).
+    /// The Claude account this folder's sandboxes mount (nil: this Mac's `~/.claude`).
     var claudeAccount: String? { config.claudeAccount }
 
-    /// The folder standing for `$HOME` in Claude's paths for this workspace's
-    /// sandboxes: this Mac's home, or its own account's folder.
-    var claudeHome: URL { ClaudeAccounts.claudeHome(config.claudeAccount, home: home) }
+    /// A section's Claude account: the Mac one it's for, or the sandboxes'.
+    func claudeAccount(of place: AgentPlace) -> String? { place.isMac ? place.account : config.claudeAccount }
 
-    /// What a session of `agent` launches with as home: Claude's sandbox (its
-    /// chats, terminals and shells) gets the workspace's Claude account.
-    func launchHome(for agent: AgentKind) -> URL { agent == .codex || agent == .gemini ? home : claudeHome }
+    /// The folder standing for `$HOME` in Claude's paths in a section: this
+    /// Mac's home, or its account's folder.
+    func claudeHome(of place: AgentPlace) -> URL { ClaudeAccounts.claudeHome(claudeAccount(of: place), home: home) }
+
+    /// Where a session's Claude conversation is now.
+    func conversationHome(of session: Session) -> URL { claudeHome(of: session.transcriptPlace ?? place(of: session)) }
+
+    /// What a session launches `agent` with as home (nil: its own): Claude's
+    /// gets its section's account.
+    func launchHome(for session: Session, agent: AgentKind? = nil) -> URL {
+        let agent = agent ?? session.agent
+        return agent == .codex || agent == .gemini ? home : claudeHome(of: place(of: session))
+    }
 
     /// Use `account`'s folder for Claude in this workspace's sandboxes (nil:
     /// this Mac's). Takes effect at the next rebuild (its mounts change).
@@ -796,6 +969,8 @@ final class WorkspaceController: ObservableObject {
         let account = account.flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
         guard account != config.claudeAccount else { return }
         if let account { ClaudeAccounts.make(account, home: home) }
+        // (Without sections listed, a folder on this Mac would read it back as that section's.)
+        if config.sections == nil { config.sections = config.places }
         config.claudeAccount = account
         saveConfig()
         objectWillChange.send()
@@ -998,7 +1173,7 @@ final class WorkspaceController: ObservableObject {
     /// doesn't exist yet waits for the first session that needs it — building
     /// it (an image pull, kits) is too slow to do before anyone asked.
     func openPrimaryContainer() {
-        guard !runsOnMac else { return }
+        guard uses(.sandbox) else { return }
         bringUpIfMade(workspace.primaryAgent, onMismatch: .prompt)
     }
 
@@ -1043,11 +1218,11 @@ final class WorkspaceController: ObservableObject {
 
     func refreshSubagents() async {
         var targets: [(UUID, URL, [String: BackgroundTask.State], Date?)] = []
-        for session in state.sessions where session.agent == .claude {
+        for session in sessions where session.agent == .claude {
             // Looked up each time (a stat): a folder rename moves conversations.
             guard let tid = session.transcriptID,
                   let url = TranscriptReader.transcriptURL(agent: .claude, workdir: session.conversationWorkdir,
-                                                           home: home, id: tid) else { continue }
+                                                           home: conversationHome(of: session), id: tid) else { continue }
             let known = Dictionary((backgroundTasks[session.id] ?? []).filter { $0.kind == .agent }.map { ($0.id, $0.state) },
                                    uniquingKeysWith: { a, _ in a })
             // A foreground subagent runs while the turn that started it does (set only while working).
@@ -1119,12 +1294,6 @@ final class WorkspaceController: ObservableObject {
         case rebuild   // rebuild without asking (user already chose Apply)
     }
 
-    /// Create the agent's container if absent; attach if present and its mounts
-    /// are unchanged; otherwise prompt and rebuild. Fire-and-forget.
-    func ensureContainer(for agent: AgentKind) {
-        runAction { @MainActor in try await self.bringUpContainer(for: agent, onMismatch: .prompt) }
-    }
-
     /// Rebuild the agent's container to match the current policy without asking
     /// (the caller, e.g. Settings ▸ Apply & Rebuild, already confirmed).
     func rebuildContainer(for agent: AgentKind, force: Bool = false) {
@@ -1157,7 +1326,7 @@ final class WorkspaceController: ObservableObject {
 
     /// In-flight bring-ups by container name, across every window: sbx names are
     /// global, and the windows on one folder share its sandboxes. Opening a
-    /// workspace (startup `ensureContainer`) and launching its selected session
+    /// workspace (startup `openPrimaryContainer`) and launching its selected session
     /// (`ensureContainerReady`) — or two windows on one folder — bring the same
     /// container up at once; without this each saw "no sandbox" and ran its own
     /// `sbx create`, or each rebuilt it (one removing what the other was making).
@@ -1281,7 +1450,13 @@ final class WorkspaceController: ObservableObject {
             return try await performBringUp(for: agent, onMismatch: .rebuild, force: true)
         }
         await learnKitRequirements(refs)
-        let refs = kits(for: agent, from: refs)
+        // Beside the kits it has: one of those may bring the same already (beads, in berg's).
+        let previous = kits(for: agent, from: previousKits), wanted = kits(for: agent, from: previousKits + refs)
+        // One it has would now be brought twice (berg added beside beads): only a rebuild drops it.
+        guard Set(previous).isSubset(of: wanted) else {
+            return try await performBringUp(for: agent, onMismatch: .rebuild, force: true)
+        }
+        let refs = refs.filter(wanted.contains)
         guard !refs.isEmpty else {
             // None of them is for this agent's sandbox: it's already as configured.
             recordSignature(configSignature(mounts: mounts, kits: resolvedKits(), agent: agent), for: name)
@@ -1699,9 +1874,7 @@ struct SessionActivityTransition: Equatable {
 struct SessionRuntime: Equatable {
     var status: SessionStatus = .ready
     var workingSince: Date?
-    /// Snapshot work time (updated by reportActivity; use liveWorkSeconds for display).
-    var workSeconds: TimeInterval = 0
-    /// Total of fully-completed working bursts; current burst adds on top.
+    /// Total of fully-completed working bursts; the current one adds on top (`liveWorkSeconds`).
     var workSecondsCompleted: TimeInterval = 0
     /// When the agent last wrote to its transcript (drives "2m ago").
     var lastActivityAt: Date?
@@ -1772,6 +1945,9 @@ extension WorkspaceController {
     /// The workspace root folder row (always present).
     var rootFolder: Folder? { state.folders.first { $0.isRoot } }
 
+    /// The folder's sessions, in every section.
+    var sessions: [Session] { state.sessions }
+
     /// Sessions of a folder in display order.
     func sessions(in folderID: UUID) -> [Session] {
         state.sessions.filter { $0.folderID == folderID }.sorted { $0.order < $1.order }
@@ -1792,14 +1968,15 @@ extension WorkspaceController {
 
     /// The design session whose board is `folder`.
     func designSession(forBoard folder: URL) -> UUID? {
-        state.sessions.first { boardFolder(of: $0)?.standardizedFileURL == folder.standardizedFileURL }?.id
+        let board = relativeBoard(folder)
+        return sessions.first { $0.boards.contains(board) }?.id
     }
 
     /// A turn is running here, or a background task is.
     /// Only sessions still on the list: a closed one's runtime and tasks may
     /// not have heard it stop.
     var isAgentWorking: Bool {
-        let open = Set(state.sessions.map(\.id))
+        let open = Set(sessions.map(\.id))
         return runtimes.contains { open.contains($0.key) && SessionRowStatus.state(of: $0.value) == .working }
             || backgroundTasks.contains { open.contains($0.key) && $0.value.contains(where: \.isRunning) }
     }
@@ -1849,9 +2026,23 @@ extension WorkspaceController {
     /// The tail of a background command's output file, read inside its sandbox.
     func backgroundOutput(_ sessionID: UUID, _ task: BackgroundTask) async -> String? {
         guard let path = task.outputPath, let session = session(id: sessionID) else { return nil }
+        if runsOnMac(session) { return await Self.tail(ofFile: path) }
         let name = containerName(for: session.containerAgentKind)
         guard let text = try? await SbxClient.shared.readFile(inSandbox: name, path: path) else { return nil }
         return text.count > 6000 ? "…" + String(text.suffix(6000)) : text
+    }
+
+    /// The last of a text file on this Mac (nil: it can't be read).
+    nonisolated static func tail(ofFile path: String, characters: Int = 6000) async -> String? {
+        await Task.detached(priority: .userInitiated) {
+            guard let file = FileHandle(forReadingAtPath: path) else { return nil }
+            defer { try? file.close() }
+            let start = ((try? file.seekToEnd()) ?? 0).subtractingReportingOverflow(UInt64(characters * 4))
+            let from = start.overflow ? 0 : start.partialValue
+            guard (try? file.seek(toOffset: from)) != nil, let data = try? file.readToEnd() ?? Data() else { return nil }
+            let text = String(decoding: data, as: UTF8.self)
+            return from > 0 || text.count > characters ? "…" + String(text.suffix(characters)) : text
+        }.value
     }
 
     /// A background task finished while the user was elsewhere: the row gets
@@ -1916,9 +2107,9 @@ extension WorkspaceController {
         if session(id: id)?.isRemote != false { RemoteHub.shared.setNeedsRefresh() }
         // A live terminal means sbx exec succeeded → container is running.
         // (The sandbox it runs in: a shell in Claude's sandbox is Claude's.)
-        if live, let kind = session(id: id)?.containerAgentKind,
-           containerPhases[kind]?.isBuilding != true {
-            containerPhases[kind] = .running
+        if live, let session = session(id: id), !runsOnMac(session),
+           containerPhases[session.containerAgentKind]?.isBuilding != true {
+            containerPhases[session.containerAgentKind] = .running
         }
     }
 
@@ -1935,8 +2126,6 @@ extension WorkspaceController {
             rt.isUnread = false  // clear dot while actively working; re-flags on completion
             if rt.workingSince == nil { rt.workingSince = now }
             rt.status = .working
-            // Accumulate: completed bursts + elapsed in this burst.
-            rt.workSeconds = rt.workSecondsCompleted + now.timeIntervalSince(rt.workingSince ?? now)
             // Claude titles a conversation early in its first turn, and a
             // first turn can run long (messages sent meanwhile join it): look
             // for the title while it works too, not only when it ends.
@@ -1949,7 +2138,6 @@ extension WorkspaceController {
             if rt.status == .working, let since = rt.workingSince {
                 // Bank the completed burst so the next one adds on top.
                 rt.workSecondsCompleted += now.timeIntervalSince(since)
-                rt.workSeconds = rt.workSecondsCompleted
             }
             rt.status = .ready
             rt.workingSince = nil
@@ -1966,7 +2154,7 @@ extension WorkspaceController {
         }
         if runtimes[id] != rt { runtimes[id] = rt }   // publish only on change
         return SessionActivityTransition(finishedWork: wasWorking && !working,
-                                         workSeconds: rt.workSeconds)
+                                         workSeconds: rt.liveWorkSeconds(at: now))
     }
 
     /// All sessions, most-recently-active first, each followed by its forks —
@@ -1986,7 +2174,7 @@ extension WorkspaceController {
     /// their group's top session.
     var sessionOrder: [SessionOrder.Entry] {
         // Whatever needs the person first, then what's working, then by activity.
-        SessionOrder.arrange(state.sessions, lastActivity: sortKey,
+        SessionOrder.arrange(sessions, lastActivity: sortKey,
                              rank: { [runtimes] in SessionRowStatus.rank(runtimes[$0.id]) })
     }
 
@@ -2164,9 +2352,12 @@ extension WorkspaceController {
         // cwd it started in: its next launch takes that one (`settleConversation`).
         let workdirs = Set((state.sessions + recentlyClosed).map(\.workdir) + [src.path])
         let running = runningSessionIDs()
-        TranscriptReader.moveClaudeProjects(workdirs.compactMap { from in
-            Session.workdir(from, movedFrom: src.path, to: dst.path).map { (from, $0) }
-        }, home: home, keeping: Set(state.sessions.filter { running.contains($0.id) }.compactMap(\.transcriptID)))
+        // (In every account's folder a section here keeps them in.)
+        for claudeHome in ((state.sessions + recentlyClosed).map(conversationHome(of:)) + [home]).uniqued() {
+            TranscriptReader.moveClaudeProjects(workdirs.compactMap { from in
+                Session.workdir(from, movedFrom: src.path, to: dst.path).map { (from, $0) }
+            }, home: claudeHome, keeping: Set(state.sessions.filter { running.contains($0.id) }.compactMap(\.transcriptID)))
+        }
         // Rows nested in it, and sessions working in it or below, follow it.
         state.moveFolder(id, to: newRelative, root: workspace.rootURL, running: running)
         for i in recentlyClosed.indices {
@@ -2184,17 +2375,22 @@ extension WorkspaceController {
         })
     }
 
-    /// A session about to launch whose folder moved while it last ran: its
-    /// agent filed the conversation under the old cwd. It starts in the new
-    /// one now, so take the conversation there first (or resuming finds nothing).
+    /// A session about to launch whose folder moved while it last ran (its
+    /// agent filed the conversation under the old cwd), or which moved to
+    /// another account's section: it starts in the new one now, so take the
+    /// conversation there first (or resuming finds nothing).
     func settleConversation(_ id: UUID) {
         guard let idx = state.sessions.firstIndex(where: { $0.id == id }),
-              let from = state.sessions[idx].transcriptWorkdir else { return }
+              state.sessions[idx].transcriptWorkdir != nil || state.sessions[idx].transcriptPlace != nil else { return }
         let session = state.sessions[idx]
         if let tid = session.transcriptID {
-            TranscriptReader.moveClaudeConversation(tid, from: from, to: session.workdir, home: home)
+            // (One that couldn't be moved is still there: the next launch tries again.)
+            guard TranscriptReader.moveClaudeConversation(
+                tid, from: session.conversationWorkdir, to: session.workdir,
+                home: conversationHome(of: session), toHome: claudeHome(of: place(of: session))) else { return }
         }
         state.sessions[idx].transcriptWorkdir = nil
+        state.sessions[idx].transcriptPlace = nil
         saveState()
     }
 
@@ -2262,16 +2458,17 @@ extension WorkspaceController {
     /// `makeWorkdir`: a new session's own folder (the Chats window's scratch
     /// folder), made only when a new one is (not when a pristine one is reused).
     func addSession(folderID: UUID, agent: AgentKind, name: String? = nil,
-                    containerAgent: AgentKind? = nil, chat: Bool = false,
+                    containerAgent: AgentKind? = nil, chat: Bool = false, place asked: AgentPlace? = nil,
                     makeWorkdir: (() -> String?)? = nil) -> Session? {
         guard let folder = folder(id: folderID) else { return nil }
+        let place = asked ?? self.place(for: agent, chat: chat)
         // Normalize away a no-op override so it doesn't split reuse buckets.
         let override = (containerAgent == agent) ? nil : containerAgent
         let defaultName = Self.defaultSessionName(for: agent, containerAgent: override)
         let defaultNames: Set = [defaultName, Self.legacyDefaultSessionName(for: agent, containerAgent: override)]
         if name == nil,
            let index = state.sessions.firstIndex(where: {
-               $0.folderID == folderID && $0.agent == agent
+               $0.folderID == folderID && $0.agent == agent && self.place(of: $0) == place
                    && $0.containerAgent == override && defaultNames.contains($0.name) && $0.isChat == chat
                    // (Prompts no longer rename it: nothing asked, not a fork.)
                    && $0.firstPrompt == nil && $0.generatedName == nil && !$0.isFork
@@ -2286,7 +2483,7 @@ extension WorkspaceController {
             }
             return state.sessions[index]
         }
-        let session = Session(
+        var session = Session(
             folderID: folderID,
             agent: agent,
             name: name ?? defaultName,
@@ -2294,10 +2491,19 @@ extension WorkspaceController {
             workdir: makeWorkdir?() ?? workdir(for: folder),
             containerAgent: override,
             isChat: chat)
+        session.place = place
         SbxClient.sessionCreated(session.id)
         state.sessions.append(session)
+        addSection(place)
         saveState()
         return session
+    }
+
+    /// Where a new session goes: the picked one's section, or — when `agent`
+    /// can't run there (a Codex chat on this Mac) — the sandbox.
+    func place(for agent: AgentKind, chat: Bool) -> AgentPlace {
+        let place = currentPlace
+        return isChats || Self.canRun(agent, chat: chat, in: place) ? place : .sandbox
     }
 
     /// ⌘N: new session in the current context. Same folder + same agent as the
@@ -2314,8 +2520,11 @@ extension WorkspaceController {
             folderID = first.id; agent = primaryAgent
         }
         setFolder(folderID, expanded: true)
-        // Chat is the default for agents that have one; the pane's switch flips it.
+        // Chat is the default for agents that have one; the pane's switch flips
+        // it. (On this Mac only Claude chats: another agent stays a terminal there.)
+        let here = currentPlace
         let chat = containerAgent == nil && SbxCommand.supportsACP(agent)
+            && (Self.canRun(agent, chat: true, in: here) || !Self.canRun(agent, chat: false, in: here))
         guard let s = addSession(folderID: folderID, agent: agent,
                                  containerAgent: containerAgent, chat: chat, makeWorkdir: newChatsWorkdir) else { return nil }
         selection = .session(s.id)
@@ -2329,7 +2538,7 @@ extension WorkspaceController {
     func forkChat(_ id: UUID, upTo replyText: String) -> Session? {
         guard let source = session(id: id), source.agent == .claude, let tid = source.transcriptID,
               let url = TranscriptReader.transcriptURL(agent: .claude, workdir: source.conversationWorkdir,
-                                                       home: home, id: tid),
+                                                       home: conversationHome(of: source), id: tid),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
         let newID = UUID().uuidString.lowercased()
         guard let copy = ClaudeTranscriptTail.fork(text, upTo: replyText, newID: newID) else { return nil }
@@ -2337,7 +2546,7 @@ extension WorkspaceController {
         // where the source's conversation is (a session in a subdirectory, or
         // one that ran on while its folder moved).
         guard let folder = folder(id: source.folderID) else { return nil }
-        let forkFolder = TranscriptReader.claudeProjectFolder(for: workdir(for: folder), home: home)
+        let forkFolder = TranscriptReader.claudeProjectFolder(for: workdir(for: folder), home: claudeHome(of: place(of: source)))
         let forkURL = forkFolder.appending(path: "\(newID).jsonl")
         guard (try? FileManager.default.createDirectory(at: forkFolder, withIntermediateDirectories: true)) != nil,
               (try? copy.text.write(to: forkURL, atomically: true, encoding: .utf8)) != nil else { return nil }
@@ -2347,6 +2556,7 @@ extension WorkspaceController {
         var fork = Session.fork(of: source, name: "Fork of \(sourceName)", order: nextSessionOrder(in: source.folderID),
                                 workdir: workdir(for: folder), at: .now)
         fork.transcriptID = newID
+        fork.place = place(of: source)
         state.sessions.append(fork)
         saveState()
         selection = .session(fork.id)
@@ -2358,7 +2568,7 @@ extension WorkspaceController {
     /// the selected session's folder (else the first folder), selected right
     /// away. The chat runs in that agent's own sandbox.
     @discardableResult
-    func newChatInCurrentContext(agent: AgentKind = .claude) -> Session? {
+    func newChatInCurrentContext(agent: AgentKind = .claude, place: AgentPlace? = nil) -> Session? {
         guard SbxCommand.supportsACP(agent) else { return nil }
         let folderID: UUID
         if case .session(let id) = selection, let s = session(id: id) {
@@ -2368,14 +2578,14 @@ extension WorkspaceController {
         } else {
             return nil
         }
-        guard let s = addSession(folderID: folderID, agent: agent, chat: true, makeWorkdir: newChatsWorkdir) else { return nil }
+        guard let s = addSession(folderID: folderID, agent: agent, chat: true, place: place, makeWorkdir: newChatsWorkdir) else { return nil }
         selection = .session(s.id)
         return s
     }
 
     /// In the Chats window, a new session's folder: a scratch folder of its own
     /// (nil elsewhere: its folder's).
-    private var newChatsWorkdir: (() -> String?)? {
+    var newChatsWorkdir: (() -> String?)? {
         guard isChats else { return nil }
         return { ChatsHome.makeScratchFolder().map(SetupWizardView.plainPath) }
     }
@@ -2383,7 +2593,7 @@ extension WorkspaceController {
     /// A design session: a Claude chat with a new Canvas board of its own
     /// (`Session.board`), which opens beside it. Nil without a folder.
     @discardableResult
-    func newDesignSession() -> Session? {
+    func newDesignSession(place: AgentPlace? = nil) -> Session? {
         let folderID: UUID
         if case .session(let id) = selection, let s = session(id: id) {
             folderID = s.folderID
@@ -2399,25 +2609,29 @@ extension WorkspaceController {
             lastError = "Couldn’t make a board in .sandshell/canvas: \(error.localizedDescription)"
             return nil
         }
-        guard var s = addSession(folderID: folderID, agent: .claude, name: "New Design", chat: true),
+        guard var s = addSession(folderID: folderID, agent: .claude, name: "New Design", chat: true, place: place),
               let index = state.sessions.firstIndex(where: { $0.id == s.id }) else { return nil }
         s.board = relative
         s.designColor = nextDesignColor()
-        state.sessions[index].board = s.board
+        state.sessions[index].board = relative
         state.sessions[index].designColor = s.designColor
         saveState()
         selection = .session(s.id)
         return s
     }
 
+    /// The board a session has with nothing on it yet.
+    func blankBoard(of id: UUID) -> URL? {
+        session(id: id)?.boards.last(where: isEmptyBoard).flatMap(boardFolder)
+    }
+
     /// Give a session a board of its own; its folder. Nil if one couldn't be made.
-    func addBoard(to id: UUID) -> URL? {
-        guard let index = state.sessions.firstIndex(where: { $0.id == id }) else { return nil }
+    /// `besides`: the blank one it has stays.
+    func addBoard(to id: UUID, besidesBlank besides: Bool = false) -> URL? {
+        guard state.sessions.contains(where: { $0.id == id }) else { return nil }
         do {
-            let made = try CanvasBoard.create(root: rootURL)
-            state.sessions[index].board = made.relative
-            state.sessions[index].designColor = nextDesignColor()
-            state.sessions[index].boardHidden = false
+            let made = try CanvasBoard.create(root: rootURL, session: id)
+            own(made.relative, by: id, besidesBlank: besides)
             saveState()
             return made.folder
         } catch {
@@ -2426,21 +2640,158 @@ extension WorkspaceController {
         }
     }
 
-    /// Make a board the chat already drew on (`folder`, in this workspace's
-    /// `.sandshell/canvas`) its own. False if it's another session's.
-    func adoptBoard(_ folder: URL, for id: UUID) -> Bool {
-        guard let index = state.sessions.firstIndex(where: { $0.id == id }),
+    /// Make a board the chat drew on (`folder`, in this workspace's
+    /// `.sandshell/canvas`) one of its own. False if it's another session's.
+    /// `quietly`: a chat with no canvas open yet gets its row, not a pane.
+    func adoptBoard(_ folder: URL, for id: UUID, quietly: Bool = false) -> Bool {
+        guard state.sessions.contains(where: { $0.id == id }),
               designSession(forBoard: folder).map({ $0 == id }) ?? true else { return false }
-        state.sessions[index].board = ".sandshell/canvas/\(folder.lastPathComponent)"
-        if state.sessions[index].designColor == nil { state.sessions[index].designColor = nextDesignColor() }
-        state.sessions[index].boardHidden = false
+        own(relativeBoard(folder), by: id, quietly: quietly)
         saveState()
         return true
     }
 
+    /// `board` is this session's, after the ones it has; it takes the place
+    /// of one nothing was ever drawn on. The first one is open.
+    private func own(_ board: String, by id: UUID, quietly: Bool = false, besidesBlank: Bool = false) {
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }) else { return }
+        var session = state.sessions[index]
+        guard !session.boards.contains(board) else { return }
+        let empty = besidesBlank ? [] : session.boards.filter { boardFolder($0) == nil || isEmptyBoard($0) }
+        session.boards.removeAll { empty.contains($0) }
+        session.boards.append(board)
+        if let place = session.openCanvases.firstIndex(where: { empty.contains($0.board) }) {
+            session.openCanvases[place] = CanvasRef(board: board)
+            session.openCanvases.removeAll { empty.contains($0.board) }
+        } else if session.boards.count == 1, !(quietly && session.openCanvases.contains { $0.browser != nil }) {
+            if quietly, session.openCanvases.isEmpty { session.boardHidden = true }
+            session.openCanvases.append(CanvasRef(board: board))
+        }
+        if session.designColor == nil { session.designColor = nextDesignColor() }
+        state.sessions[index] = session
+    }
+
+    /// A board's folder as sessions keep it: relative to the workspace root.
+    func relativeBoard(_ folder: URL) -> String { ".sandshell/canvas/\(folder.lastPathComponent)" }
+
+    // MARK: A chat's canvases
+
+    /// The canvases to show beside a chat now (none while they're put away),
+    /// but for boards that are gone.
+    func shownCanvases(of id: UUID) -> [CanvasRef] {
+        guard let session = session(id: id), !session.boardHidden else { return [] }
+        return session.openCanvases.filter { ref in
+            if let browser = ref.browser { browsers[id]?.contains { $0.id == browser } == true } else { boardFolder(ref.board) != nil }
+        }
+    }
+
+    /// The color that ties a chat to what's beside it: its design color, which
+    /// a chat with a browser gets too.
+    func pairTint(of session: Session) -> DesignColor? {
+        session.designTint ?? (browsers[session.id]?.isEmpty == false ? session.designColor ?? .fallback(for: session.id) : nil)
+    }
+
+    /// The folder's browsers changed (`BrowserHub`). One that closed goes from
+    /// beside its chat.
+    func setBrowsers(_ now: [UUID: [BrowserSummary]]) {
+        guard now != browsers else { return }
+        browsers = now
+        for session in state.sessions {
+            let gone = session.openCanvases.filter { ref in ref.browser.map { id in now[session.id]?.contains { $0.id == id } != true } ?? false }
+            for ref in gone { closeCanvas(ref, in: session.id) }
+        }
+    }
+
+    /// Show a browser beside its chat, in place of one open there: a page that
+    /// opens others doesn't add a pane for each.
+    func showBrowser(_ browser: UUID, in id: UUID) {
+        guard browsers[id]?.contains(where: { $0.id == browser }) == true else { return }
+        if session(id: id)?.designColor == nil {
+            let color = nextDesignColor()
+            changeCanvases(of: id) { $0.designColor = color }
+        }
+        let ref = CanvasRef(browser: browser), open = shownCanvases(of: id)
+        guard !open.contains(ref) else { return }
+        if let there = open.last(where: { $0.browser != nil }) { replaceCanvas(there, with: ref, in: id) } else { openCanvas(ref, in: id, alone: false) }
+    }
+
+    /// The canvases listed under a chat: its boards' pages, the last changed
+    /// first, then any not its own it has open, and a board with nothing on
+    /// it yet while that's open.
+    func canvasList(of session: Session) -> [CanvasSummary] {
+        let own = session.boards.flatMap { canvases[$0] ?? [] }
+        let guests = session.openCanvases.filter { !session.boards.contains($0.board) }.compactMap { ref in
+            canvases[ref.board]?.first { $0.ref.matches(ref) }
+        }
+        let blank = session.openCanvases.filter { canvases[$0.board]?.isEmpty == true }.map {
+            CanvasSummary(ref: $0, title: "Canvas", options: 0, chosen: nil, updated: nil)
+        }
+        // Named in an order that holds still (an edit doesn't hand "Home 2" to
+        // the other one), listed with the newest first.
+        let all = own + blank + guests
+        let named = zip(all, all.map(\.title).numbered).map { $0.titled($1) }
+        return named[own.count..<(own.count + blank.count)]
+            + named[..<own.count].sorted { ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast) }
+            + named[(own.count + blank.count)...]
+    }
+
+    /// What an app beside a chat is called: everywhere the same, and no two alike.
+    func appName(_ ref: CanvasRef, of id: UUID) -> String? {
+        if let browser = ref.browser { return browsers[id]?.first { $0.id == browser }?.title }
+        return session(id: id).flatMap { canvasList(of: $0).first { $0.ref.matches(ref) }?.title }
+    }
+
+    /// Show a canvas beside a chat: after the ones open, or (`alone`) instead
+    /// of them.
+    func openCanvas(_ ref: CanvasRef, in id: UUID, alone: Bool) {
+        changeCanvases(of: id) { session in
+            let open = session.boardHidden || alone ? [] : session.openCanvases
+            session.openCanvases = open.contains { $0.matches(ref) } ? open : open + [ref]
+            session.boardHidden = false
+        }
+    }
+
+    /// Take a canvas from beside a chat. Its last one is put away instead, so
+    /// the strip's Design button brings it back.
+    func closeCanvas(_ ref: CanvasRef, in id: UUID) {
+        changeCanvases(of: id) { session in
+            let left = session.openCanvases.filter { !$0.matches(ref) }
+            // (A browser isn't what Design brings back.)
+            if left.isEmpty, session.isDesign { session.boardHidden = true }
+            if !left.isEmpty || !session.isDesign || ref.browser != nil { session.openCanvases = left }
+        }
+    }
+
+    /// One of a chat's open canvases went to another (a link, ⌥⌘]).
+    func replaceCanvas(_ old: CanvasRef, with new: CanvasRef, in id: UUID) {
+        changeCanvases(of: id) { session in
+            guard let i = session.openCanvases.firstIndex(of: old) ?? session.openCanvases.firstIndex(where: { $0.matches(old) })
+            else { return }
+            session.openCanvases[i] = new
+            var seen = Set<CanvasRef>()
+            session.openCanvases.removeAll { !seen.insert($0).inserted }
+            session.boardHidden = false
+        }
+    }
+
+    private func changeCanvases(of id: UUID, _ change: (inout Session) -> Void) {
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }) else { return }
+        var session = state.sessions[index]
+        change(&session)
+        guard session != state.sessions[index] else { return }
+        state.sessions[index] = session
+        saveState()
+    }
+
+    /// A board's canvases, from its board.json (none: empty, or unreadable).
+    private func readCanvases(_ board: String) -> [CanvasSummary] {
+        guard let folder = boardFolder(board), case .success(let loaded) = CanvasBoard.load(folder: folder) else { return [] }
+        return CanvasSummary.list(of: loaded, at: board)
+    }
+
     /// The color a new design session gets: the one fewest others have.
     private func nextDesignColor() -> DesignColor {
-        DesignColor.next(after: state.sessions.compactMap(\.designTint))
+        DesignColor.next(after: state.sessions.compactMap(pairTint))
     }
 
     /// Pick a design session's color (the row's menu).
@@ -2451,45 +2802,68 @@ extension WorkspaceController {
         saveState()
     }
 
-    /// Put a design session's board away, or bring it back (the composer's
-    /// Design chip; closing its pane). Panes follow (`PaneTreeController`).
+    /// Put a chat's canvases away, or bring the same ones back (the strip's
+    /// Design button). Panes follow (`PaneTreeController`).
+    /// "Hide Apps", or "Show Apps" while a chat's canvases and browsers are
+    /// away (nil: it has none).
+    func appsTitle(of id: UUID) -> String? {
+        guard let session = session(id: id) else { return nil }
+        if !shownCanvases(of: id).isEmpty { return "Hide Apps" }
+        return session.isDesign || !session.openCanvases.isEmpty || browsers[id]?.isEmpty == false ? "Show Apps" : nil
+    }
+
     func setBoardHidden(_ id: UUID, _ hidden: Bool) {
-        guard let index = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[index].isDesign,
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }),
+              state.sessions[index].isDesign || !state.sessions[index].openCanvases.isEmpty,
               state.sessions[index].boardHidden != hidden else { return }
         state.sessions[index].boardHidden = hidden
         saveState()
     }
 
-    /// Watch every design session's board: a write there is the agent drawing.
+    /// Watch every chat's boards: a write there is the agent drawing, and may
+    /// change what canvases there are.
     private func watchBoards() {
         guard !isClosed else { return }
-        let boards = Set(state.sessions.compactMap(\.board))
+        let boards = Set(state.sessions.flatMap { $0.boards + $0.openCanvases.filter { $0.browser == nil }.map(\.board) })
+        var read = canvases
+        defer { if read != canvases { canvases = read } }
         for gone in boardWatchers.keys where !boards.contains(gone) {
             boardWatchers.removeValue(forKey: gone)?.stop()
             boardWrites[gone] = nil
+            read[gone] = nil
         }
         for board in boards where boardWatchers[board] == nil {
             let path = rootURL.appending(path: board, directoryHint: .isDirectory).path(percentEncoded: false)
             guard FileManager.default.fileExists(atPath: path) else { continue }
+            read[board] = readCanvases(board)
             boardWatchers[board] = FileWatcher(path: path, latency: 0.3) { [weak self] in
-                self?.boardWrites[board] = .now
-                self?.updateDrawing()
+                guard let self else { return }
+                self.boardWrites[board] = .now
+                // Half written: what there was stays, until it reads again.
+                let now = self.readCanvases(board)
+                if !now.isEmpty || self.isEmptyBoard(board), now != self.canvases[board] { self.canvases[board] = now }
+                self.updateDrawing()
             }
         }
     }
 
     /// Who's drawing now (`isDrawing`), for the marks and seams.
     private func updateDrawing(at now: Date = .now) {
-        var drawing = Set<UUID>()
+        var drawing = Set<UUID>(), drawn = Set<CanvasRef>()
         for s in state.sessions {
-            guard let board = s.board, let written = boardWrites[board] else { continue }
             let rt = runtimes[s.id]
             let working = rt.map { SessionRowStatus.state(of: $0) == .working } ?? false
-            if Self.isDrawing(written: written, workingSince: rt?.workingSince, working: working, now: now) {
+            for board in s.boards {
+                guard let written = boardWrites[board],
+                      Self.isDrawing(written: written, workingSince: rt?.workingSince, working: working, now: now) else { continue }
                 drawing.insert(s.id)
+                // The page whose files changed last is the one being drawn.
+                let latest = canvases[board]?.max { ($0.updated ?? .distantPast) < ($1.updated ?? .distantPast) }
+                if let latest { drawn.insert(latest.ref) }
             }
         }
         if drawing != drawingSessions { drawingSessions = drawing }
+        if drawn != drawingCanvases { drawingCanvases = drawn }
         // Old writes no one is drawing from: stop ticking for them.
         boardWrites = boardWrites.filter { now.timeIntervalSince($0.value) < Self.drawingWindow }
     }
@@ -2507,11 +2881,19 @@ extension WorkspaceController {
     }
 
     /// A session's board folder (nil without one, or with one that's gone).
-    func boardFolder(of session: Session) -> URL? {
-        guard let board = session.board else { return nil }
+    func boardFolder(of session: Session) -> URL? { session.board.flatMap(boardFolder) }
+
+    /// A board's folder, from its path in the workspace (nil: it's gone).
+    func boardFolder(_ board: String) -> URL? {
         let folder = rootURL.appending(path: board, directoryHint: .isDirectory)
         return FileManager.default.fileExists(atPath: folder.appending(path: CanvasBoard.fileName).path(percentEncoded: false))
             ? folder : nil
+    }
+
+    /// A board that reads, with nothing on it.
+    private func isEmptyBoard(_ board: String) -> Bool {
+        guard let folder = boardFolder(board), case .success(let loaded) = CanvasBoard.load(folder: folder) else { return false }
+        return loaded.artboards.isEmpty
     }
 
     /// A prompt was sent in a session (seen in its chat or its agent's
@@ -2527,7 +2909,7 @@ extension WorkspaceController {
     /// What a session is called (`Session.displayName`; a fork's source looked
     /// up here).
     func displayName(of session: Session) -> String {
-        session.displayName { self.session(id: $0) }
+        session.displayName { id in state.sessions.first { $0.id == id } }
     }
 
     /// `displayName(of:)` by id; nil when there's no such session.
@@ -2551,7 +2933,7 @@ extension WorkspaceController {
     func adoptGeneratedName(_ id: UUID) {
         guard let s = session(id: id), s.generatedName == nil, s.agent == .claude, let tid = s.transcriptID,
               let url = TranscriptReader.transcriptURL(agent: .claude, workdir: s.conversationWorkdir,
-                                                       home: home, id: tid) else { return }
+                                                       home: conversationHome(of: s), id: tid) else { return }
         Task { [weak self] in
             let title = await Task.detached(priority: .utility) { ClaudeTranscriptTail.title(at: url) }.value
             guard let self, let title,
@@ -2585,10 +2967,33 @@ extension WorkspaceController {
         SbxClient.sessionCreated(session.id)
         // Its title is its first prompt; Claude's own title for it, if it has one, wins.
         session.firstPrompt = record.title
+        let place = place(restoring: record)
+        session.place = place
+        // Kept where this section's Claude doesn't look (this Mac's own): its
+        // first launch takes it along (`settleConversation`).
+        if record.agent == .claude, !keeps(record, in: place), keeps(record, in: .mac) { session.transcriptPlace = .mac }
         state.sessions.append(session)
+        addSection(place)
         saveState()
         adoptGeneratedName(session.id)
         return session
+    }
+
+    /// The section a past conversation comes back in: one whose Claude keeps
+    /// conversations where this one is (the current one's, if it does).
+    private func place(restoring record: ConversationRecord) -> AgentPlace {
+        let wanted = place(for: record.agent, chat: SbxCommand.supportsACP(record.agent))
+        guard record.agent == .claude else { return wanted }
+        // (Never a section on this Mac the folder doesn't have: nobody asked to run it outside the sandbox.)
+        return ([wanted, defaultPlace] + places + (isChats ? [.mac] : [.sandbox]))
+            .first { keeps(record, in: $0) } ?? wanted
+    }
+
+    /// Whether `place`'s Claude keeps its conversations where this one is.
+    private func keeps(_ record: ConversationRecord, in place: AgentPlace) -> Bool {
+        let claude = claudeHome(of: place).appending(path: ".claude", directoryHint: .isDirectory)
+        return record.url.standardizedFileURL.path(percentEncoded: false)
+            .hasPrefix(claude.standardizedFileURL.path(percentEncoded: false))
     }
 
     /// The folder that contains `cwd` (its own dir or a subdir). Prefers the
@@ -2619,7 +3024,7 @@ extension WorkspaceController {
     }
 
     /// Sessions with Remote Control on.
-    var remoteSessions: [Session] { state.sessions.filter(\.isRemote) }
+    var remoteSessions: [Session] { sessions.filter(\.isRemote) }
 
     /// Switch a session between the terminal and the native chat view. The
     /// detail pane tears down the old surface and resumes the same conversation.

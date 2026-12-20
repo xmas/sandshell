@@ -9,7 +9,7 @@ struct EnvironmentCard: View {
     var body: some View {
         if let env = model.environment {
             VStack(alignment: .leading, spacing: 7) {
-                InspectorRow(symbol: "shippingbox", title: env.sandbox, subtitle: env.sandboxState)
+                InspectorRow(symbol: env.isOnMac ? "laptopcomputer" : "shippingbox", title: env.sandbox, subtitle: env.sandboxState)
                     .help([env.system, env.resources].compactMap { $0 }.joined(separator: "\n"))
                 if let system = env.system {
                     InspectorRow(symbol: "cpu", title: system, subtitle: env.resources)

@@ -35,6 +35,11 @@ final class ChatSessionView: NSView {
     /// Takes a finished plan down after a moment.
     private var planHide: Task<Void, Never>?
     private let permissionBar = NSStackView()
+    /// Claude refused the sign-in: why, and how to put it right (`ClaudeSignIn.Help`).
+    private let signInCard = NSStackView()
+    private let signInTitle = NSTextField(labelWithString: "")
+    private let signInDetail = NSTextField(wrappingLabelWithString: "")
+    private let signInButton = NSButton(title: "Sign In…", target: nil, action: nil)
     /// How the start's going, when it's slow or failed (`ChatStartDetailsView`).
     private lazy var startDetails: NSView = {
         let host = NSHostingView(rootView: ChatStartDetailsView(session: session) {
@@ -147,6 +152,9 @@ final class ChatSessionView: NSView {
     /// Relaunch the agent on this conversation (the pane wires it).
     var onReconnect: (() -> Void)?
 
+    /// Open the window where this chat's Claude signs in (the pane wires it).
+    var onSignIn: (() -> Void)?
+
     /// The session's name, as the sidebar shows it (the pane wires it).
     var sessionName: (() -> String?)?
 
@@ -233,6 +241,7 @@ final class ChatSessionView: NSView {
         permissionBar.addArrangedSubview(permissionButtons)
         permissionBar.isHidden = true
         permissionBar.setAccessibilityIdentifier("chat-permission")
+        buildSignInCard()
 
         let draftID = session.ownSessionID
         composer.draftID = draftID
@@ -298,7 +307,7 @@ final class ChatSessionView: NSView {
         updatePieces()
 
         // Permission bar + composer stack: a hidden bar collapses (no blank band).
-        let bottom = NSStackView(views: [permissionBar, startDetails, planView, queuedView, composer])
+        let bottom = NSStackView(views: [permissionBar, signInCard, startDetails, planView, queuedView, composer])
         bottomStack = bottom
         bottom.orientation = .vertical
         bottom.alignment = .width
@@ -363,6 +372,10 @@ final class ChatSessionView: NSView {
 
     // MARK: Binding
 
+    /// Whose Claude this is and where it runs, as its section says (the pane wires it).
+    var placeText: (() -> String?)? { didSet { showPlace() } }
+    func showPlace() { bar.place = placeText?() }
+
     private func bind() {
         // The transcript follows the chat by itself (`ChatFeed`); here, only
         // whether there's anything yet. (A catch-up keeps the old transcript up.)
@@ -372,10 +385,12 @@ final class ChatSessionView: NSView {
         }.store(in: &bag)
         session.$permission.sink { [weak self] in self?.showPermission($0) }.store(in: &bag)
         session.$question.sink { [weak self] in self?.showQuestion($0) }.store(in: &bag)
+        session.$signInHelp.sink { [weak self] in self?.showSignIn($0) }.store(in: &bag)
         session.$mcpServers.sink { [weak self] in self?.showMCPSummary($0) }.store(in: &bag)
         session.$account.dropFirst().sink { [weak self] account in
             self?.bar.account = account
             self?.showUsage(rereading: false)
+            Task { [weak self] in self?.showPlace() }   // its sign-in is remembered first
         }.store(in: &bag)
         session.$suggestedPrompt.sink { [weak self] in self?.composer.suggestion = $0 }.store(in: &bag)
         session.$queue.sink { [weak self] queue in
@@ -476,13 +491,11 @@ final class ChatSessionView: NSView {
         switch phase {
         // The status line under the pill says only what's out of the ordinary.
         case .starting:
-            // The pill says it ("Starting Claude…"); the line under it stays quiet.
-            statusLabel.stringValue = ""
+            // Nothing to type into until the agent is up, so no pill: this line says why.
+            statusLabel.stringValue = session.isCatchingUp
+                ? "Catching up with \(session.otherWriterName)…" : "Starting \(composer.agentName)…"
             sendButton.mode = .send; sendButton.isEnabled = false
-            // Nothing to type into until the agent is up: the pill says so.
-            composer.setEnabled(false, reason: session.isCatchingUp
-                ? "Catching up with \(session.otherWriterName)… you can type when it’s done"
-                : "Starting \(composer.agentName)… you can type when it’s ready", busy: true)
+            composer.setEnabled(false)
         case .ready:
             refreshMCPQuietly()
             statusLabel.stringValue = ""
@@ -844,6 +857,50 @@ final class ChatSessionView: NSView {
         permissionBar.isHidden = false
     }
 
+    // MARK: Sign-in refused
+
+    private func buildSignInCard() {
+        signInTitle.font = .role(.bodyEmphasis)
+        signInDetail.font = .role(.body)
+        signInDetail.textColor = .secondaryLabelColor
+        signInDetail.isSelectable = true
+        signInDetail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        signInButton.target = self
+        signInButton.action = #selector(signInClicked)
+        signInButton.setAccessibilityIdentifier("chat-sign-in")
+        let again = NSButton(title: "Send Again", target: self, action: #selector(sendAgainClicked))
+        again.toolTip = "Send your last message again, once you’ve signed in"
+        again.setAccessibilityIdentifier("chat-send-again")
+        let buttons = NSStackView(views: [signInButton, again])
+        buttons.spacing = 8
+        for b in [signInButton, again] { b.bezelStyle = .rounded; b.controlSize = .small }
+        signInCard.orientation = .vertical
+        signInCard.alignment = .leading
+        signInCard.spacing = 6
+        signInCard.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        signInCard.wantsLayer = true
+        signInCard.layer?.cornerRadius = 10
+        signInCard.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.15).cgColor
+        for v in [signInTitle, signInDetail, buttons] { signInCard.addArrangedSubview(v) }
+        signInCard.isHidden = true
+        signInCard.setAccessibilityIdentifier("chat-sign-in-card")
+    }
+
+    private func showSignIn(_ help: ClaudeSignIn.Help?) {
+        signInCard.isHidden = help == nil
+        guard let help else { return }
+        signInTitle.stringValue = help.title
+        signInDetail.stringValue = help.detail
+        signInButton.isHidden = !help.offersSignIn
+    }
+
+    @objc private func signInClicked() { onSignIn?() }
+
+    @objc private func sendAgainClicked() {
+        // It had files with it, which aren't kept: its text goes back in the field.
+        if let text = session.sendLastAgain() { composer.setDraft(text) }
+    }
+
     private func fill(_ popup: ChoicePopUp?, _ choices: [ChatSession.Choice], _ current: String?) {
         popup?.set(choices.map { ChoicePopUp.Choice(id: $0.id, title: $0.name) }, current: current)
     }
@@ -916,6 +973,7 @@ final class ChatSessionView: NSView {
     /// Where a `!` or `&` line runs, under the composer while you type it.
     private func showCommandHint(_ text: String) {
         let hint: String? = switch ChatSession.localCommand(text.isEmpty ? text : text + "x") {
+        case .sandbox? where session.runsOnMac: "! runs on this Mac, in \(session.workdir.tildeAbbreviated), as you"
         case .sandbox?: "! runs in the sandbox “\(session.containerName)”, in \(session.workdir.tildeAbbreviated)"
         case .mac?: session.macFolder.map { "& runs on this Mac, in \($0.tildeAbbreviated), as you" }
             ?? "& runs on the Mac only from its window"

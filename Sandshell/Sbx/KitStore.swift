@@ -95,15 +95,16 @@ enum KitStore {
     /// name the same way, but off until chosen.
     static let optionalSandshellKits: [KitRef] = [
         KitRef(ref: BergHub.kitName, displayName: "berg",
-               summary: "berg (Iceberg's CLI) and bd, signed in to the hub this Mac's berg uses, through sbx's proxy; "
+               summary: "berg (Iceberg's CLI) and bd with its skill, signed in to the hub this Mac's berg uses, through sbx's proxy; "
                    + "git commits made as you."),
         beads,
     ]
 
     /// bd (beads), the issue tracker agents plan and record their work in:
-    /// its release, built into the sandbox (`kits/beads`).
+    /// its release and its own skill, built into the sandbox (`kits/beads`).
     static let beads = KitRef(ref: "beads", displayName: "beads",
-                              summary: "bd (beads), the issue tracker agents use to plan and record their work, on the sandbox's PATH.")
+                              summary: "bd, the issue tracker agents use to plan and record their work, and the skill that teaches "
+                                  + "Claude, Codex and other agents to use it.")
 
     /// Kits Sandshell asks about before it creates a sandbox (`sbx create`):
     /// each with the kits that already bring what it does.
@@ -117,10 +118,34 @@ enum KitStore {
     /// for a sandbox that takes no kits (`takesV3Kits`).
     static func kitsToOffer(configured: [String], declined: [String], takesKits: Bool) -> [KitRef] {
         guard takesKits else { return [] }
-        let have = Set(configured.compactMap(bundledKitName))
         return offeredOnCreate.filter { offer in
-            !have.contains(offer.kit.ref) && have.isDisjoint(with: offer.alreadyIn) && !declined.contains(offer.kit.ref)
+            !declined.contains(offer.kit.ref)
+                && !configured.contains { ref in ([offer.kit.ref] + offer.alreadyIn).contains { isKit(ref, named: $0) } }
         }.map(\.kit)
+    }
+
+    /// `refs` less the offered kits another of them already brings (beads
+    /// beside berg): sbx makes no sandbox with two kits that provide the same
+    /// (`bd`: "one name has one owner").
+    static func withoutRedundant(_ refs: [String]) -> [String] {
+        refs.filter { ref in
+            !offeredOnCreate.contains { offer in
+                isKit(ref, named: offer.kit.ref)
+                    && refs.contains { other in offer.alreadyIn.contains { isKit(other, named: $0) } }
+            }
+        }
+    }
+
+    /// Whether `ref` is Sandshell's kit `name`, however it was added: by name,
+    /// from the app or its published image, a clone of xmas/sandshell-kits, or
+    /// that repository's git reference.
+    static func isKit(_ ref: String, named name: String) -> Bool {
+        if bundledKitName(ref) == name { return true }
+        let t = ref.hasSuffix("/") ? String(ref.dropLast()) : ref
+        if t.hasSuffix("/sandshell-kits/\(name)") { return true }
+        guard t.hasPrefix("git+"), let url = URLComponents(string: String(t.dropFirst(4))), url.host == "github.com",
+              url.path == "/xmas/sandshell-kits" || url.path == "/xmas/sandshell-kits.git" else { return false }
+        return (url.fragment ?? "").split(separator: "&").map(String.init).contains("dir=\(name)")
     }
 
     /// Every kit in the app's `kits/`, by name.
@@ -370,10 +395,11 @@ enum KitStore {
 
     /// Which of `refs` a sandbox for `agent` can take as `--kit`: a kit made for
     /// another agent is left out (sbx refuses to compose it), and so is any
-    /// agent kit, its own included. Unknown ones stay in.
+    /// agent kit, its own included, and one another of them already brings
+    /// (`withoutRedundant`). Unknown ones stay in.
     static func kits(_ refs: [String], for agent: AgentKind) -> [String] {
         guard takesV3Kits(agent) else { return [] }
-        return refs.filter { ref in
+        return withoutRedundant(refs).filter { ref in
             guard ref != agent.createReference, !definesAgent(ref), !isLegacy(ref) else { return false }
             guard let required = requiredAgent(ref), let agentName = required else { return true }
             return agentName == agent.rawValue

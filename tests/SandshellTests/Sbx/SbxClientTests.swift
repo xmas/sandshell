@@ -251,6 +251,50 @@ struct ClaudeFolderTrustTests {
     @Test func noProjectsAtAllIsNotTrusted() {
         #expect(ClaudeFolderTrust.isTrusted(workdir: "/w", config: Data("{}".utf8)) == false)
     }
+
+    @Test func aYesIsAddedAndNothingElseChanges() throws {
+        let before = config(["/w/other": false])
+        let after = try #require(ClaudeFolderTrust.trusting("/w/app/", config: before))
+        #expect(ClaudeFolderTrust.isTrusted(workdir: "/w/app", config: after) == true)
+        #expect(ClaudeFolderTrust.isTrusted(workdir: "/w/other", config: after) == false)
+        let root = try #require(JSONSerialization.jsonObject(with: after) as? [String: Any])
+        #expect(root["numStartups"] as? Int == 3)
+        #expect(((root["projects"] as? [String: Any])?["/w/other"] as? [String: Any])?["other"] as? Int == 1)
+        #expect(ClaudeFolderTrust.trusting("/w", config: Data("{not json".utf8)) == nil, "Claude asks itself, then")
+    }
+
+    @Test func savingAYesKeepsTheFilesMode() throws {
+        let folder = URL.temporaryDirectory.appending(path: "trust-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let record = ClaudeFolderTrust.record(home: folder)
+        try FileManager.default.createDirectory(at: record.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #expect(!ClaudeFolderTrust.trust("/w/app", record: record), "no record: none is made")
+        try config([:]).write(to: record)
+        let path = record.path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        #expect(ClaudeFolderTrust.trust("/w/app", record: record))
+        #expect(ClaudeFolderTrust.isTrusted(workdir: "/w/app", record: record) == true)
+        #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func theMacsOwnRecordIsBesideItsFolder() {
+        let home = URL(filePath: "/Users/me", directoryHint: .isDirectory)
+        #expect(ClaudeFolderTrust.record(home: home).path == "/Users/me/.claude/.claude.json")
+        #expect(ClaudeFolderTrust.record(home: home, macsOwn: true).path == "/Users/me/.claude.json")
+    }
+
+    @Test(arguments: [(#"{"hooks":{"Stop":[]}}"#, true), (#"{"hooks":{}}"#, false), (#"{"model":"opus"}"#, false)])
+    func theQuestionMentionsHooks(settings: String, expected: Bool) throws {
+        let folder = URL.temporaryDirectory.appending(path: "hooks-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder.appending(path: ".claude"), withIntermediateDirectories: true)
+        try Data(settings.utf8).write(to: folder.appending(path: ".claude/settings.json"))
+        let hooks = ClaudeFolderTrust.hasHooks(folder: folder)
+        #expect(hooks == expected)
+        let question = ClaudeFolderTrust.question(folder: "app", sandbox: "app-claude", hooks: hooks)
+        #expect(question.detail.contains("hooks") == expected)
+        #expect(question.detail.contains("app-claude") && question.detail.contains("isn’t about signing in"))
+    }
 }
 
 

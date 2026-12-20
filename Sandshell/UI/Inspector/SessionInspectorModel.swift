@@ -20,6 +20,7 @@ enum SessionDetails {
 struct SessionEnvironment: Equatable, Sendable {
     var sandbox: String
     var sandboxState: String
+    var isOnMac = false
     var system: String?
     var resources: String?
     var folderName: String
@@ -146,6 +147,7 @@ final class SessionInspectorModel {
 
     func loadEnvironment() {
         guard let workspace, let session = workspace.session(id: sessionID) else { return }
+        guard !workspace.runsOnMac(session) else { return loadMacEnvironment(session) }
         let kind = session.containerAgentKind
         let folder = URL(fileURLWithPath: session.workdir)
         let access = workspace.sandboxAccess(for: folder, agent: kind)
@@ -174,6 +176,20 @@ final class SessionInspectorModel {
             await SbxClient.afterLaunches()
             let network = await SbxClient.shared.networkPolicy(sandbox: sandbox)
             if environment?.sandbox == sandbox { environment?.network = network }
+        }
+    }
+
+    /// A chat on this Mac: no sandbox, so none of its facts.
+    private func loadMacEnvironment(_ session: Session) {
+        let folder = URL(fileURLWithPath: session.workdir)
+        Task {
+            let git = await Task.detached(priority: .utility) { GitFacts.load(folder) }.value
+            environment = SessionEnvironment(
+                sandbox: AgentRunner.mac.placeTitle, sandboxState: "As you, with no sandbox", isOnMac: true,
+                folderName: folder.lastPathComponent, folderParent: folder.deletingLastPathComponent().path.tildeAbbreviated,
+                folderPath: folder.path, access: "Reads and writes anything you can", accessSymbol: "lock.open",
+                branch: git.branch, worktree: git.worktree, mainCheckout: git.mainCheckout,
+                ahead: git.ahead, behind: git.behind, upstream: git.upstream, changedFiles: git.changed)
         }
     }
 

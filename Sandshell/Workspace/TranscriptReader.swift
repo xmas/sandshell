@@ -568,16 +568,21 @@ enum TranscriptReader {
 
     /// Take one Claude conversation (its transcript and its folder of
     /// subagents) from where it was filed under `from` to the folder of the
-    /// cwd `to`, never replacing a file there.
-    static func moveClaudeConversation(_ id: String, from: String, to: String, home: URL) {
+    /// cwd `to` (in another account's `toHome`, if given), never replacing a
+    /// file there.
+    /// False: it's there, and couldn't be moved.
+    @discardableResult
+    static func moveClaudeConversation(_ id: String, from: String, to: String, home: URL, toHome: URL? = nil) -> Bool {
         let src = claudeProjectFolder(for: from, home: home)
-        let dst = claudeProjectFolder(for: to, home: home)
-        guard src.path != dst.path, FileManager.default.fileExists(atPath: src.path) else { return }
+        let dst = claudeProjectFolder(for: to, home: toHome ?? home)
+        guard src.path != dst.path, FileManager.default.fileExists(atPath: src.path) else { return true }
         do {
             try moveEntries(from: src, to: dst) { $0 == id || $0 == "\(id).jsonl" }
         } catch {
             Log.error(.workspace, "moving Claude conversation \(id) from \(from) to \(to) failed: \(error.localizedDescription)")
+            return false
         }
+        return true
     }
 
     /// The folder Claude files a cwd's conversations in.

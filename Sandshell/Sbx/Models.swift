@@ -186,16 +186,6 @@ extension Sandbox {
         self.status = status
         self.workspaces = workspaces
     }
-
-    static let previewRunning = Sandbox(
-        name: "ui-rewrite", id: "sb_001", agent: "claude", status: "running",
-        workspaces: ["/Users/xmas/Code/xmas-sandshell", "/Users/xmas/Code/sbx-ui:ro"]
-    )
-    static let previewStopped = Sandbox(
-        name: "api-spike", id: "sb_002", agent: "codex", status: "stopped",
-        workspaces: ["/Users/xmas/Code/api"]
-    )
-    static let previewSamples = [previewRunning, previewStopped]
 }
 #endif
 

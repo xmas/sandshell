@@ -1,116 +1,358 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
-/// The focused session's sandbox, in the sidebar's header beside the folder's
-/// name (there's no toolbar): a cube tinted by its state — running, being
-/// built, failed, or grey when stopped or not made yet. Click: its menu
-/// (Inspect, Folder Access, Start/Stop, Restart, Rebuild…).
-@MainActor
-final class SandboxStatusButton: NSControl {
-    static let size = NSSize(width: 24, height: 24)
+// The desk (the cards' ground, and the light behind the one Claude is using)
+// and the account rail. (Named for the title bar's views it had before; a new
+// file needs `xcodegen generate` on the Mac.)
 
-    /// The sandbox's menu, shown under the button.
-    var sandboxMenu: (() -> NSMenu?)?
-    private let icon = NSImageView()
-    private var stateColor: NSColor?
-    private var restingTint = NSColor.secondaryLabelColor
-    private var hoverFill = NSColor.clear
-    private var hovering = false { didSet { layer?.backgroundColor = hovering ? hoverFill.cgColor : nil } }
-    private(set) var sandboxName: String?
+extension WorkspaceController {
+    /// The window's colors, from this folder's sidebar color.
+    var desk: DeskColors { .of(sidebarHex: rootProfile.sidebarHex, dark: theme.colors.isDark) }
+}
+
+extension DeskColors {
+    /// The last ones made: they're asked for at every step of a drag.
+    @MainActor private static var made: [String: DeskColors] = [:]
+    @MainActor static func of(sidebarHex: String, dark: Bool) -> DeskColors {
+        let key = "\(sidebarHex)/\(dark)"
+        if let kept = made[key] { return kept }
+        if made.count > 20 { made = [:] }   // (picking a color goes through many)
+        let colors = DeskColors(sidebarHex: sidebarHex, dark: dark)
+        made[key] = colors
+        return colors
+    }
+}
+
+/// The desk: one ground behind everything in the window — the sidebar's color
+/// fading out to the right, the cards' soft edges, and a faint light behind
+/// the card an agent is using. Only ever one: pieces of it painted by each
+/// part of the window cut each other's shadows off at their seams. The cards
+/// themselves (the panes, Files) are views over it.
+@MainActor
+final class DeskGround {
+    struct Card: Equatable {
+        let id: ObjectIdentifier
+        var frame: NSRect
+        /// An agent is using it now.
+        var inUse = false
+    }
+    /// Whose cards: each is told of separately.
+    enum Source { case panes, files }
+
+    let layer = CALayer()
+    var colors: DeskColors? { didSet { if colors != oldValue { restyle() } } }
+    private var shown: [Source: [Card]] = [:]
+    private var cards: [Card] { shown.values.flatMap { $0 } }
+
+    /// The sidebar's color, up to where the fade starts.
+    private let side = CALayer()
+    private let fade = CAGradientLayer()
+    private var lights: [ObjectIdentifier: CALayer] = [:]
+    private var shadows: [ObjectIdentifier: CALayer] = [:]
 
     init() {
-        super.init(frame: NSRect(origin: .zero, size: Self.size))
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        icon.image = NSImage(systemSymbolName: "cube.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.role(.meta))
-        icon.imageScaling = .scaleNone
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(icon)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: Self.size.width),
-            heightAnchor.constraint(equalToConstant: Self.size.height),
-            icon.centerXAnchor.constraint(equalTo: centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.menuButton)
-        setAccessibilityLabel("Sandbox")
-        setAccessibilityIdentifier("sidebar-sandbox")
+        layer.zPosition = -1   // behind its view's subviews
+        layer.masksToBounds = true
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.addSublayer(side)
+        layer.addSublayer(fade)
     }
 
+    /// It fills `bounds`; the color starts to fade at `start` (the sidebar's edge).
+    func layout(in bounds: NSRect, from start: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if layer.frame != bounds { layer.frame = bounds }
+        let frame = NSRect(x: start, y: 0, width: DeskColors.endAt, height: bounds.height)
+        if fade.frame != frame { fade.frame = frame }
+        side.frame = NSRect(x: 0, y: 0, width: start, height: bounds.height)
+        CATransaction.commit()
+    }
+
+    func show(_ now: [Card], of source: Source = .panes) {
+        guard now != shown[source] ?? [] else { return }
+        let before = Dictionary(uniqueKeysWithValues: cards.map { ($0.id, $0) })
+        shown[source] = now
+        for card in now {
+            let isNew = lights[card.id] == nil
+            let light = lights[card.id] ?? CALayer(), shadow = shadows[card.id] ?? CALayer()
+            if isNew {
+                lights[card.id] = light
+                shadows[card.id] = shadow
+                // Every light is under every card's shadow.
+                layer.insertSublayer(light, above: fade)
+                layer.addSublayer(shadow)
+                style(light: light, shadow: shadow)
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            light.shadowPath = CGPath(roundedRect: card.frame.insetBy(dx: -2, dy: -2), cornerWidth: 13, cornerHeight: 13, transform: nil)
+            shadow.shadowPath = CGPath(roundedRect: card.frame, cornerWidth: DeskView.cardRadius, cornerHeight: DeskView.cardRadius, transform: nil)
+            CATransaction.commit()
+            if isNew || before[card.id]?.inUse != card.inUse {
+                light.fade("shadowOpacity", to: card.inUse ? colors?.glowOpacity ?? 0 : 0, animated: !isNew)
+            }
+        }
+        for id in lights.keys where !cards.contains(where: { $0.id == id }) {
+            lights.removeValue(forKey: id)?.removeFromSuperlayer()
+            shadows.removeValue(forKey: id)?.removeFromSuperlayer()
+        }
+    }
+
+    private func style(light: CALayer, shadow: CALayer) {
+        guard let colors else { return }
+        light.shadowColor = colors.glow.cgColor
+        light.shadowOffset = .zero
+        light.shadowRadius = 11
+        light.shadowOpacity = 0
+        // The same on every side: the gaps between cards stay even.
+        shadow.shadowColor = colors.shadow.withAlphaComponent(1).cgColor
+        shadow.shadowOpacity = Float(colors.shadow.alphaComponent)
+        shadow.shadowRadius = colors.shadowRadius
+        shadow.shadowOffset = .zero
+    }
+
+    private func restyle() {
+        guard let colors else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.backgroundColor = colors.end.cgColor
+        // Up to where it starts, the sidebar's color; then one smooth curve (no
+        // corner in it where a straight fade would change pace).
+        let stops = (0...24).map { CGFloat($0) / 24 }
+        fade.colors = stops.map { colors.color(at: $0 * DeskColors.endAt).cgColor }
+        fade.locations = stops.map { NSNumber(value: Double($0)) }
+        side.backgroundColor = colors.side.cgColor
+        for card in cards {
+            guard let light = lights[card.id], let shadow = shadows[card.id] else { continue }
+            style(light: light, shadow: shadow)
+            light.shadowOpacity = card.inUse ? colors.glowOpacity : 0
+        }
+        CATransaction.commit()
+    }
+
+    /// How strong the light behind a card is (0: none), for tests.
+    func light(behind id: ObjectIdentifier) -> Float { lights[id]?.shadowOpacity ?? 0 }
+}
+
+/// A desk of its own, for panes that aren't in a window's split (`DeskSplitView`).
+final class DeskView: NSView {
+    /// Around the cards and between them.
+    static let gap: CGFloat = 12
+    static let cardRadius: CGFloat = 11
+    /// How far into the cards on each side a gap can be grabbed to resize.
+    static let grabMargin: CGFloat = 4
+    /// How long the light takes to come, go or move.
+    static let fade: CFTimeInterval = 0.9
+
+    let ground = DeskGround()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.addSublayer(ground.layer)
+        setAccessibilityElement(false)
+    }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// Tinted from the sidebar's palette (its own state colour wins).
-    func apply(tint: NSColor, hover: NSColor) {
-        restingTint = tint
-        hoverFill = hover
-        icon.contentTintColor = stateColor ?? tint
+    override func layout() {
+        super.layout()
+        ground.layout(in: bounds, from: 0)
+    }
+}
+
+extension CALayer {
+    /// Bring `key` to `value`, over the desk's fade; at once with Reduce Motion
+    /// or in a scripted run.
+    @MainActor func fade(_ key: String, to value: Any?, animated: Bool = true) {
+        let from = (presentation() ?? self).value(forKeyPath: key)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        setValue(value, forKeyPath: key)
+        CATransaction.commit()
+        removeAnimation(forKey: "fade-" + key)
+        guard animated, !AutomatedRun.isActive, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let move = CABasicAnimation(keyPath: key)
+        move.fromValue = from
+        move.toValue = value
+        move.duration = DeskView.fade
+        move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        add(move, forKey: "fade-" + key)
+    }
+}
+
+/// The window's split (sidebar, panes, Files), over the window's one desk: its
+/// parts are clear, and its dividers draw nothing.
+final class DeskSplitView: NSSplitView {
+    let ground = DeskGround()
+    /// After each layout pass: the cards moved with it.
+    var onLayout: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.addSublayer(ground.layer)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var dividerColor: NSColor { .clear }
+    override func drawDivider(in rect: NSRect) {}
+
+    override func layout() {
+        super.layout()
+        ground.layout(in: bounds, from: arrangedSubviews.first.map { isSubviewCollapsed($0) ? 0 : max(0, $0.frame.maxX) } ?? 0)
+        onLayout?()
+    }
+}
+
+/// The window's split, whose dividers are grabbed anywhere in the gap between
+/// the cards: the divider itself is a point wide, at one edge of it.
+final class DeskSplitController: NSSplitViewController {
+    override func splitView(_ splitView: NSSplitView, effectiveRect proposed: NSRect, forDrawnRect drawn: NSRect,
+                            ofDividerAt index: Int) -> NSRect {
+        let usual = super.splitView(splitView, effectiveRect: proposed, forDrawnRect: drawn, ofDividerAt: index)
+        // The sidebar's gap is after its divider, Files' before it.
+        let isSidebars = index == 0
+        let item = isSidebars ? 0 : index + 1
+        guard splitViewItems.indices.contains(item), !splitViewItems[item].isCollapsed else { return usual }
+        let gap = NSRect(x: isSidebars ? drawn.minX : drawn.maxX - DeskView.gap, y: drawn.minY,
+                         width: DeskView.gap, height: drawn.height)
+        return gap.insetBy(dx: -DeskView.grabMargin, dy: 0)
+    }
+}
+
+// MARK: - The account rail
+
+/// The accounts down the sidebar's leading edge: a tile each (its letter,
+/// and where it runs), the one whose chats are listed ringed; Add Account at
+/// the foot. An account in two places is two tiles.
+struct AccountRail: View {
+    struct Tile: Identifiable, Equatable {
+        let place: AgentPlace
+        let title: String
+        /// "Sandbox · Running".
+        let placeLine: String
+        var needsYou = false
+        var isWorking = false
+        var id: AgentPlace { place }
+
+        /// The first letter or digit of its name ("?" when there's none).
+        var letter: String { title.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() } ?? "?" }
     }
 
-    private static func symbol(_ name: String) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.role(.meta))
+    /// As wide as the traffic lights over it, centered.
+    nonisolated static let width: CGFloat = 78
+
+    var tiles: [Tile] = []
+    var shown: AgentPlace?
+    var colors: DeskColors
+    var onPick: (AgentPlace) -> Void = { _ in }
+    var onAdd: () -> Void = {}
+    var menu: (AgentPlace) -> NSMenu? = { _ in nil }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 12) {
+                    ForEach(tiles) { tile in
+                        AccountTile(tile: tile, isShown: tile.place == shown, colors: colors) { onPick(tile.place) }
+                            .overlay { MenuCatcher { menu(tile.place) } }
+                    }
+                }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+            }
+            Button(action: onAdd) {
+                Image(systemName: "person.badge.plus")
+                    .font(.role(.title))
+                    .foregroundStyle(Color(nsColor: colors.dim))
+                    .frame(width: 38, height: 38)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 11)
+                            .strokeBorder(Color(nsColor: colors.faint), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    }
+                    .contentShape(.rect(cornerRadius: 11))
+            }
+            .buttonStyle(.plain)
+            .help("Add Account…")
+            .accessibilityLabel("Add Account")
+            .accessibilityIdentifier("sidebar-add-account")
+            .padding(.vertical, 14)
+        }
+        // Under the traffic lights.
+        .padding(.top, 46)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: colors.rail))
+        .ignoresSafeArea()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Accounts")
     }
+}
 
-    /// The focused session's sandbox: its name, state colour (nil: stopped
-    /// or not made) and what to say about it. No sandbox: hidden.
-    func setSandbox(name: String?, stateColor: NSColor?, tip: String?) {
-        sandboxName = name
-        isHidden = name == nil
-        icon.image = Self.symbol("cube.fill")
-        setAccessibilityLabel("Sandbox")
-        self.stateColor = stateColor
-        icon.contentTintColor = stateColor ?? restingTint
-        toolTip = tip
-        setAccessibilityValue(tip)
+private struct AccountTile: View {
+    let tile: AccountRail.Tile
+    let isShown: Bool
+    let colors: DeskColors
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(tile.letter)
+                .font(.mark(15, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(Color(nsColor: colors.avatar), in: .rect(cornerRadius: 11))
+                .brightness(isHovered && !isShown ? 0.06 : 0)
+                .padding(4)
+                .overlay {
+                    if isShown { RoundedRectangle(cornerRadius: 14).strokeBorder(Color(nsColor: colors.ink), lineWidth: 2) }
+                }
+                // Over the ring, each on a patch of the rail.
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: tile.place.runner.symbolName)
+                        .font(.mark(10, weight: .semibold))
+                        .foregroundStyle(tile.place.isMac ? .orange : .blue)
+                        .frame(width: 20, height: 18)
+                        .background(Color(nsColor: colors.rail), in: .rect(cornerRadius: 7))
+                        .offset(x: 4, y: 3)
+                }
+                .overlay(alignment: .topLeading) {
+                    if tile.needsYou || tile.isWorking {
+                        Circle().fill(Color(nsColor: tile.needsYou ? SidebarPalette.needsYou : .sessionWorking))
+                            .frame(width: 10, height: 10)
+                            .padding(2)
+                            .background(Color(nsColor: colors.rail), in: .circle)
+                            .offset(x: -1, y: -1)
+                    }
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("\(tile.title)\n\(tile.placeLine)")
+        .accessibilityLabel("\(tile.title), \(tile.placeLine)" + (tile.needsYou ? ", needs you" : tile.isWorking ? ", working" : ""))
+        .accessibilityAddTraits(isShown ? .isSelected : [])
+        .accessibilityIdentifier(tile.place.isMac ? "sidebar-account-mac" : "sidebar-account-sandbox")
     }
+}
 
-    /// The focused session runs on this Mac (the Mac runner): no sandbox.
-    func setOnMac(tip: String) {
-        sandboxName = MacAgent.placeName
-        isHidden = false
-        icon.image = Self.symbol("laptopcomputer")
-        stateColor = .systemOrange
-        icon.contentTintColor = .systemOrange
-        toolTip = tip
-        setAccessibilityLabel("On this Mac")
-        setAccessibilityValue(tip)
+/// A right-click's AppKit menu over a SwiftUI view; every other event goes through.
+private struct MenuCatcher: NSViewRepresentable {
+    let menu: () -> NSMenu?
+
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ view: Catcher, context: Context) { view.make = menu }
+
+    final class Catcher: NSView {
+        var make: () -> NSMenu? = { nil }
+        override func menu(for event: NSEvent) -> NSMenu? { make() }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown || event.type == .leftMouseDown && event.modifierFlags.contains(.control) else { return nil }
+            return super.hitTest(point)
+        }
     }
-
-    /// What the sandbox can do with the folder, under the button.
-    func showAccess(_ access: SandboxAccess) -> NSPopover {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.show(.hosting(SandboxAccessPopover(access: access)), relativeTo: bounds, of: self, preferredEdge: .minY)
-        return popover
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let menu = sandboxMenu?() else { return }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + 4), in: self)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        guard let menu = sandboxMenu?() else { return false }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY + 4), in: self)
-        return true
-    }
-
-    override var isFlipped: Bool { true }
-
-    private var hoverArea: NSTrackingArea?
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
-
-    #if DEBUG
-    var debugScreenRect: NSRect { window?.convertToScreen(convert(bounds, to: nil)) ?? .zero }
-    #endif
 }

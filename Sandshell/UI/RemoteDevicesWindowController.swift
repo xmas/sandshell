@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 /// Remote Control ▸ Devices: pair a phone or another computer (a QR code, a
@@ -31,46 +30,6 @@ final class RemoteDevicesWindowController: NSWindowController {
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
     }
-
-    /// The AirDrop being sent. A sharing service has to outlive `perform`: one
-    /// let go straight after leaves its transfer at "Waiting…" and never says
-    /// how it ended.
-    private var airDrop: NSSharingService?
-
-    /// AirDrop the pairing link, from this window's sheet.
-    func airDrop(_ url: URL) {
-        guard let service = NSSharingService(named: .sendViaAirDrop) else {
-            Alerts.inform("AirDrop isn't available", "Turn on AirDrop in Control Center, or scan the code instead.",
-                          style: .warning, in: window)
-            return
-        }
-        guard service.canPerform(withItems: [url]) else {
-            Alerts.inform("Can't AirDrop the link", "Turn on AirDrop in Control Center, or scan the code instead.",
-                          style: .warning, in: window)
-            return
-        }
-        airDrop = service
-        service.delegate = self
-        service.perform(withItems: [url])
-    }
-}
-
-extension RemoteDevicesWindowController: NSSharingServiceDelegate {
-    func sharingService(_ sharingService: NSSharingService, sourceWindowForShareItems items: [Any],
-                        sharingContentScope: UnsafeMutablePointer<NSSharingService.SharingContentScope>) -> NSWindow? {
-        window
-    }
-
-    func sharingService(_ sharingService: NSSharingService, didShareItems items: [Any]) {
-        if airDrop === sharingService { airDrop = nil }
-    }
-
-    func sharingService(_ sharingService: NSSharingService, didFailToShareItems items: [Any], error: any Error) {
-        if airDrop === sharingService { airDrop = nil }
-        let error = error as NSError
-        guard !(error.domain == NSCocoaErrorDomain && error.code == NSUserCancelledError) else { return }
-        Alerts.inform("The link wasn't sent", error.localizedDescription, style: .warning, in: window)
-    }
 }
 
 struct RemoteDevicesView: View {
@@ -95,50 +54,19 @@ struct RemoteDevicesView: View {
     /// Which address the device pairs at — it stays paired at that one only
     /// (a browser keeps its pairing per address): Tailscale for a phone that
     /// goes out, the home network for a computer that stays.
-    @State private var pairOver: RemoteAddresses.Address.Kind?
+    @State private var pairAt: URL?
+    /// The paired device whose link is open, and the address picked for it.
+    @State private var reopening: UUID?
+    @State private var reopenAt: URL?
 
-    /// The kinds of address other devices can use now, Tailscale first.
-    private var reachable: [RemoteAddresses.Address.Kind] {
-        [.tailnet, .homeNetwork].filter { kind in hub.addresses.contains { $0.kind == kind } }
-    }
-
-    /// Where a device opens the pairing link (this Mac's own address would only work here).
-    private var pairBase: URL? {
-        let kind = pairOver.flatMap { reachable.contains($0) ? $0 : nil } ?? reachable.first
-        return hub.addresses.first { $0.kind == kind }?.url
-    }
+    /// Where other devices can open this Mac now (its own address would only work here).
+    private var reachable: [RemoteAddresses.Address] { hub.addresses.filter { $0.kind != .thisMac } }
 
     @ViewBuilder private var pairSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Pair a Device").font(.role(.title))
-            if !hub.homeNetwork || !hub.tailscaleOn {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !hub.homeNetwork {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Toggle(isOn: Binding(get: { hub.homeNetwork }, set: { hub.setHomeNetwork($0) })) {
-                                Text("Home network").font(.role(.bodyEmphasis))
-                            }
-                            .toggleStyle(.switch).controlSize(.small)
-                            Text("For computers and phones on this Wi-Fi. Only devices you pair can use it.")
-                                .font(.role(.meta)).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if !hub.tailscaleOn { RemoteTailscaleRow(hub: hub) }
-                }
-            }
-            if reachable.count > 1 {
-                Picker("Pair over", selection: Binding(get: { pairOver ?? reachable[0] }, set: { pairOver = $0 })) {
-                    ForEach(reachable, id: \.self) { kind in
-                        Text(kind == .tailnet ? "Tailscale" : "Home network").tag(kind)
-                    }
-                }
-                .pickerStyle(.segmented)
-                Text((pairOver ?? reachable[0]) == .tailnet
-                     ? "For a device with Tailscale: it reaches your chats at home or away."
-                     : "For a device that stays on this Wi-Fi.")
-                    .font(.role(.meta)).foregroundStyle(.secondary)
-            }
+            if !hub.homeNetwork { RemoteHomeNetworkRow(hub: hub) }
+            if !hub.tailscaleOn { RemoteTailscaleRow(hub: hub) }
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 if let offer = pairing.offer, offer.expires > context.date {
                     offerView(offer, now: context.date)
@@ -165,17 +93,11 @@ struct RemoteDevicesView: View {
     }
 
     private func offerView(_ offer: RemotePairing.Offer, now: Date) -> some View {
-        // The address itself, the secret after `#` (it never reaches the server).
-        let link = pairBase.map { $0.absoluteString + "#" + offer.secret }
+        let address = RemoteShare.picked(pairAt, in: reachable)
         let left = max(0, Int(offer.expires.timeIntervalSince(now)))
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 16) {
-                if let link, let qr = Self.qrImage(link) {
-                    Image(nsImage: qr).interpolation(.none).resizable()
-                        .frame(width: 148, height: 148)
-                        .padding(6).background(.white, in: RoundedRectangle(cornerRadius: 8))
-                        .accessibilityLabel("QR code for the pairing link")
-                }
+                if let address { RemoteQRCode(link: RemoteShare.link(address.url, secret: offer.secret)) }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("CODE").font(.role(.meta, weight: .semibold)).foregroundStyle(.secondary)
                     Text(offer.code.prefix(3) + " " + offer.code.suffix(3))
@@ -184,41 +106,30 @@ struct RemoteDevicesView: View {
                         .accessibilityIdentifier("remote-pair-code")
                     Text(String(format: "Expires in %d:%02d", left / 60, left % 60))
                         .font(.role(.meta)).foregroundStyle(.secondary).monospacedDigit()
-                    if let base = pairBase {
-                        Text("On the device, open").font(.role(.meta)).foregroundStyle(.secondary)
-                        Text(base.absoluteString).font(.role(.code)).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("Scan it, send the link, or open the address below and type the code.")
+                        .font(.role(.meta)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if let address {
+                RemoteShareView(addresses: reachable, secret: offer.secret, selected: $pairAt, offersQRCode: false)
+                Text(address.kind == .tailnet
+                     ? "For a device with Tailscale: it reaches your chats at home or away."
+                     : "For a device that stays on this Wi-Fi.")
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+            } else if hub.homeNetwork || hub.tailscaleOn {
+                Text("Starting…").font(.role(.meta)).foregroundStyle(.secondary)
+            } else {
+                Text("Turn on the home network or Tailscale first: the link and QR code need an address other devices can reach.")
+                    .font(.role(.meta)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 8) {
-                if let link, let url = URL(string: link) {
-                    Button("Send with AirDrop") {
-                        RemoteDevicesWindowController.shared.airDrop(url)
-                    }
-                    .help("AirDrop the one-time pairing link to your iPhone or another Mac")
-                }
                 Button("New Code") { hub.startPairing() }
                 Button("Stop") { hub.cancelPairing() }
             }
             .controlSize(.small)
-            if pairBase == nil {
-                Text("Turn on the home network first: the link and QR code need an address other devices can reach.")
-                    .font(.role(.meta)).foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-    }
-
-    static func qrImage(_ text: String) -> NSImage? {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        let rep = NSCIImageRep(ciImage: output)
-        let image = NSImage(size: rep.size)
-        image.addRepresentation(rep)
-        return image
     }
 
     // MARK: Devices
@@ -237,6 +148,13 @@ struct RemoteDevicesView: View {
                         Text(Self.detail(device)).font(.role(.meta)).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Button(reopening == device.id ? "Done" : "Open Again…") {
+                        reopening = reopening == device.id ? nil : device.id
+                        reopenAt = RemoteShare.address(for: device, in: reachable)?.url
+                    }
+                    .controlSize(.small)
+                    .help("Send “\(device.name)” the link to your chats again: AirDrop, a QR code, or Copy")
+                    .accessibilityIdentifier("remote-open-again")
                     Button("Revoke") {
                         guard Alerts.confirm("Revoke “\(device.name)”?",
                                              "It won't be able to see or drive your chats until you pair it again.",
@@ -245,8 +163,35 @@ struct RemoteDevicesView: View {
                     }
                     .controlSize(.small)
                 }
+                if reopening == device.id { reopenView(device).padding(.leading, 26) }
             }
         }
+    }
+
+    /// A paired device's way back in: the same link, no new pairing.
+    @ViewBuilder private func reopenView(_ device: RemoteDevice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let address = RemoteShare.picked(reopenAt, in: reachable) {
+                RemoteShareView(addresses: reachable, selected: $reopenAt)
+                Text(Self.reopenNote(device, at: address))
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(hub.homeNetwork || hub.tailscaleOn
+                     ? "No chat is shared right now. Turn on Remote Control in one (the antenna in its title bar), and its link shows here."
+                     : "Turn on the home network or Tailscale above first.")
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Whether opening `address` there needs pairing again (a browser keeps it per address).
+    static func reopenNote(_ device: RemoteDevice, at address: RemoteAddresses.Address) -> String {
+        if let host = device.lastHost, host != address.url.host()?.lowercased() {
+            return "“\(device.name)” is paired at \(host). At this address it will ask for a new code."
+        }
+        return "“\(device.name)” is already paired: open the link in the browser you paired, and there’s no code to type."
     }
 
     static func detail(_ device: RemoteDevice) -> String {

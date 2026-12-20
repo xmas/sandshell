@@ -70,6 +70,11 @@ gets a revocable token (an HttpOnly cookie). A hosted relay and public tunnels
   Pair a Device…) opens a 5-minute, one-device offer: a 6-digit code to type,
   and a link — the address with `#<secret>` (`/pair#<secret>` still works), the secret in the fragment so it never
   reaches logs or history — as a QR code or by AirDrop. Five wrong codes end it.
+- **Opening it again**: each paired device's Open Again… shares the plain link
+  (no secret: its browser still has the cookie) by AirDrop, QR code, Copy or the
+  Share menu, at the address it was last used at (`RemoteDevice.lastHost`); at
+  another address it has to pair again. The popover, pairing and Open Again…
+  share one view, `RemoteShareView`.
 - **Home network** (the popover's switch, `remoteHomeNetwork`): the server
   listens beyond loopback, advertises `_sandshell._tcp` (once macOS's Local
   Network permission is given), and accepts this Mac's `.local` name and its

@@ -11,15 +11,16 @@ final class BoardWindowController: NSWindowController, NSWindowDelegate {
     let folder: URL
     private let canvas = CanvasView()
 
-    /// Open `folder`'s board in its window (made full screen), or bring it forward.
+    /// Open `folder`'s board in its window (made full screen) on `page`, or bring it forward.
     @discardableResult
-    static func show(_ folder: URL, fullScreen: Bool = true) -> BoardWindowController {
+    static func show(_ folder: URL, page: String? = nil, fullScreen: Bool = true) -> BoardWindowController {
         let key = folder.standardizedFileURL
         if let existing = open[key] {
+            if let page { existing.canvas.showPage(page) }
             existing.bringForward()
             return existing
         }
-        let controller = BoardWindowController(folder: key)
+        let controller = BoardWindowController(folder: key, page: page)
         open[key] = controller
         controller.bringForward()
         if fullScreen, !AutomatedRun.isActive, !AppDelegate.isHostingTests { controller.window?.toggleFullScreen(nil) }
@@ -36,7 +37,7 @@ final class BoardWindowController: NSWindowController, NSWindowDelegate {
     /// The open board windows.
     static var windows: [BoardWindowController] { Array(open.values) }
 
-    private init(folder: URL) {
+    private init(folder: URL, page: String?) {
         self.folder = folder
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -48,7 +49,7 @@ final class BoardWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         window.contentView = canvas
-        canvas.show(folder)
+        canvas.show(folder, page: page)
         window.title = canvas.board?.title ?? folder.lastPathComponent
         window.subtitle = "Canvas"
         window.representedURL = folder

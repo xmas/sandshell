@@ -2,6 +2,21 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.70 — "On the Desk"
+- **A chat and its apps are cards on a desk.** A window's chat, canvases, browsers and Files sit side by side as cards, with the sidebar's color fading out behind them. The app your agent is using has a soft light behind it and a tinted title bar that says who's using it. Drag anywhere in the gap between cards to resize them.
+- **Arrange them your way.** The little map on an app's title bar, or on its row in the sidebar, has the layouts: beside, above or below the chat, equal columns, a grid, or one app large — each shown as a small picture.
+- **Apps live under their chat.** Each chat lists its canvases, browsers and Files under it in the sidebar, and keeps them listed while you're in another chat. Open… adds a New Canvas or New Browser; Hide Apps and Show Apps put them all away and bring the same ones back.
+- **A browser your agent can drive.** Claude and Codex can open a web page beside the chat, read it, click, type and take pictures while you watch — and you can take over any time. It asks you once per folder, keeps its own cookies, and from a sandbox it can't reach your home network or your Mac's other servers. Sandboxes made before this need a rebuild to get it; chats on this Mac can't open local servers in it yet.
+- **Several Claude accounts in one window.** Use a folder's chats in a sandbox, on this Mac, or on this Mac with another Claude account, and switch with the tiles at the window's left edge. Add Account is at the bottom of them. The folder is the sidebar's title, with the account under it, and a chat can be moved from one to another with its conversation.
+- **Clearer sign-in.** When Claude refuses your sign-in, a card over the composer says which account it is, with Sign In… and Send Again. Before a terminal in a sandbox opens, Sandshell asks about trusting the folder and says what that means there. The composer's menu shows who the chat is signed in as.
+- **Xcode for your sandboxes, if you allow it.** With Xcode registered with sbx, Sandshell asks once per folder whether its sandboxes may use it to build and test on your Mac.
+- **Beads, with its skill.** Before a new sandbox is made, Sandshell offers the beads issue tracker, and now whichever agent runs there is taught how to use it.
+- **Sandboxes made together no longer break each other.** Kits build one at a time, and a stuck builder is replaced.
+- **Commands in replies have Copy and Run.** Hover a `!` or `&` command in a reply: Run puts it in the composer, ready for Return.
+- **Share a paired device's link again.** Open Again… on a Remote Control device shows its QR code, with AirDrop and Copy.
+- **While a chat starts, it says so.** The composer reads "Starting Claude…" until you can type.
+- **Small fixes.** Question cards no longer cover the composer; selecting a line of code selects just that line; a long first turn gets its title sooner; no more pale line beside the sidebar in dark mode; canvas links in chat have a palette icon.
+
 ## v0.2.69 — "On This Mac"
 - **Chat without a sandbox.** A folder's Claude chats can now run right on your Mac — no Docker, no sbx: Settings ▸ General ▸ This Folder ▸ Agents run ▸ On this Mac. They use your own Claude sign-in and run as you, so a Mac chat says so with an amber "Mac" chip. Terminal sessions run in your login shell there too.
 - **A quicker first launch.** Sandshell asks one question: Start chatting (on this Mac, nothing to set up) or Set up sandboxes. Setting a folder up is one sheet instead of four steps.

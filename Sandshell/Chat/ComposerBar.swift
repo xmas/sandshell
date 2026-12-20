@@ -113,7 +113,7 @@ extension NSColor {
     static let composerFill = NSColor(name: nil) { a in
         a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.07) : .white
     }
-    /// The pill while you can't type in it (the agent's starting, or gone):
+    /// The pill while you can't type in it (the agent is gone):
     /// sunk a shade into the background rather than a field's white.
     static let composerUnavailableFill = NSColor(name: nil) { a in
         a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0, alpha: 0.18) : .hex("#EFEAE4")
@@ -376,6 +376,17 @@ final class ComposerBar: NSView {
     /// MCP, on the bar only while a server isn't working (else it's in `+`).
     let mcpButton = NSButton()
     let statusLabel = NSTextField(labelWithString: "")
+    /// Whose Claude and where: "you@home.example · Sandbox" (it gives way
+    /// before any control does).
+    let placeLabel = NSTextField(labelWithString: "")
+    var place: String? {
+        didSet {
+            guard place != oldValue else { return }
+            placeLabel.stringValue = place ?? ""
+            placeLabel.toolTip = place.map { "This chat runs as \($0)" }
+            apply()
+        }
+    }
     /// The one chooser: "Opus 5.5 · High" — model, effort and approvals in one menu.
     let chooserButton = NSButton()
     /// Where the choices live (and their titles): the chooser's menu is built from them.
@@ -436,6 +447,14 @@ final class ComposerBar: NSView {
         statusLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         statusLabel.setAccessibilityIdentifier("chat-status")
 
+        placeLabel.font = .role(.meta)
+        placeLabel.textColor = .secondaryLabelColor
+        placeLabel.lineBreakMode = .byTruncatingMiddle
+        placeLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        placeLabel.setContentCompressionResistancePriority(.init(2), for: .horizontal)
+        placeLabel.setAccessibilityIdentifier("chat-place")
+        placeLabel.isHidden = true
+
         chooserButton.isBordered = false
         chooserButton.imagePosition = .imageTrailing
         chooserButton.imageHugsTitle = true
@@ -461,8 +480,9 @@ final class ComposerBar: NSView {
         stack.spacing = 2
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.setViews([attachChip, mcpChip, statusLabel, chooserChip, readoutChip], in: .leading)
+        stack.setViews([attachChip, mcpChip, placeLabel, statusLabel, chooserChip, readoutChip], in: .leading)
         stack.setCustomSpacing(8, after: mcpChip)
+        stack.setCustomSpacing(8, after: placeLabel)
         stack.setCustomSpacing(8, after: statusLabel)
         stack.setCustomSpacing(6, after: chooserChip)
         addSubview(stack)
@@ -617,12 +637,13 @@ final class ComposerBar: NSView {
         let wasCompact = compact
         compact = false
         if requiredWidth(compact: false) > bounds.width { compact = true }
-        if compact != wasCompact { choicesChanged() }
+        if compact != wasCompact { choicesChanged(); apply() }
     }
 
     private func apply() {
         func show(_ chip: NSView, _ on: Bool) { if chip.isHidden == on { chip.isHidden = !on } }
         show(mcpChip, pieces.mcp && mcpFailing)
+        show(placeLabel, place != nil && !compact)
         show(chooserChip, !chooserTitle.isEmpty)
         show(readoutChip, pieces.readout && (pieces.readoutOpensDetails || contextFraction != nil || !readoutText.isEmpty))
         readoutChip.isInteractive = pieces.readoutOpensDetails
@@ -630,7 +651,7 @@ final class ComposerBar: NSView {
 
     /// The controls' width (the status text gives way to them).
     private func requiredWidth(compact: Bool) -> CGFloat {
-        let shown = stack.arrangedSubviews.filter { !$0.isHidden && $0 !== statusLabel && $0 !== chooserChip }
+        let shown = stack.arrangedSubviews.filter { !$0.isHidden && $0 !== statusLabel && $0 !== placeLabel && $0 !== chooserChip }
         let title = NSAttributedString(string: chooserTitle + " ", attributes: [.font: NSFont.role(.body)])
         let chooser = chooserChip.isHidden ? 0 : ceil(title.size().width) + 24
         return shown.reduce(chooser) { $0 + $1.fittingSize.width } + CGFloat(max(shown.count + 1, 1)) * 10

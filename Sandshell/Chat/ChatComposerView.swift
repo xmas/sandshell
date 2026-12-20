@@ -106,7 +106,6 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
         addSubview(chipRow)
         addSubview(scrollView)
         addSubview(sendButton)
-        addSubview(waitSpinner)
         heightConstraint = scrollView.heightAnchor.constraint(equalToConstant: Self.minFieldHeight)
         // Text starts 20 pt in (the line fragment pads 5 of it); the round
         // button sits 14 pt from the right edge, centred on a one-line pill and
@@ -128,8 +127,6 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
             sendButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -buttonInset),
             sendButton.widthAnchor.constraint(equalToConstant: ComposerSendButton.diameter),
             sendButton.heightAnchor.constraint(equalToConstant: ComposerSendButton.diameter),
-            waitSpinner.centerXAnchor.constraint(equalTo: sendButton.centerXAnchor),
-            waitSpinner.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor),
         ])
         rebuildChips()
     }
@@ -158,6 +155,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
             layer?.backgroundColor = (isEnabled ? NSColor.composerFill : .composerUnavailableFill).cgColor
             layer?.borderColor = NSColor.composerBorder.cgColor
         }
+        if isAway { layer?.backgroundColor = nil; layer?.borderColor = .clear }   // (no border color at all draws black)
     }
 
     /// A click in the pill's padding puts the caret in the field (none while it's off).
@@ -190,27 +188,29 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
         }
     }
 
-    /// Off, the pill says why in place of its placeholder (`reason`: "Starting
-    /// Claude…") on a sunken fill with no caret or I-beam, so it can't pass for
-    /// a field waiting for you; `busy` spins where Send goes (the agent is on
-    /// its way), else the round button keeps its own state (Reconnect).
-    func setEnabled(_ enabled: Bool, reason: String? = nil, busy: Bool = false) {
+    /// Off for a `reason` ("This chat has ended"), the pill says it in place of
+    /// its placeholder, on a sunken fill with no caret or I-beam; the round
+    /// button keeps its own state (Reconnect). Off without one (the agent is
+    /// still starting), there's no pill at all: any box there looks like
+    /// somewhere to type. Its room stays, so nothing moves when it appears.
+    func setEnabled(_ enabled: Bool, reason: String? = nil) {
+        isAway = !enabled && reason == nil
         textView.isEditable = enabled
         // An empty field has nothing to select: no I-beam over it while it's off.
-        textView.isSelectable = enabled || !textView.string.isEmpty
+        textView.isSelectable = enabled || (!isAway && !textView.string.isEmpty)
         if !enabled, window?.firstResponder === textView { window?.makeFirstResponder(nil) }
         textView.unavailable = enabled ? nil : reason
         // A draft left in it dims; the reason is drawn in its own grey.
         scrollView.alphaValue = enabled || textView.string.isEmpty ? 1 : 0.55
         chipRow.alphaValue = enabled ? 1 : 0.55
-        let spin = !enabled && busy
-        sendButton.isHidden = spin
-        if spin { waitSpinner.startAnimation(nil) } else { waitSpinner.stopAnimation(nil) }
+        scrollView.isHidden = isAway
+        sendButton.isHidden = isAway
+        chipRow.isHidden = isAway || attachments.isEmpty
         needsDisplay = true
     }
     var isEnabled: Bool { textView.isEditable }
-    /// Spins in Send's place while the agent starts.
-    private let waitSpinner = NSProgressIndicator.spinner(.small)
+    /// Not shown: there's nobody to write to yet. A draft in it waits too.
+    private(set) var isAway = false
 
     /// Where ⌘F/⌘G go while the composer has focus.
     var onFind: ((Any?) -> Void)? {
@@ -612,7 +612,7 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
             chip.spacing = 2
             chipRow.addArrangedSubview(chip)
         }
-        chipRow.isHidden = attachments.isEmpty
+        chipRow.isHidden = isAway || attachments.isEmpty
         // No chips: the field takes the pill's top too.
         let (on, off) = attachments.isEmpty ? (scrollTopToPill, scrollTopToChips) : (scrollTopToChips, scrollTopToPill)
         off?.isActive = false
@@ -655,7 +655,7 @@ final class ComposerTextView: NSTextView {
     /// Greyed text after the caret that Tab would add (a command's rest).
     var ghost: String? { didSet { if ghost != oldValue { needsDisplay = true } } }
 
-    /// Why you can't type yet ("Starting Claude…"): shown instead of the
+    /// Why you can't type ("This chat has ended"): shown instead of the
     /// placeholder while the composer is off.
     var unavailable: String? { didSet { if unavailable != oldValue { placeholderChanged() } } }
 

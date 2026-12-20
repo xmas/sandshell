@@ -31,31 +31,115 @@ extension NSColor {
     }
 }
 
-extension ThemeColors {
-    /// The Files sidebar's background: halfway from the title bar to the panes.
-    var filesSidebar: NSColor { mix(titleBar, panel, 0.5) }
+// MARK: - The desk
 
-    /// Chrome hairlines: the Files sidebar's leading edge and header rule, the
-    /// Sandbox pill's border. A shade off the title bar toward the text.
-    var chromeLine: NSColor { mix(titleBar, text, isDark ? 0.16 : 0.08) }
+/// The window's own colors, from its folder's sidebar color: the account rail,
+/// the sidebar, and the desk the chat and its apps lie on as cards, whose color
+/// is the sidebar's fading smoothly out (`side` at the sidebar's edge, `end` by
+/// `endAt`). And the light that follows the work: the window
+/// Claude is using has `glow` behind it and its title bar takes the hue.
+struct DeskColors: Equatable {
+    let isDark: Bool
+    let rail, side, end: NSColor
+    /// Text on the rail and the sidebar.
+    let ink, dim, faint: NSColor
+    /// The picked row, a row that's open on the desk, the search field.
+    let selected, open, field: NSColor
+    /// An account's tile.
+    let avatar: NSColor
+    /// A card's hairline edge, and its shadow.
+    let edge, shadow: NSColor
+    let shadowRadius: CGFloat
+    /// The window Claude is using: its title bar, the small text on that, the
+    /// light behind it and its edge.
+    let workBar, workInk, glow, workEdge: NSColor
+    let glowOpacity: Float
 
-    /// Lines inside a control (between the Sandbox pill's segments): lighter.
-    var chromeInnerLine: NSColor { mix(titleBar, text, isDark ? 0.10 : 0.04) }
+    static let endAt: CGFloat = 834
 
-    /// The Sandbox pill's fill: white on a light title bar, a lifted title-bar
-    /// tone on a dark one.
-    var pillFill: NSColor { isDark ? mix(titleBar, .white, 0.07) : .white }
+    init(sidebarHex: String, dark: Bool) {
+        let (h, picked, lightness) = NSColor.hex(sidebarHex).hslComponents
+        // A grey stays grey; anything else is a tone, never a vivid wall of color.
+        let grey = picked < 0.04
+        let s = grey ? picked : min(max(picked, 0.12), 0.42)
+        func c(_ saturation: CGFloat, _ l: CGFloat, _ alpha: CGFloat = 1) -> NSColor {
+            .hsl(h, grey ? picked : min(saturation, 1), l, alpha)
+        }
+        isDark = dark
+        if dark {
+            // A dark pick is used as it is; a brighter one comes down to a background.
+            let l = min(max(lightness, 0.13), 0.24)
+            rail = c(s, l * 0.68)
+            side = c(s, l)
+            end = c(0.07, 0.12)
+            ink = .hex("EEF1F7")
+            dim = c(0.18, 0.74)
+            faint = c(0.12, 0.56)
+            selected = .white.withAlphaComponent(0.11)
+            open = .white.withAlphaComponent(0.06)
+            field = .black.withAlphaComponent(0.24)
+            avatar = c(0.24, 0.34)
+            edge = .white.withAlphaComponent(0.12)
+            shadow = .black.withAlphaComponent(0.22)
+            shadowRadius = 5
+            workBar = Self.bar(under: ink, from: 0.29, by: -0.01) { c(0.36, $0) }
+            workInk = c(0.30, 0.80)
+            glow = c(0.72, 0.60)
+            workEdge = c(0.45, 0.58, 0.6)
+            glowOpacity = 0.36
+        } else {
+            rail = c(s, 0.82)
+            side = c(s + 0.14, 0.89)
+            end = .hex("FAFAFB")
+            ink = c(0.30, 0.15)
+            dim = c(0.16, 0.38)
+            faint = c(0.12, 0.50)
+            selected = .white.withAlphaComponent(0.77)
+            open = .white.withAlphaComponent(0.49)
+            field = .white.withAlphaComponent(0.61)
+            avatar = c(0.26, 0.52)
+            edge = .black.withAlphaComponent(0.12)
+            shadow = NSColor.hex("1C2740").withAlphaComponent(0.10)
+            shadowRadius = 5
+            workBar = Self.bar(under: ink, from: 0.89, by: 0.01) { c(0.68, $0) }
+            workInk = c(0.28, 0.36)
+            glow = c(0.70, 0.62)
+            workEdge = c(0.45, 0.58, 0.6)
+            glowOpacity = 0.42
+        }
+    }
 
-    /// The Sandbox pill's label segment: a tint between the pill and the bar.
-    var pillLabelFill: NSColor { isDark ? mix(titleBar, .white, 0.03) : mix(titleBar, .white, 0.6) }
+    /// A bar that text reads on: some hues (yellow, green) need a step or more.
+    private static func bar(under ink: NSColor, from lightness: CGFloat, by step: CGFloat, _ color: (CGFloat) -> NSColor) -> NSColor {
+        var l = lightness
+        while color(l).contrast(with: ink) < 7.05, (0.05...0.97).contains(l + step) { l += step }
+        return color(l)
+    }
 
-    /// A pressed / on toolbar button (the Files toggle while Files shows).
-    var chromePressed: NSColor { text.withAlphaComponent(isDark ? 0.14 : 0.08) }
+    /// The desk's color `x` points from the sidebar's edge.
+    func color(at x: CGFloat) -> NSColor {
+        let t = min(max(x / Self.endAt, 0), 1)
+        return t == 0 ? side : t == 1 ? end : side.mixed(with: end, t * t * (3 - 2 * t))
+    }
+}
 
-    /// A hovered toolbar button.
-    var chromeHover: NSColor { text.withAlphaComponent(isDark ? 0.09 : 0.05) }
+extension NSColor {
+    /// Hue (0–1), saturation and lightness, as CSS's `hsl()` means them.
+    var hslComponents: (hue: CGFloat, saturation: CGFloat, lightness: CGFloat) {
+        guard let c = usingColorSpace(.sRGB) else { return (0, 0, 0.5) }
+        let (r, g, b) = (c.redComponent, c.greenComponent, c.blueComponent)
+        let high = max(r, g, b), low = min(r, g, b), d = high - low, l = (high + low) / 2
+        guard d > 0.0001 else { return (0, 0, l) }
+        let h = high == r ? (g - b) / d + (g < b ? 6 : 0) : high == g ? (b - r) / d + 2 : (r - g) / d + 4
+        return (h / 6, d / (1 - abs(2 * l - 1)), l)
+    }
 
-    private func mix(_ a: NSColor, _ b: NSColor, _ fraction: CGFloat) -> NSColor {
-        (a.usingColorSpace(.sRGB) ?? a).blended(withFraction: fraction, of: b.usingColorSpace(.sRGB) ?? b) ?? a
+    static func hsl(_ h: CGFloat, _ s: CGFloat, _ l: CGFloat, _ alpha: CGFloat = 1) -> NSColor {
+        let a = s * min(l, 1 - l)
+        func f(_ n: CGFloat) -> CGFloat {
+            let k = (n + h * 12).truncatingRemainder(dividingBy: 12)
+            return l - a * max(-1, min(k - 3, 9 - k, 1))
+        }
+        return NSColor(srgbRed: f(0), green: f(8), blue: f(4), alpha: alpha)
     }
 }

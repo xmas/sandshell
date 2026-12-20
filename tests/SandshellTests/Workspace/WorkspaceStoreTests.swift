@@ -145,7 +145,9 @@ struct WorkspaceStoreSharingTests {
         let store = try WorkspaceStore.shared(root: root)
 
         #expect(store.state.folders == saved.folders)
-        #expect(store.state.sessions == [session], "Saved sessions come back as they were")
+        var placed = session
+        placed.place = .sandbox   // saved before sessions recorded where they run
+        #expect(store.state.sessions == [placed], "Saved sessions come back as they were")
         #expect(store.state.expandedFolderIDs == saved.expandedFolderIDs)
     }
 

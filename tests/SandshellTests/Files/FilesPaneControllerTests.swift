@@ -16,6 +16,17 @@ struct FilesPaneControllerTests {
         defaults = try #require(UserDefaults(suiteName: suite))
     }
 
+    /// A click in the tree opens in the editor, and git's answer reaches both:
+    /// all of it is set up as the view loads.
+    @Test func theTreeAndTheEditorAreConnected() {
+        let files = FilesPaneController(tabsKey: "filesTabs:" + suite, layoutKey: suite)
+        files.loadViewIfNeeded()
+        #expect(files.tree.onOpen != nil && files.tree.onOpenAtLine != nil && files.tree.onScope != nil)
+        #expect(files.tree.onGitStatus != nil && files.tree.onFilesChanged != nil)
+        #expect(files.tree.onFileMoved != nil && files.tree.onFilesTrashed != nil)
+        #expect(files.editor.onRevealInTree != nil && files.editor.onEditedChange != nil)
+    }
+
     @Test func folderKeyIsTheStandardizedPath() {
         #expect(FilesPaneController.folderTabsKey(URL(fileURLWithPath: "/srv/repo/sub/../")) == "filesTabs:/srv/repo")
     }

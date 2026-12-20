@@ -13,6 +13,9 @@ struct RemoteDevice: Codable, Identifiable, Equatable, Sendable {
     var lastSeen: Date?
     /// Where it last connected from.
     var lastAddress: String?
+    /// The name (or IP) it last opened this Mac by: its browser's pairing is
+    /// for that address alone, so that's the one to open again.
+    var lastHost: String?
 }
 
 /// The devices paired with this Mac (in the app's defaults: only token hashes).
@@ -64,10 +67,11 @@ final class RemoteDevices: ObservableObject {
     }
 
     /// A device made a request (saved at most once a minute).
-    func touch(_ id: UUID, from address: String) {
+    func touch(_ id: UUID, from address: String, at host: String? = nil) {
         guard let i = devices.firstIndex(where: { $0.id == id }) else { return }
         devices[i].lastSeen = .now
         devices[i].lastAddress = address
+        if let host { devices[i].lastHost = host }
         if Date.now.timeIntervalSince(lastSaved) > 60 { save() }
     }
 

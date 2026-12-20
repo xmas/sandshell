@@ -13,6 +13,22 @@ final class FilesHeaderView: NSStackView {
     var onBranchClick: (() -> Void)?
     /// Show or hide the file tree's column / the diff column.
     var onToggleTree: (() -> Void)?
+    /// Hide Files (its row under the chat shows it again).
+    var onClose: (() -> Void)?
+    private(set) lazy var closeButton = NSButton.symbol(
+        "xmark", label: "Hide Files (⇧⌥⌘0)", pointSize: TypeRole.meta.symbolPointSize,
+        size: NSSize(width: 24, height: 22), target: self, action: #selector(closeClicked), id: "files-close")
+    /// The little map of where Files is: how wide it is, and the layouts.
+    var layoutItems: () -> [NSMenuItem] = { [] }
+    private(set) lazy var layoutButton = NSButton.symbol(
+        "rectangle.trailinghalf.inset.filled", label: "Layout", pointSize: TypeRole.meta.symbolPointSize,
+        size: NSSize(width: 24, height: 22), target: self, action: #selector(layoutClicked), id: "files-layout")
+    var deskPosition: CGRect? {
+        didSet {
+            guard deskPosition != oldValue, let deskPosition else { return }
+            layoutButton.image = DeskMap.image(of: [deskPosition], filled: 0)
+        }
+    }
     private(set) lazy var treeToggle = NSButton.symbol(
         "sidebar.left", label: "Hide the File Tree (⌥⌘1)", pointSize: TypeRole.meta.symbolPointSize,
         size: NSSize(width: 24, height: 22), target: self, action: #selector(treeClicked), id: "files-tree-toggle")
@@ -60,6 +76,8 @@ final class FilesHeaderView: NSStackView {
         title.textColor = colors.text
         branch.textColor = colors.text2
         treeToggle.contentTintColor = colors.text2
+        closeButton.contentTintColor = colors.text2
+        layoutButton.contentTintColor = colors.text2
     }
 
     /// The toggles say what they'll do.
@@ -76,6 +94,12 @@ final class FilesHeaderView: NSStackView {
     }
     #endif
 
+    @objc private func layoutClicked() {
+        let menu = NSMenu()
+        menu.items = layoutItems()
+        menu.popUp(below: layoutButton)
+    }
+    @objc private func closeClicked() { onClose?() }
     @objc private func branchClicked() { onBranchClick?() }
     @objc private func treeClicked() { onToggleTree?() }
 }

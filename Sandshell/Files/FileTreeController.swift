@@ -103,6 +103,7 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
         outline.outlineTableColumn = column
         outline.headerView = nil
         outline.style = .sourceList
+        outline.backgroundColor = .clear   // the card shows through, not a sidebar's material
         outline.rowHeight = 22
         outline.indentationPerLevel = 13
         outline.dataSource = self
@@ -395,14 +396,15 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     /// Git's marks changed: only the rows whose mark did are drawn again (a
     /// whole reload, every row's cell and icon, on every status).
     private func reloadBadges(from old: GitStatus) {
-        func mark(_ node: FileNode, _ status: GitStatus) -> (GitStatus.Change?, Bool) {
-            let path = node.url.path, real = node.url.realPath
+        func mark(_ node: FileNode, _ real: String, _ status: GitStatus) -> (GitStatus.Change?, Bool) {
+            let path = node.url.path
             return (status.changes[path] ?? status.changes[real],
                     node.isDirectory && (status.dirtyFolders.contains(path) || status.dirtyFolders.contains(real)))
         }
         let rows = (0..<outline.numberOfRows).filter { row in
             guard let node = outline.item(atRow: row) as? FileNode else { return false }
-            return mark(node, old) != mark(node, git)
+            let real = node.url.realPath   // (asks the disk: once a row)
+            return mark(node, real, old) != mark(node, real, git)
         }
         guard !rows.isEmpty else { return }
         outline.reloadData(forRowIndexes: IndexSet(rows), columnIndexes: IndexSet(integer: 0))
@@ -910,8 +912,6 @@ final class FileTreeController: NSViewController, NSOutlineViewDataSource, NSOut
     func debugRefresh() { refreshNow() }
     /// Saved at once (not on the next turn), so the self-test can read it back.
     func debugExpand(_ url: URL) { if let n = node(for: url) { outline.expandItem(n); saveExpansion() } }
-    func debugCollapseAll() { outline.collapseItem(nil, collapseChildren: true) }
-    func debugIsExpanded(_ url: URL) -> Bool { node(for: url).map { outline.isItemExpanded($0) } ?? false }
     #endif
 
     // MARK: File operations (undoable)

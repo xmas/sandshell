@@ -96,15 +96,11 @@ private final class TerminalRuntimeController {
         if let rid = resumeID, activityWatches[id]?.transcriptURL == nil,
            let url = TranscriptReader.transcriptURL(
                 agent: session.agent, workdir: session.workdir,
-                home: controller.launchHome(for: session.agent), id: rid) {
+                home: controller.launchHome(for: session), id: rid) {
             updateActivityWatch(id) { $0.transcriptURL = url }
             claimedTranscripts.insert(url)
         }
         watchAgentActivity(session)
-    }
-
-    func stopTracking(_ id: UUID) {
-        releaseTranscript(id)
     }
 
     func stopAll() {
@@ -124,7 +120,7 @@ private final class TerminalRuntimeController {
                 guard !Task.isCancelled, let self, self.isTerminalAlive(id),
                       let s = self.controller.session(id: id) else { return }
                 // A Claude account of the workspace's own: its transcripts are in its folder.
-                let home = self.controller.launchHome(for: s.agent)
+                let home = self.controller.launchHome(for: s)
                 await self.pollExecLifecycle(id)
                 guard !Task.isCancelled else { return }
                 if self.exited.contains(id) { continue }
@@ -373,6 +369,8 @@ final class SessionSurfaces {
     /// A session's terminal or chat is up (or failed to start): every pane
     /// showing it shows it now.
     var onLaunched: (UUID) -> Void = { _ in }
+    /// A chat's history is in, or its turn ended: it may have drawn on a board.
+    var onChatSettled: (UUID) -> Void = { _ in }
     /// When each chat was last reconnected without being asked (at most once a minute).
     var lastAutoReconnect: [UUID: Date] = [:]
 
@@ -404,14 +402,14 @@ final class SessionSurfaces {
 
     /// A terminal Claude stops at the folder-trust question until it's answered:
     /// the session needs you, until Claude records the answer or the terminal goes.
-    func watchFolderTrust(_ id: UUID, workdir: String, terminal: TerminalSession) {
-        let home = controller.claudeHome   // its own Claude account's, if the workspace has one
-        guard ClaudeFolderTrust.isTrusted(workdir: workdir, home: home) == false else { return }
+    /// `file`: where Claude keeps the answer (its own account's, if the workspace has one).
+    func watchFolderTrust(_ id: UUID, workdir: String, record file: URL, terminal: TerminalSession) {
+        guard ClaudeFolderTrust.isTrusted(workdir: workdir, record: file) == false else { return }
         Log.info(.workspace, "claude hasn't been told to trust \(workdir): the terminal will ask")
         controller.setWaiting(id, true, for: "you to trust this folder", ask: "Trust this folder? Answer in the terminal.")
         Task { [weak self, weak terminal] in
             // Read again (it can be megabytes of JSON) only once it's been written.
-            let record = home.appending(path: ".claude/.claude.json").path(percentEncoded: false)
+            let record = file.path(percentEncoded: false)
             func written() -> Date? { (try? FileManager.default.attributesOfItem(atPath: record))?[.modificationDate] as? Date }
             var seen = written()
             while let self, let terminal, self.terminals[id] === terminal {
@@ -419,7 +417,7 @@ final class SessionSurfaces {
                 let now = written()
                 guard now != seen else { continue }
                 seen = now
-                if ClaudeFolderTrust.isTrusted(workdir: workdir, home: home) != false { break }
+                if ClaudeFolderTrust.isTrusted(workdir: workdir, record: file) != false { break }
             }
             self?.controller.setWaiting(id, false)
         }
@@ -459,6 +457,28 @@ final class SessionSurfaces {
         controller.setPlanProgress(id, nil)   // and its turn's plan
         NotificationManager.shared.withdrawNeedsInput(sessionID: id)
         controller.setStopped(id, nil)   // a stopped chat's reason doesn't follow it to Terminal
+    }
+
+    /// End a session's terminal or chat here, so it can start in another
+    /// section: the tag its processes carry when it isn't the session's own.
+    func end(_ id: UUID) -> String? {
+        closeChat(id)
+        dropTerminal(id)
+        launchFailures[id] = nil
+        declinedRestores.remove(id)
+        return leftoverProcesses.removeValue(forKey: id)
+    }
+
+    /// Tear down a session's terminal. That it exited (or was stopped) goes
+    /// with it: the next terminal starts anew.
+    func dropTerminal(_ id: UUID) {
+        runtime.resetExit(id)
+        guard let terminal = terminals.removeValue(forKey: id) else { return }
+        terminal.view.removeFromSuperview()
+        terminal.cleanup()
+        runtime.terminalRemoved(id)
+        searchWindows[id]?.close()
+        searchWindows[id] = nil
     }
 
     /// Relaunch a chat, resuming its conversation (to take a new model): the
@@ -541,14 +561,12 @@ final class TerminalStackController: NSViewController {
     /// The session this pane shows (the pane tree decides; nil = empty pane).
     private(set) var shownSession: UUID?
     /// Focused pane: the one the sidebar selection and toolbar act on.
-    var isFocused = true { didSet { updateFocusRing() } }
-    /// More than one pane in the window: unfocused ones dim, the strip names
-    /// the session, and Close does something.
-    var showsFocusRing = false {
+    var isFocused = true
+    /// More than one pane in the window: Close does something.
+    var hasNeighbors = false {
         didSet {
-            updateFocusRing()
             updateDesign()
-            emptyCloseButton.isHidden = !showsFocusRing
+            emptyCloseButton.isHidden = !hasNeighbors
             updateStripName()
         }
     }
@@ -560,51 +578,94 @@ final class TerminalStackController: NSViewController {
 
     /// At the window's top-left with the sidebar hidden (room for the traffic
     /// lights, and the sidebar's toggle); at its top-right (the Files toggle).
-    func setWindowCorners(leading: Bool, trailing: Bool, filesShown: Bool) {
+    func setWindowCorners(leading: Bool, besideRail: Bool, trailing: Bool, filesShown: Bool) {
         titleStrip.isWindowLeading = leading
+        titleStrip.isBesideRail = besideRail
         titleStrip.isWindowTrailing = trailing
         titleStrip.filesShown = filesShown
     }
 
-    /// The title strip's Show Board, for this session.
-    var onShowBoard: ((UUID) -> Void)?
+    /// The title strip's Hide Apps / Show Apps, for this session.
+    var onToggleApps: ((UUID) -> Void)?
     /// The strip's Design button: turn design on, then show or put away the board.
     var onToggleBoard: ((UUID) -> Void)?
     /// A board in the transcript's artboard strip was clicked: show it, on that artboard.
     var onShowArtboard: ((URL, String?) -> Void)?
-    /// Beside its partner — a design session's chat and its board, side by
-    /// side (`PaneTreeController.designPairs`): one band; the board's Close is the pair's.
-    var isInDesignPair = false { didSet { if isInDesignPair != oldValue { updateDesign() } } }
-    /// Which edge of this pane the pair's seam is on (nil: not in a pair).
-    var seamSide: PaneStripView.SeamSide? {
-        get { titleStrip.seamSide }
-        set { titleStrip.seamSide = newValue }
+    /// Panes other than this chat and its canvases are open.
+    var othersWouldStay = false { didSet { if othersWouldStay != oldValue { updateDesign() } } }
+    /// Several chats are up and this isn't the one you're in.
+    var stepsBack: Bool {
+        get { titleStrip.stepsBack }
+        set { titleStrip.stepsBack = newValue }
     }
 
-    /// A design session's mark on the strip (its pane, or its board's), the
-    /// strip's Design button, Close on the board's side of a pair, and the
-    /// chat's artboard strip.
+    /// The window's colors: the card's edge, and an app in use's light.
+    var desk: DeskColors? {
+        didSet {
+            guard desk != oldValue else { return }
+            titleStrip.desk = desk
+            applyEdge(animated: false)
+        }
+    }
+
+    /// What its title bar calls it, in the layouts' menus.
+    var cardName: String { titleStrip.name ?? (shownBrowser != nil ? "Browser" : "Canvas") }
+    /// Where this app is on the desk, for its title bar's map (nil: no map).
+    var deskPosition: CGRect? {
+        get { titleStrip.deskPosition }
+        set { titleStrip.deskPosition = newValue }
+    }
+    /// The layouts this card's title bar offers.
+    var layoutItems: () -> [NSMenuItem] = { [] }
+
+    /// The agent using this pane's app now: "Claude", drawing on the canvas or
+    /// driving the browser. Nil: nobody (a chat's own card never lights).
+    private(set) var user: String? {
+        didSet {
+            guard user != oldValue else { return }
+            titleStrip.user = user
+            applyEdge(animated: true)
+        }
+    }
+
+    func updateUser() {
+        guard let owner = boardOwner, let canvas = shownCanvas(in: controller) else { return user = nil }
+        let used = if let browser = canvas.browser {
+            controller.browsers[owner]?.first { $0.id == browser }?.isWorking == true
+        } else {
+            controller.drawingCanvases.contains { $0.matches(canvas) }
+        }
+        user = used ? controller.session(id: owner)?.agent.displayName ?? "An agent" : nil
+    }
+
+    private func applyEdge(animated: Bool) {
+        guard isViewLoaded, let desk else { return }
+        view.layer?.fade("borderColor", to: (user == nil ? desk.edge : desk.workEdge).cgColor, animated: animated)
+    }
+
+    /// What the card is: its mark on the strip, the strip's Design button, its
+    /// ✕, and the chat's artboard strip.
     func updateDesign() {
         guard isViewLoaded else { return }
-        var design: PaneStripView.Design?
+        var shown: PaneStripView.Shown?
         var toggle: PaneStripView.DesignToggle?
         if let board = shownBoard {
-            if let id = controller.designSession(forBoard: board), let tint = controller.session(id: id)?.designTint {
-                design = .board(tint.color)
-            }
+            let id = boardOwner ?? controller.designSession(forBoard: board)
+            shown = .canvas(tint: id.flatMap(controller.session(id:))?.designTint?.color)
+        } else if shownBrowser != nil {
+            shown = .browser
         } else if let id = shownSession, let session = controller.session(id: id) {
-            if let tint = session.designTint { design = .chat(tint.color, session.agent) }
-            toggle = session.designTint.map { .on($0.color, shown: !session.boardHidden) } ?? .off
-            // Beside its canvas, the pair's one title has Hide Canvas (the canvas's half).
-            if isInDesignPair { toggle = nil }
+            shown = .session(session.agent, tint: session.designTint?.color)
+            let isOut = controller.shownCanvases(of: id).contains { $0.browser == nil }
+            toggle = session.designTint.map { .on($0.color, shown: isOut) } ?? .off
             chats[id]?.setArtboardStrip(color: session.designTint?.color,
                                         board: session.boardHidden ? controller.boardFolder(of: session) : nil)
         }
-        titleStrip.pairedCanvas = isInDesignPair && shownBoard != nil ? (madeCanvas?.stripLabel ?? "Canvas") : nil
-        titleStrip.canvasMenu = { [weak self] in self?.madeCanvas?.pagesMenu() }
-        titleStrip.design = design
+        titleStrip.shown = shown
         titleStrip.designToggle = toggle
-        titleStrip.canClose = showsFocusRing && !(isInDesignPair && shownBoard == nil)
+        // An app's ✕ hides it. A chat's takes its apps too, so it's there
+        // only when another pane would be left.
+        titleStrip.canClose = boardOwner != nil || hasNeighbors && (shownSession == nil || othersWouldStay)
     }
     /// The sidebar's "+ New Session" menu (an empty pane's New Session).
     var newSessionMenu: (() -> NSMenu?)?
@@ -640,9 +701,6 @@ final class TerminalStackController: NSViewController {
     private let frameView = NSView()
     /// Sandbox › folder › branch › name, and the pane's controls.
     private let titleStrip = PaneStripView()
-    private let titleLine = NSView()
-    /// Over an unfocused pane's content (when split): a translucent wash of the background.
-    private let dimOverlay = PassThroughView()
     private var backgroundPopover: NSPopover?
     private var remotePopover: NSPopover?
     // Kit startup banner (failed / warning / still installing), above the frame.
@@ -688,7 +746,7 @@ final class TerminalStackController: NSViewController {
     /// Show `id` in this pane (nil = empty).
     func show(_ id: UUID?) {
         shownSession = id
-        if id != nil { shownBoard = nil }
+        clearBoard()
         emptyCanvasIfPutAway()
         refresh()
     }
@@ -697,13 +755,70 @@ final class TerminalStackController: NSViewController {
 
     /// The Canvas board this pane shows instead of a session (its folder).
     private(set) var shownBoard: URL?
+    /// The chat it's shown beside (nil: opened on its own).
+    private(set) var boardOwner: UUID?
+    /// The board's page it shows (nil: not known yet, or an empty board).
+    private(set) var shownPage: String?
+    /// The canvas went to another page itself; which one it was.
+    var onCanvasPage: ((CanvasRef) -> Void)?
+
+    /// The canvas this pane shows, as its chat keeps it.
+    func shownCanvas(in controller: WorkspaceController) -> CanvasRef? {
+        if let shownBrowser { return CanvasRef(browser: shownBrowser) }
+        return shownBoard.map { CanvasRef(board: controller.relativeBoard($0), page: shownPage) }
+    }
+
+    private func clearBoard() {
+        shownBoard = nil
+        boardOwner = nil
+        shownPage = nil
+        shownBrowser = nil
+        browserView?.removeFromSuperview()   // its page goes on, off screen
+        browserView = nil
+    }
+
+    // MARK: Browser
+
+    /// The chat's browser this pane shows (`boardOwner` is the chat).
+    private(set) var shownBrowser: UUID?
+    private var browserView: NSView?
+
+    /// Show one of `owner`'s browsers in this pane (it replaces the session shown).
+    func showBrowser(_ id: UUID, for owner: UUID) {
+        clearBoard()
+        shownBrowser = id
+        boardOwner = owner
+        shownSession = nil
+        emptyCanvasIfPutAway()
+        refresh()
+    }
+
+    private var browserTitle: String {
+        guard let boardOwner, let shownBrowser else { return "Browser" }
+        return controller.appName(CanvasRef(browser: shownBrowser), of: boardOwner) ?? "Browser"
+    }
+
+    private func showBrowserPage(_ id: UUID) {
+        let view = browserView ?? {
+            let made = NSHostingView(rootView: BrowserPane(hub: .hub(for: controller.rootURL), id: id))
+            made.sizingOptions = []
+            addTerminalView(made)
+            browserView = made
+            return made
+        }()
+        showBesideChat(view, folder: controller.rootURL, title: browserTitle, kind: "Browser")
+    }
     private lazy var canvas: CanvasView = {
         let view = CanvasView()
         addTerminalView(view)
         // Its artboards came or went: the strip counts them, and names the board.
-        view.onLoad = { [weak self] in
-            self?.updateStripName()
-            self?.updateDesign()
+        view.onLoad = { [weak self, weak view] in
+            guard let self, self.shownBoard != nil else { return }
+            self.updateStripName()
+            self.updateDesign()
+            guard let page = view?.pageID, page != self.shownPage, let old = self.shownCanvas(in: self.controller) else { return }
+            self.shownPage = page
+            self.onCanvasPage?(old)
         }
         madeCanvas = view
         return view
@@ -717,18 +832,28 @@ final class TerminalStackController: NSViewController {
         if shownBoard == nil { madeCanvas?.show(nil) }
     }
 
-    /// Show a board's folder in this pane (it replaces the session shown).
-    func showBoard(_ folder: URL?) {
+    /// Show a board's folder in this pane (it replaces the session shown), on
+    /// `page`, beside the chat `owner`.
+    func showBoard(_ folder: URL?, page: String? = nil, for owner: UUID? = nil) {
+        clearBoard()
         shownBoard = folder
+        boardOwner = folder == nil ? nil : owner
+        shownPage = page
         if folder != nil { shownSession = nil }
         emptyCanvasIfPutAway()
         refresh()
     }
 
     private func showCanvas(_ folder: URL) {
-        canvas.show(folder)
-        hideHostContents(except: canvas)
-        canvas.isHidden = false
+        canvas.show(folder, page: shownPage, standalone: boardOwner == nil)
+        showBesideChat(canvas, folder: folder, title: canvas.board?.title ?? folder.lastPathComponent,
+                       kind: "Canvas · \(folder.path(percentEncoded: false).tildeAbbreviated)")
+    }
+
+    /// A canvas or a browser fills the pane: nothing of a session's shows.
+    private func showBesideChat(_ view: NSView, folder: URL, title: String, kind: String) {
+        hideHostContents(except: view)
+        view.isHidden = false
         activeSessionID = nil
         frameView.isHidden = false
         restartButton.isHidden = true
@@ -741,10 +866,8 @@ final class TerminalStackController: NSViewController {
         titleStrip.update(folder: folder, access: controller.sandboxAccess(for: folder, agent: controller.primaryAgent))
         titleStrip.setViewMode(nil)
         updateStripName()
-        let title = canvas.board?.title ?? folder.lastPathComponent
-        onChromeChange?(Chrome(agent: nil, title: title, subtitle: "Canvas · \(folder.path(percentEncoded: false).tildeAbbreviated)"))
+        onChromeChange?(Chrome(agent: nil, title: title, subtitle: kind))
         onStatusChange?("", false)
-        updateFocusRing()
     }
 
     /// Bring one of the shown board's artboards into view.
@@ -770,6 +893,7 @@ final class TerminalStackController: NSViewController {
     /// Re-send this pane's identity/status to the window (it became focused).
     func reemitChrome() {
         if let board = shownBoard { return showCanvas(board) }
+        if let browser = shownBrowser { return showBrowserPage(browser) }
         if let id = activeSessionID, id == shownSession, let session = controller.session(id: id) {
             configureHeader(session)
             updateHeaderStatus(id)
@@ -779,27 +903,23 @@ final class TerminalStackController: NSViewController {
         }
     }
 
-    /// With several panes, the ones not in focus are dimmed: their content
-    /// slightly, their strip to 40 % (until the pointer is over it).
-    private func updateFocusRing() {
-        guard isViewLoaded else { return }
-        let c = controller.theme.colors
-        // Flush panes: the split's hairlines are their edges, not a card's border.
-        frameView.layer?.borderWidth = 0
-        view.layer?.borderWidth = 0
-        dimOverlay.layer?.backgroundColor = c.termBg.withAlphaComponent(0.2).cgColor
-        dimOverlay.isHidden = !(showsFocusRing && !isFocused)
-        titleStrip.isFocusedPane = isFocused
-        titleStrip.dimsUnfocused = showsFocusRing
-    }
-
     /// The strip names what the pane shows: it's the title bar (there's no other).
     private func updateStripName() {
-        // A session on the Mac runner says so (a board, or nothing, runs nowhere).
-        titleStrip.runsOnMac = shownBoard == nil && activeSessionID.flatMap(controller.session(id:)) != nil && controller.runsOnMac
-        if let board = shownBoard {
-            return titleStrip.setName(canvas.board?.title ?? board.lastPathComponent)
+        // Where the session runs (a board, or nothing, runs nowhere).
+        let shown = shownBoard == nil ? activeSessionID.flatMap(controller.session(id:)) : nil
+        titleStrip.runner = shown.map { controller.place(of: $0).runner }
+        titleStrip.moveItems = { [weak self] in
+            guard let self, self.shownBoard == nil, let id = self.activeSessionID else { return [] }
+            return (self.view.window?.windowController as? MainWindowController)?.moveItems(for: id) ?? []
         }
+        if let board = shownBoard {
+            // Beside its chat, by its page; on its own, by its board.
+            guard let boardOwner else { return titleStrip.setName(canvas.board?.title ?? board.lastPathComponent) }
+            let listed = madeCanvas?.showsAllPages == true ? nil
+                : shownCanvas(in: controller).flatMap { controller.appName($0, of: boardOwner) }
+            return titleStrip.setName(listed ?? madeCanvas?.stripLabel ?? "Canvas")
+        }
+        if shownBrowser != nil { return titleStrip.setName(browserTitle) }
         guard let id = activeSessionID, let session = controller.session(id: id) else {
             return titleStrip.setName(nil)
         }
@@ -850,9 +970,11 @@ final class TerminalStackController: NSViewController {
     }
 
     private func showLaunchFailure(_ message: String) {
-        showStatus("Couldn't start the sandbox\n\n" + message, busy: false)
+        let session = shownSession.flatMap { controller.session(id: $0) }
+        let inSandbox = session.map { !controller.runsOnMac($0) } ?? true
+        showStatus("Couldn't start \(inSandbox ? "the sandbox" : "it on this Mac")\n\n" + message, busy: false)
         // Its sandbox's build failed: what sbx printed up to then.
-        if let agent = shownSession.flatMap({ controller.session(id: $0) })?.containerAgentKind,
+        if inSandbox, let agent = session?.containerAgentKind,
            case .failed = controller.containerPhases[agent] {
             showBuildLog(agent)
         }
@@ -860,9 +982,9 @@ final class TerminalStackController: NSViewController {
         editSettingsPane = lower.contains("kit") ? .kits : lower.contains("mount") ? .mounts : .sandboxes
         editSettingsButton.title = editSettingsPane == .kits ? "Edit Kits…"
             : editSettingsPane == .mounts ? "Edit Mounts…" : "Sandbox Settings…"
-        editSettingsButton.isHidden = false
+        editSettingsButton.isHidden = !inSandbox
         // Kits in sbx's older format: one click turns them off and starts it again.
-        kitsToTurnOff = shownSession.flatMap { controller.session(id: $0) }
+        kitsToTurnOff = (inSandbox ? session : nil)
             .map { controller.legacyKits(for: $0.containerAgentKind) } ?? []
         turnOffKitsButton.title = kitsToTurnOff.count == 1
             ? "Turn Off “\(KitStore.displayName(kitsToTurnOff[0]))”" : "Turn Off \(kitsToTurnOff.count) Kits"
@@ -923,44 +1045,39 @@ final class TerminalStackController: NSViewController {
         container.onPasteboardDragEnd = { [weak self] in self?.attachDropZone.isHidden = true }
         container.registerForDraggedTypes(Self.terminalPasteboardTypes)
         container.wantsLayer = true   // so the panel background actually paints
-        for v in [frameView, titleStrip, titleLine, host] {
+        for v in [frameView, titleStrip, host] {
             v.translatesAutoresizingMaskIntoConstraints = false
             v.wantsLayer = true
         }
 
-        // The pane: its title strip (the window's title bar) over the content, flush.
+        // The pane is a card on the desk: its title bar over its content.
+        container.layer?.cornerRadius = DeskView.cardRadius
+        container.layer?.cornerCurve = .circular   // as its shadow's path is
+        container.layer?.masksToBounds = true
+        container.layer?.borderWidth = 1
         frameView.layer?.borderWidth = 0
         titleStrip.onShowFiles = { [weak self] changesOnly in self?.onShowFiles?(changesOnly) }
         titleStrip.onPickView = { [weak self] mode in self?.pickView(mode) }
         titleStrip.onSplitRight = { [weak self] in self?.onSplit?(.trailing) }
         titleStrip.onSplitDown = { [weak self] in self?.onSplit?(.bottom) }
         titleStrip.onClose = { [weak self] in self?.onClosePane?() }
-        titleStrip.onRunInSandbox = { [weak self] in self?.controller.setRunner(.sandbox) }
-        NotificationCenter.default.publisher(for: WorkspaceController.runnerChanged)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.updateStripName() }
-            .store(in: &cancellables)
-        // Only the canvas goes: the pane's ✕ in a pair closed both.
-        titleStrip.onHideCanvas = { [weak self] in
-            guard let self, let board = self.shownBoard, let id = self.controller.designSession(forBoard: board) else { return }
-            self.controller.setBoardHidden(id, true)
-        }
+        titleStrip.layoutItems = { [weak self] in self?.layoutItems() ?? [] }
         titleStrip.onToggleSidebar = { [weak self] in self?.onToggleSidebar?() }
         titleStrip.onToggleFiles = { [weak self] in self?.onToggleFiles?() }
         titleStrip.onToggleDesign = { [weak self] in
             if let id = self?.shownSession, self?.shownBoard == nil { self?.onToggleBoard?(id) }
         }
-        titleStrip.onShowBoard = { [weak self] in
-            if let id = self?.activeSessionID { self?.onShowBoard?(id) }
+        titleStrip.appsTitle = { [weak self] in self?.activeSessionID.flatMap { self?.controller.appsTitle(of: $0) } }
+        titleStrip.onToggleApps = { [weak self] in
+            if let id = self?.activeSessionID { self?.onToggleApps?(id) }
         }
         titleStrip.onBoardWindow = { [weak self] in
-            if let board = self?.shownBoard { BoardWindowController.show(board) }
+            if let board = self?.shownBoard { BoardWindowController.show(board, page: self?.shownPage) }
         }
         titleStrip.onStopSession = { [weak self] in self?.stopClicked() }
         titleStrip.onRestartSession = { [weak self] in self?.headerRestartClicked() }
         titleStrip.onRemote = { [weak self] anchor in self?.showRemoteControl(below: anchor) }
         frameView.addSubview(titleStrip)
-        frameView.addSubview(titleLine)
         frameView.addSubview(host)
         attachDropZone.setTitle("Drop to attach", symbol: "paperclip")
         attachDropZone.isHidden = true
@@ -1068,10 +1185,6 @@ final class TerminalStackController: NSViewController {
             titleStrip.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
             titleStrip.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
             titleStrip.heightAnchor.constraint(equalToConstant: PaneStripView.height),
-            titleLine.leadingAnchor.constraint(equalTo: titleStrip.leadingAnchor),
-            titleLine.trailingAnchor.constraint(equalTo: titleStrip.trailingAnchor),
-            titleLine.bottomAnchor.constraint(equalTo: titleStrip.bottomAnchor),
-            titleLine.heightAnchor.constraint(equalToConstant: 1),
             host.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
             host.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
             host.bottomAnchor.constraint(equalTo: frameView.bottomAnchor),
@@ -1091,18 +1204,6 @@ final class TerminalStackController: NSViewController {
             size.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
             size.isActive = true
         }
-        // Topmost: dims the pane's content while another one has focus (clicks
-        // pass through); its strip dims itself, and comes back under the pointer.
-        dimOverlay.wantsLayer = true
-        dimOverlay.isHidden = true
-        dimOverlay.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(dimOverlay)
-        NSLayoutConstraint.activate([
-            dimOverlay.topAnchor.constraint(equalTo: titleStrip.bottomAnchor),
-            dimOverlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            dimOverlay.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            dimOverlay.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
         self.view = container
         applyTheme()
     }
@@ -1136,6 +1237,12 @@ final class TerminalStackController: NSViewController {
         controller.$rootProfile.dropFirst().sink { [weak self] profile in
             guard let self else { return }
             for chat in self.chats.values { chat.applySendColor(sidebarHex: profile.sidebarHex, dark: self.theme.isDark) }
+        }.store(in: &cancellables)
+        // Its page went somewhere, or is called something new.
+        controller.$browsers.dropFirst().sink { [weak self] _ in
+            guard let self, self.shownBrowser != nil else { return }
+            self.updateStripName()
+            self.updateDesign()
         }.store(in: &cancellables)
         // Kit startup findings arrive asynchronously after the container is up.
         // (`@Committed` publishes after the store, so reading the controller here
@@ -1181,7 +1288,6 @@ final class TerminalStackController: NSViewController {
     private func applyTheme(_ c: ThemeColors? = nil) {
         let c = c ?? controller.theme.colors
         view.layer?.backgroundColor = c.panel.cgColor
-        titleLine.layer?.backgroundColor = c.border.cgColor
         frameView.layer?.backgroundColor = c.termBg.cgColor
         frameView.layer?.borderColor = c.border.cgColor
         host.layer?.backgroundColor = c.termBg.cgColor
@@ -1189,7 +1295,6 @@ final class TerminalStackController: NSViewController {
         buildLogView.applyTheme(c)
         titleStrip.applyTheme(c)
         for chat in chats.values { chat.applySendColor(sidebarHex: controller.rootProfile.sidebarHex, dark: c.isDark) }
-        updateFocusRing()
     }
 
     // MARK: Display
@@ -1199,12 +1304,15 @@ final class TerminalStackController: NSViewController {
         defer { updateDesign() }
         titleStrip.showsBoardWindowButton = shownBoard != nil
         if let board = shownBoard { return showCanvas(board) }
+        if let browser = shownBrowser { return showBrowserPage(browser) }
         // Another sandbox building doesn't hide a session that's already up —
-        // its own being rebuilt does (what's on screen is about to go).
+        // its own being rebuilt does (what's on screen is about to go). One on
+        // this Mac has nothing to do with any.
+        let onMac = shownSession.flatMap { controller.session(id: $0) }.map(controller.runsOnMac) ?? false
         let live = shownSession.map { terminals[$0] != nil || chats[$0] != nil } ?? false
         let ownRebuilding = shownSession.flatMap { controller.session(id: $0) }
             .map { controller.containerPhases[$0.containerAgentKind] == .rebuilding } ?? false
-        if controller.isBuilding, !live || ownRebuilding {
+        if controller.isBuilding, !onMac, !live || ownRebuilding {
             showStatus(controller.activity ?? "Building…", busy: true)
             // The shown session's sandbox when it's the one building, else the one that is.
             let own = shownSession.flatMap { controller.session(id: $0) }?.containerAgentKind
@@ -1218,7 +1326,7 @@ final class TerminalStackController: NSViewController {
             showStatus("Pick a session in the sidebar, or drag one here", busy: false)
             emptyActions.isHidden = false
             // No session: still surface the primary container's kit problems.
-            kitBannerFallbackAgent = controller.primaryAgent
+            kitBannerFallbackAgent = controller.uses(.sandbox) ? controller.primaryAgent : nil
             updateKitBanner()
             return
         }
@@ -1259,7 +1367,6 @@ final class TerminalStackController: NSViewController {
         buildLogView.isHidden = true
         statusLabel.stringValue = text
         if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        updateFocusRing()
         statusStack.isHidden = false
         kitBannerContextActive = false
         kitBannerFallbackAgent = nil
@@ -1287,7 +1394,8 @@ final class TerminalStackController: NSViewController {
         var content: KitStartupBannerView.Content?
         var agent: AgentKind?
         if kitBannerContextActive, let id = activeSessionID, let session = controller.session(id: id) {
-            agent = session.containerAgentKind
+            // (On this Mac there's no sandbox for its kits to be in.)
+            agent = controller.runsOnMac(session) ? nil : session.containerAgentKind
         } else if let fallback = kitBannerFallbackAgent {
             agent = fallback
         }
@@ -1411,12 +1519,11 @@ final class TerminalStackController: NSViewController {
         statusStack.isHidden = true
         kitBannerContextActive = true
         updateKitBanner()
-        updateFocusRing()
         if isFocused { view.window?.makeFirstResponder(terminals[id]?.view) }
     }
 
     private func configureHeader(_ session: Session) {
-        let container = controller.containerName(for: session.containerAgentKind)
+        let container = controller.runsOnMac(session) ? AgentRunner.mac.placeTitle : controller.containerName(for: session.containerAgentKind)
         // The strip shows where the session runs: sandbox › folder › branch (› name).
         let folder = URL(filePath: session.workdir, directoryHint: .checkFileSystem)
         let access = controller.sandboxAccess(for: folder, agent: session.containerAgentKind)
@@ -1496,10 +1603,8 @@ final class TerminalStackController: NSViewController {
     private func updateSessionControls() {
         guard let id = activeSessionID, let session = controller.session(id: id) else {
             titleStrip.setRemote(nil)
-            titleStrip.showsBoardButton = false
             return titleStrip.setSessionControls(stop: nil, restart: nil)
         }
-        titleStrip.showsBoardButton = true
         titleStrip.setSessionControls(stop: chats[id] != nil ? nil : terminals[id] != nil, restart: true)
         titleStrip.setRemote(session.isChat && RemoteHub.shared.isEnabled ? session.isRemote : nil)
     }
@@ -1538,9 +1643,25 @@ final class TerminalStackController: NSViewController {
 
     // MARK: Launch
 
+    /// It moved here from the sandbox, and what it left running there is still
+    /// ending: it starts once that's done.
+    private func waitsToLeave(_ session: Session) -> Bool {
+        let id = session.id
+        guard let leaving = controller.leaving[id] else { return false }
+        showStatus("Leaving the sandbox…", busy: true)
+        guard pending.insert(id).inserted else { return true }
+        Task { [surfaces] in
+            await leaving.value
+            surfaces.pending.remove(id)
+            if !surfaces.isTornDown { surfaces.onLaunched(id) }
+        }
+        return true
+    }
+
     /// Bring the session's container up (async), then create + show its terminal.
     private func launch(_ session: Session) {
         let id = session.id
+        if waitsToLeave(session) { return }
         // Already starting (from another pane): say so here; it shows in
         // every pane showing it once it's up (`surfaces.onLaunched`).
         if pending.contains(id) { return showStatus("Starting \(session.agent.displayName)…", busy: true) }
@@ -1559,7 +1680,7 @@ final class TerminalStackController: NSViewController {
         controller.settleConversation(id)
         if let tid = session.transcriptID {
             if TranscriptReader.transcriptExists(agent: session.agent, workdir: session.workdir,
-                                                 home: controller.launchHome(for: session.agent), id: tid) {
+                                                 home: controller.launchHome(for: session), id: tid) {
                 resumeID = tid
             } else if !surfaces.declinedRestores.contains(id), confirmStartFresh(session) {
                 controller.clearTranscriptID(id)
@@ -1584,12 +1705,13 @@ final class TerminalStackController: NSViewController {
         // Holds the pane until the terminal is up (its exit handler holds it weakly).
         Task { [self] in
             // The Mac runner: the agent in your login shell here, no sandbox to bring up.
-            let onMac = controller.runsOnMac
+            let place = controller.place(of: session), account = controller.claudeAccount(of: place)
+            let onMac = place.isMac
             if onMac, !session.agent.isBuiltin {
                 pending.remove(id)
                 SbxClient.launchSettled(id)
                 surfaces.launchFailures[id] = "\(session.agent.displayName) is a custom agent from a kit, so it only runs in "
-                    + "a sandbox, and this folder runs its agents on this Mac (Settings ▸ General ▸ This Folder)."
+                    + "a sandbox, and this chat runs on this Mac. Start it in a sandbox."
                 surfaces.onLaunched(id)
                 return
             }
@@ -1625,17 +1747,25 @@ final class TerminalStackController: NSViewController {
                     statusScriptPath: script?.path(percentEncoded: false),
                     statusDir: script == nil ? nil : ClaudeStatusFeed.statusDir(root: root).path,
                     sessionID: id.uuidString,
-                    sbxProxyAuth: controller.claudeAccount == nil && !onMac
+                    sbxProxyAuth: account == nil && !onMac
                         ? await SbxClient.shared.hasAnthropicSecret(sandbox: containerName) : false)
+            }
+            // Paths as the agent sees them: the Mac's own on the Mac runner.
+            let agentPath = { [controller] (path: String) in
+                onMac ? path : controller.sandboxWorkdir(path, agent: session.containerAgentKind)
+            }
+            let trustRecord = ClaudeFolderTrust.record(home: controller.claudeHome(of: place), macsOwn: onMac && account == nil)
+            if session.agent == .claude, !onMac {
+                // Nothing waits for this launch while the question is up.
+                SbxClient.launchSettled(id)
+                await askToTrust(agentPath(session.workdir), folder: session.workdir, sandbox: containerName, record: trustRecord)
+                SbxClient.launchBegan(id)
+                guard !surfaces.isTornDown, controller.session(id: id) != nil, terminals[id] == nil else { return }
             }
             // Right before the terminal starts, so fewer other execs can show up beside its own.
             if !onMac { await runtime.prepareLaunch(id, containerName: containerName) }
             // Closed meanwhile (window, session), or started by another launch.
             guard !surfaces.isTornDown, controller.session(id: id) != nil, terminals[id] == nil else { return }
-            // Paths as the agent sees them: the Mac's own on the Mac runner.
-            let agentPath = { [controller] (path: String) in
-                onMac ? path : controller.sandboxWorkdir(path, agent: session.containerAgentKind)
-            }
             let terminal = TerminalSession(
                 sessionID: id, containerName: containerName, agent: session.agent,
                 workdir: agentPath(session.workdir),
@@ -1643,13 +1773,13 @@ final class TerminalStackController: NSViewController {
                 resumeID: resumeID,
                 claude: claudeOptions,
                 notifyDir: agentPath(AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false)),
-                home: controller.launchHome(for: session.containerAgentKind).path(percentEncoded: false),
+                home: controller.launchHome(for: session, agent: session.containerAgentKind).path(percentEncoded: false),
                 macScript: onMac,
-                claudeConfigDir: onMac && controller.claudeAccount != nil
-                    ? controller.claudeHome.appending(path: ".claude").path(percentEncoded: false) : nil)
+                claudeConfigDir: onMac && account != nil
+                    ? controller.claudeHome(of: place).appending(path: ".claude").path(percentEncoded: false) : nil)
             // Not this pane's: the terminal moves to whichever pane shows it.
             if session.agent == .claude {
-                surfaces.watchFolderTrust(id, workdir: agentPath(session.workdir), terminal: terminal)
+                surfaces.watchFolderTrust(id, workdir: agentPath(session.workdir), record: trustRecord, terminal: terminal)
             }
             terminal.onProcessExit = { [weak surfaces = self.surfaces] in surfaces?.runtime.terminalDidExit(id) }
             // A file link opens in Files, as a chat's do — never in its default app.
@@ -1722,6 +1852,21 @@ final class TerminalStackController: NSViewController {
 
     // MARK: Chat sessions
 
+    /// A folder Claude hasn't been told to trust: Sandshell asks first, in
+    /// terms of the sandbox, and records a yes. Otherwise Claude's own prompt
+    /// comes up in the terminal. (On the Mac runner Claude asks itself: there
+    /// it really is about your Mac.)
+    private func askToTrust(_ workdir: String, folder: String, sandbox: String, record: URL) async {
+        guard !AutomatedRun.isActive, ClaudeFolderTrust.isTrusted(workdir: workdir, record: record) == false else { return }
+        let folder = URL(filePath: folder, directoryHint: .isDirectory)
+        let question = ClaudeFolderTrust.question(folder: folder.lastPathComponent, sandbox: sandbox,
+                                                  hooks: ClaudeFolderTrust.hasHooks(folder: folder))
+        guard await Alerts.confirm(question.title, question.detail, confirm: "Trust Folder", cancel: "Not Now",
+                                   style: .informational, in: view.window) else { return }
+        let saved = ClaudeFolderTrust.trust(workdir, record: record)
+        Log.info(.workspace, "trusted \(workdir) for Claude in “\(sandbox)”\(saved ? "" : " — couldn't save it, so Claude will ask")")
+    }
+
     /// Whether an agent's transcripts land on the host (mounted config dir), so
     /// a resume id can be checked before it's tried.
     private static func transcriptsOnHost(_ agent: AgentKind, home: URL) -> Bool {
@@ -1750,6 +1895,7 @@ final class TerminalStackController: NSViewController {
     /// chat. Resumes the prior conversation when its transcript still exists.
     private func launchChat(_ session: Session) {
         let id = session.id
+        if waitsToLeave(session) { return }
         if pending.contains(id) { return showStatus("Starting \(session.agent.displayName) chat…", busy: true) }
         guard chats[id] == nil else { return }
         if surfaces.isRunningElsewhere(id) { return showOpenElsewhere(session) }
@@ -1767,7 +1913,8 @@ final class TerminalStackController: NSViewController {
                 if chats[id] == nil { SbxClient.launchSettled(id) }
             }
             // The Mac runner has no sandbox to bring up.
-            let onMac = controller.runsOnMac
+            let place = controller.place(of: session), accountName = controller.claudeAccount(of: place)
+            let onMac = place.isMac
             let containerName = onMac ? MacAgent.placeName : await controller.ensureContainerReady(for: session.containerAgentKind)
             // The hold is for the launch itself, however long the sandbox took.
             SbxClient.launchBegan(id)
@@ -1780,15 +1927,16 @@ final class TerminalStackController: NSViewController {
                 surfaces.onLaunched(id)
                 return
             }
-            guard let current = controller.session(id: id), current.isChat, chats[id] == nil else { return }
+            guard let current = controller.session(id: id), current.isChat, chats[id] == nil,
+                  controller.place(of: current) == place else { return }
             // Its folder moved while it last ran: its conversation comes along
             // now (the agent from then is gone: it closed before this launch).
             controller.settleConversation(id)
             var resumeID: String?
             if let tid = current.transcriptID,
-               !Self.transcriptsOnHost(current.agent, home: controller.launchHome(for: current.agent))
+               !Self.transcriptsOnHost(current.agent, home: controller.launchHome(for: current))
                 || TranscriptReader.transcriptExists(agent: current.agent, workdir: current.workdir,
-                                                     home: controller.launchHome(for: current.agent), id: tid) {
+                                                     home: controller.launchHome(for: current), id: tid) {
                 // An agent whose history stays in the sandbox (Gemini; Codex without
                 // a host ~/.codex) can't be checked from here: try, and session/load
                 // falls back to a fresh conversation if it's gone.
@@ -1801,8 +1949,8 @@ final class TerminalStackController: NSViewController {
                     macLaunch = try await MacAgent.prepare(
                         agent: current.agent, workdir: current.workdir,
                         model: current.agent == .claude ? controller.claudeModel : nil,
-                        claudeConfigDir: controller.claudeAccount == nil ? nil
-                            : controller.claudeHome.appending(path: ".claude").path(percentEncoded: false),
+                        claudeConfigDir: accountName == nil ? nil
+                            : controller.claudeHome(of: place).appending(path: ".claude").path(percentEncoded: false),
                         tag: nil, notifyDir: AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false),
                         onInstall: { [weak self] message in self?.showStatus(message, busy: true) })
                 } catch {
@@ -1814,7 +1962,7 @@ final class TerminalStackController: NSViewController {
                 await reapLeftovers(id, in: containerName, forChat: true)
             }
             // Its own Claude account signs in itself: the Mac's sign-in isn't handed in.
-            let ownAccount = controller.claudeAccount != nil
+            let ownAccount = accountName != nil
             let proxyAuth = ownAccount || onMac ? false : await SbxClient.shared.hasAnthropicSecret(sandbox: containerName)
             let unavailable = onMac ? nil : await Self.missingCredential(for: current.agent, container: containerName,
                                                                          home: controller.home)
@@ -1825,7 +1973,7 @@ final class TerminalStackController: NSViewController {
             let chat = ChatSession(title: current.agent.displayName, agent: current.agent,
                                    containerName: containerName,
                                    workdir: agentPath(current.workdir),
-                                   home: controller.launchHome(for: current.containerAgentKind).path,
+                                   home: controller.launchHome(for: current, agent: current.containerAgentKind).path,
                                    resumeID: resumeID, sbxProxyAuth: proxyAuth,
                                    sessionID: id, unavailable: unavailable,
                                    model: current.agent == .claude ? controller.claudeModel : nil,
@@ -1833,17 +1981,29 @@ final class TerminalStackController: NSViewController {
                                    designBoard: controller.boardFolder(of: current).map { agentPath($0.path(percentEncoded: false)) })
             chat.macLaunch = macLaunch
             // Its account's email, remembered for where accounts are picked.
-            let accountName = controller.claudeAccount
-            if current.agent == .claude { chat.onAccount = { ClaudeAccounts.remember($0.summary, for: accountName) } }
+            chat.claudeAccount = accountName
+            if current.agent == .claude {
+                chat.onAccount = { [weak self] account in
+                    // Its section's heading says who it is.
+                    defer { (self?.view.window?.windowController as? MainWindowController)?.accountsChanged() }
+                    guard !onMac else { return ClaudeAccounts.remember(account.summary, for: accountName) }
+                    ClaudeAccounts.remember(account.summary, for: ClaudeAccounts.sandboxKey(containerName))
+                    // The one sbx uses in every sandbox, unless this one has its own key.
+                    Task {
+                        guard await !SbxClient.shared.anthropicSecretScopes(sandbox: containerName).own else { return }
+                        ClaudeAccounts.remember(account.summary, for: ClaudeAccounts.sharedSandboxKey)
+                    }
+                }
+            }
             // `&` runs in the session's folder on the Mac.
             chat.macFolder = current.workdir
             // Its own Claude account: sbx's proxy would put a global Anthropic
             // credential on its requests, over the sign-in inside. Say so.
-            if !onMac, let account = controller.claudeAccount, current.containerAgentKind == .claude {
+            if !onMac, let account = accountName, current.containerAgentKind == .claude {
                 Task { [weak chat] in
                     let scopes = await SbxClient.shared.anthropicSecretScopes(sandbox: containerName)
                     guard scopes.global, !scopes.own, let chat else { return }
-                    chat.warn(ClaudeAccounts.overriddenWarning(account: account, sandbox: containerName))
+                    chat.warn(ClaudeAccounts.sandboxNote(account: account, sandbox: containerName))
                 }
             }
             chat.notifyDir = agentPath(AgentNotes.directory(root: controller.rootURL).path(percentEncoded: false))
@@ -1862,6 +2022,7 @@ final class TerminalStackController: NSViewController {
                                                           sessionName: controller.displayName(of: s), text: text)
             }
             controller.setStopped(id, nil)
+            chat.onSettled = { [weak surfaces = self.surfaces] in surfaces?.onChatSettled(id) }
             var lastPrompt: String?
             chat.onPrompt = { [controller] prompt in
                 lastPrompt = prompt
@@ -1882,6 +2043,17 @@ final class TerminalStackController: NSViewController {
             attachInspector(to: view, chat: chat, sessionID: id)
             // None of these is this pane's: the chat moves to whichever pane shows it.
             view.onReconnect = { [weak surfaces = self.surfaces] in surfaces?.paneShowing(id)?.reconnectChat(id) }
+            // Claude refused the sign-in: a terminal to sign in from, on the Mac or in its sandbox.
+            view.onSignIn = { [weak view] in
+                (view?.window?.windowController as? MainWindowController)?
+                    .signInToClaude(account: accountName, sandbox: onMac ? nil : containerName)
+            }
+            view.placeText = { [weak controller, weak chat] in
+                guard let controller else { return nil }
+                // Another agent's sign-in isn't its section's Claude account.
+                let who = current.agent == .claude ? controller.accountTitle(place).text : chat?.account?.email
+                return [who, place.runner.placeTitle].compactMap(\.self).joined(separator: " · ")
+            }
             // The composer's Claude choosers: the pane showing the chat applies them.
             view.onClaudeModelPicked = { [weak surfaces = self.surfaces] model in surfaces?.paneShowing(id)?.modelPicked(model) }
             view.onClaudeEffortPicked = { [weak surfaces = self.surfaces] level in surfaces?.paneShowing(id)?.effortPicked(level) }
@@ -1934,6 +2106,13 @@ final class TerminalStackController: NSViewController {
         }
     }
 
+    /// Files dragged elsewhere in the window that would land here: a chat
+    /// shows where ("Drop to attach"), as when they're over it.
+    func showFileDrop(_ shown: Bool, for id: UUID) {
+        let zone = shown && activeSessionID == id && chats[id] != nil
+        if attachDropZone.isHidden == zone { attachDropZone.isHidden = !zone }
+    }
+
     /// Ask the session's agent for a change: sent in a chat; typed (not
     /// entered) into a terminal agent's prompt.
     func askAgent(_ text: String, on id: UUID) {
@@ -1970,7 +2149,6 @@ final class TerminalStackController: NSViewController {
         statusStack.isHidden = true
         kitBannerContextActive = true
         updateKitBanner()
-        updateFocusRing()
         if isFocused, !alreadyShown { chat.focusComposer() }
     }
 
@@ -2024,17 +2202,8 @@ final class TerminalStackController: NSViewController {
 
     private func closeChat(_ id: UUID) { surfaces.closeChat(id) }
 
-    /// Tear down a session's terminal (e.g. when it switches to chat). That it
-    /// exited (or was stopped) goes with it: the next terminal starts anew.
-    private func dropTerminal(_ id: UUID) {
-        runtime.resetExit(id)
-        guard let terminal = terminals.removeValue(forKey: id) else { return }
-        terminal.view.removeFromSuperview()
-        terminal.cleanup()
-        runtime.terminalRemoved(id)
-        searchWindows[id]?.close()
-        searchWindows[id] = nil
-    }
+    /// Tear down a session's terminal (e.g. when it switches to chat).
+    private func dropTerminal(_ id: UUID) { surfaces.dropTerminal(id) }
 
     // MARK: Teardown
 
@@ -2076,8 +2245,8 @@ final class TerminalStackController: NSViewController {
     /// Sessions whose sandbox is being rebuilt (other sandboxes' keep running).
     private func dropRebuildingSessions() {
         func rebuilding(_ id: UUID) -> Bool {
-            guard let kind = controller.session(id: id)?.containerAgentKind else { return true }
-            return controller.containerPhases[kind] == .rebuilding
+            guard let session = controller.session(id: id) else { return true }
+            return !controller.runsOnMac(session) && controller.containerPhases[session.containerAgentKind] == .rebuilding
         }
         for id in chats.keys.filter(rebuilding) { closeChat(id) }
         for id in terminals.keys.filter(rebuilding) { dropTerminal(id) }
@@ -2172,7 +2341,10 @@ extension TerminalStackController {
         }
         if let images = pasteboard.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
            !images.isEmpty {
-            let paths = images.compactMap(Self.png).compactMap { saveClipboardImage($0, workdir: workdir) }
+            let now = Int(Date.now.timeIntervalSince1970)
+            let paths = images.compactMap(Self.png).enumerated().compactMap { i, png in
+                saveClipboardImage(png, named: "paste-\(now)-\(i).png", workdir: workdir)
+            }
             return paths.isEmpty ? nil : paths.map(SbxCommand.shellQuote).joined(separator: " ")
         }
         if let string = pasteboard.string(forType: .string), !string.isEmpty {
@@ -2210,16 +2382,17 @@ extension TerminalStackController {
               !images.isEmpty else { return false }
         let pngs = images.compactMap(Self.png)
         guard !pngs.isEmpty else { return false }
-        let container = controller.containerName(for: session.containerAgentKind)
+        // (On this Mac there's no sandbox to write into: the project's.)
+        let container = controller.runsOnMac(session) ? nil : controller.containerName(for: session.containerAgentKind)
         let workdir = session.workdir
         Task { [weak self, weak tv] in
             var paths: [String] = []
             for (i, png) in pngs.enumerated() {
                 let name = "paste-\(Int(Date.now.timeIntervalSince1970))-\(i).png"
-                if await SbxClient.writePaste(png, named: name, container: container) {
+                if let container, await SbxClient.writePaste(png, named: name, container: container) {
                     paths.append(SbxClient.pasteDirectory + "/" + name)
-                } else if let path = self?.saveClipboardImage(png, workdir: workdir) {
-                    Log.info(.app, "image paste: couldn't write into “\(container)”; saved to the project instead")
+                } else if let path = self?.saveClipboardImage(png, named: name, workdir: workdir) {
+                    if let container { Log.info(.app, "image paste: couldn't write into “\(container)”; saved to the project instead") }
                     paths.append(path)
                 }
             }
@@ -2239,8 +2412,9 @@ extension TerminalStackController {
         return rep.representation(using: .png, properties: [:])
     }
 
-    /// The fallback: `.sbx/` in the session's folder (shared with the sandbox).
-    private func saveClipboardImage(_ png: Data, workdir: String) -> String? {
+    /// `.sbx/` in the session's folder (shared with the sandbox): where a pasted
+    /// image goes on this Mac, or when the sandbox's own /tmp won't take it.
+    private func saveClipboardImage(_ png: Data, named name: String, workdir: String) -> String? {
         let sbxDir = URL(filePath: workdir, directoryHint: .isDirectory).appending(path: ".sbx")
         do {
             try FileManager.default.createDirectory(at: sbxDir, withIntermediateDirectories: true)
@@ -2249,7 +2423,6 @@ extension TerminalStackController {
             return nil
         }
         pruneStalePastes(in: sbxDir)
-        let name = "paste-\(Int(Date.now.timeIntervalSince1970)).png"
         let url = sbxDir.appending(path: name)
         do {
             try png.write(to: url)
@@ -2423,29 +2596,44 @@ private final class AppearanceReactiveView: NSView {
         sender?.draggingPasteboard.types?.contains(.sandshellSession) == true
     }
 
+    /// Files this pane can't take (it shows a canvas, or nothing yet): the
+    /// window's, which gives them to its current session.
+    private var windowDrop: TrafficLightInsetWindow? { window as? TrafficLightInsetWindow }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if Self.isSession(sender), let tree = paneTree { return tree.draggingEntered(sender) }
-        return onPasteboardDrag?(sender.draggingPasteboard) == true ? .copy : []
+        return pasteboardDragMoved(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         if Self.isSession(sender), let tree = paneTree { return tree.draggingUpdated(sender) }
-        return onPasteboardDrag?(sender.draggingPasteboard) == true ? .copy : []
+        return pasteboardDragMoved(sender)
+    }
+
+    private func pasteboardDragMoved(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if onPasteboardDrag?(sender.draggingPasteboard) == true {
+            windowDrop?.draggingExited(sender)
+            return .copy
+        }
+        return windowDrop?.draggingUpdated(sender) ?? []
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
         if Self.isSession(sender), let tree = paneTree { return tree.draggingExited(sender) }
         onPasteboardDragEnd?()
+        windowDrop?.draggingExited(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         if Self.isSession(sender), let tree = paneTree { return tree.performDragOperation(sender) }
-        return onPasteboardDrop?(sender.draggingPasteboard) == true
+        if onPasteboardDrop?(sender.draggingPasteboard) == true { return true }
+        return windowDrop?.performDragOperation(sender) ?? false
     }
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {
         if Self.isSession(sender), let tree = paneTree { return tree.concludeDragOperation(sender) }
         onPasteboardDragEnd?()
+        windowDrop?.concludeDragOperation(sender)
     }
 }
 
@@ -2488,15 +2676,10 @@ extension TerminalStackController: NSToolbarItemValidation {
     }
 }
 
-/// Draws but never takes clicks (the pane's dimming wash).
-private final class PassThroughView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 #if DEBUG
 extension TerminalStackController {
     /// Self-test: the strip's design (a design's chat or board), and its Close.
-    var debugStripDesign: PaneStripView.Design? { titleStrip.design }
+    var debugStripShown: PaneStripView.Shown? { titleStrip.shown }
     var debugCanClose: Bool { titleStrip.canClose }
 
     /// Self-test: whether the runtime saw `id`'s terminal exit.

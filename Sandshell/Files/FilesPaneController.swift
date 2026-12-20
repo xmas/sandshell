@@ -6,6 +6,7 @@ import AppKit
 /// title bar above them. Trailing, full height, following the active session.
 /// The tree and the diff column hide and show (header buttons, View menu, a
 /// divider double-clicked or dragged to the edge); the editor always shows.
+/// A card on the window's desk, like the panes beside it.
 @MainActor
 final class FilesPaneController: NSViewController, NSSplitViewDelegate {
     let tree = FileTreeController()
@@ -90,9 +91,10 @@ final class FilesPaneController: NSViewController, NSSplitViewDelegate {
         diffColumn.isHidden = !UserDefaults.standard.bool(forKey: diffShownKey)
         editor.diffColumnShown = !diffColumn.isHidden
 
-        // Full height: its header is its top band, as tall as a pane's strip
-        // (the window's title bar); the columns start below it.
+        // A card: its header is its title bar, as tall as a pane's strip; the
+        // columns start below it.
         let sidebar = FilesSidebarView()
+        card = sidebar
         columns.translatesAutoresizingMaskIntoConstraints = false
         header.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(header)
@@ -101,11 +103,23 @@ final class FilesPaneController: NSViewController, NSSplitViewDelegate {
             header.topAnchor.constraint(equalTo: sidebar.topAnchor),
             header.heightAnchor.constraint(equalToConstant: PaneStripView.height),
             header.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -10),
             columns.topAnchor.constraint(equalTo: header.bottomAnchor),
             columns.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 1),
-            columns.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
-            columns.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+            columns.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -1),
+            columns.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -1),
+        ])
+        let close = header.closeButton
+        close.translatesAutoresizingMaskIntoConstraints = false
+        let layout = header.layoutButton
+        layout.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(close)
+        sidebar.addSubview(layout)
+        NSLayoutConstraint.activate([
+            close.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -8),
+            close.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            layout.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -2),
+            layout.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: layout.leadingAnchor, constant: -4),
         ])
         header.onBranchClick = { [weak self] in
             guard let self, !self.tree.git.changes.isEmpty || self.tree.changedOnly else { return }
@@ -113,7 +127,16 @@ final class FilesPaneController: NSViewController, NSSplitViewDelegate {
         }
         header.onToggleTree = { [weak self] in self?.toggleTree() }
         header.update(treeShown: !treeColumn.isHidden)
-        view = sidebar
+        let desk = NSView()   // (clear: the window's desk is behind it)
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        desk.addSubview(sidebar)
+        NSLayoutConstraint.activate([
+            sidebar.topAnchor.constraint(equalTo: desk.topAnchor, constant: DeskView.gap),
+            sidebar.leadingAnchor.constraint(equalTo: desk.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: desk.trailingAnchor, constant: -DeskView.gap),
+            sidebar.bottomAnchor.constraint(equalTo: desk.bottomAnchor, constant: -DeskView.gap),
+        ])
+        view = desk
     }
 
     override func viewDidLoad() {
@@ -142,10 +165,19 @@ final class FilesPaneController: NSViewController, NSSplitViewDelegate {
         tree.onFilesTrashed = { [weak self] urls in self?.editor.filesTrashed(urls) }
     }
 
+    /// The card, on the window's desk.
+    private(set) var card: NSView?
+
+    func setDesk(_ colors: DeskColors) {
+        _ = view
+        card?.layer?.borderColor = colors.edge.cgColor
+    }
+
     /// The sidebar's colours (background, edge, header) from the window's theme.
     func applyChrome(_ colors: ThemeColors) {
+        _ = view   // the window's first theme comes before it's on screen
         header.apply(colors)
-        (view as? FilesSidebarView)?.apply(colors)
+        (card as? FilesSidebarView)?.apply(colors)
     }
 
 
@@ -219,10 +251,10 @@ final class FilesPaneController: NSViewController, NSSplitViewDelegate {
     }
 
     /// The least width of the sidebar with the columns that show (and its
-    /// leading hairline): each at its minimum.
+    /// card's edges, and the desk after it): each at its minimum.
     var minimumWidth: CGFloat {
         let t = columns.dividerThickness > 0 ? columns.dividerThickness : 1
-        return 1 + Self.editorMin + (isTreeShown ? Self.treeMin : 0) + (isDiffColumnShown ? Self.diffMin : 0) + 2 * t
+        return 2 + DeskView.gap + Self.editorMin + (isTreeShown ? Self.treeMin : 0) + (isDiffColumnShown ? Self.diffMin : 0) + 2 * t
     }
 
     /// The columns' frames: the tree and the diff column at their widths, the
@@ -383,28 +415,36 @@ final class FilesPaneController: NSViewController, NSSplitViewDelegate {
 
 // MARK: - The sidebar's ground
 
-/// The Files sidebar's background: its own colour, full height, with a
-/// hairline down its leading edge and one under the header (a strip's
-/// height), so it reads as a sidebar and not a pane.
+/// The Files card: filled like the other cards, with a title bar like theirs.
 @MainActor
 private final class FilesSidebarView: NSView {
     private var fill = NSColor.windowBackgroundColor
-    private var line = NSColor.separatorColor
+    /// Its title bar, as the other cards' are.
+    private var bar = NSColor.windowBackgroundColor
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = DeskView.cardRadius
+        layer?.cornerCurve = .circular   // as its shadow's path is
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
 
     func apply(_ colors: ThemeColors) {
-        fill = colors.filesSidebar
-        line = colors.chromeLine
+        fill = colors.termBg
+        bar = colors.stripFill
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
         fill.setFill()
         bounds.fill()
-        line.setFill()
-        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
-        NSRect(x: 0, y: PaneStripView.height - 1, width: bounds.width, height: 1).fill()
+        bar.setFill()
+        NSRect(x: 0, y: 0, width: bounds.width, height: PaneStripView.height).fill()
     }
 }
 

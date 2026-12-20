@@ -6,7 +6,9 @@ import WebKit
 /// A board on a zoomable, pannable surface: each artboard a web view sized to
 /// it, titled above. Scroll anywhere or drag the empty space to pan (⌥-scroll
 /// scrolls a page itself); pinch to zoom; ⌥-click or right-click ▸ Add Note
-/// leaves a note on a page for the chat. Watches the board folder and reloads
+/// leaves a note on a page for the chat. The canvas is its own menu: with
+/// everything showing, a click on a design opens it (or type its letter);
+/// open, it fills the pane, and Esc or "All" goes back. Watches the board folder and reloads
 /// what changed, so the agent's edits show as they land. See docs/canvas.md.
 @MainActor
 final class CanvasView: NSView {
@@ -34,13 +36,30 @@ final class CanvasView: NSView {
     /// Empty space around the artboards.
     static let margin: CGFloat = 120
 
-    /// Stepping through the artboards in the board's order: ‹ › and Fit, and
-    /// the one shown ("3 of 25 · its title").
+    /// At the bottom left. Everything showing: how to open a design. One open:
+    /// back to all, ‹ ›, what it is, and its screens by number.
     private let stepper = NSStackView()
-    /// Which artboard is shown; click for every artboard, to go to one.
-    private let stepLabel = NSButton(title: "", target: nil, action: nil)
-    /// The artboard last stepped to (nil: none yet, or the whole board).
-    private(set) var stepIndex: Int?
+    private let backButton = NSButton(title: "", target: nil, action: nil)
+    private let stepLabel = NSTextField(labelWithString: "")
+    private let screenButtons = NSStackView()
+    private let previousButton = NSButton.symbol("chevron.left", label: "Previous Screen (⌘[)", pointSize: 13, tint: .labelColor,
+                                                 size: NSSize(width: 26, height: 24), target: nil, action: #selector(previousArtboard),
+                                                 id: "canvas-previous")
+    private let nextButton = NSButton.symbol("chevron.right", label: "Next Screen (⌘])", pointSize: 13, tint: .labelColor,
+                                             size: NSSize(width: 26, height: 24), target: nil, action: #selector(nextArtboard),
+                                             id: "canvas-next")
+    private let fitButton = NSButton.symbol("arrow.up.left.and.down.right.magnifyingglass", label: "Show the Whole Canvas",
+                                            pointSize: 13, tint: .labelColor, size: NSSize(width: 26, height: 24),
+                                            target: nil, action: #selector(showWholeBoard), id: "canvas-fit")
+    /// The screen that's open (nil: everything on the canvas shows).
+    private(set) var stepIndex: Int? { didSet { updateCatchers() } }
+    /// Letters typed toward a design's label ("1", then "10"), and when.
+    private var typed = (text: "", at: Date.distantPast)
+    /// Opened on its own, not beside a chat (whose pages are its rows in the
+    /// sidebar): it has All Pages.
+    private(set) var isStandalone = true
+    /// The page asked for, until the board is read.
+    private var wantedPage: String?
 
     /// The artboards' web storage, one for the canvas (not one each).
     private let dataStore = WKWebsiteDataStore.nonPersistent()
@@ -94,6 +113,7 @@ final class CanvasView: NSView {
                                                name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.alignment = .center
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         messageLabel.textColor = .secondaryLabelColor
         messageLabel.isHidden = true
         addSubview(messageLabel)
@@ -124,34 +144,27 @@ final class CanvasView: NSView {
         commentButton.setAccessibilityIdentifier("canvas-comment")
         commentButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(commentButton)
-        let previous = NSButton.symbol("chevron.left", label: "Previous Artboard (⌘[)", pointSize: 13, tint: .labelColor,
-                                       size: NSSize(width: 26, height: 24), target: self, action: #selector(previousArtboard),
-                                       id: "canvas-previous")
-        let next = NSButton.symbol("chevron.right", label: "Next Artboard (⌘])", pointSize: 13, tint: .labelColor,
-                                   size: NSSize(width: 26, height: 24), target: self, action: #selector(nextArtboard),
-                                   id: "canvas-next")
-        let fit = NSButton.symbol("arrow.up.left.and.down.right.magnifyingglass", label: "Show the Whole Canvas",
-                                  pointSize: 13, tint: .labelColor, size: NSSize(width: 26, height: 24),
-                                  target: self, action: #selector(showWholeBoard), id: "canvas-fit")
-        stepLabel.isBordered = false
-        stepLabel.font = .role(.meta)
+        for button in [previousButton, nextButton, fitButton] { button.target = self }
+        previousButton.toolTip = "Previous Screen (⌘[)"
+        nextButton.toolTip = "Next Screen (⌘])"
+        fitButton.toolTip = "Show the Whole Canvas"
+        backButton.isBordered = false
+        backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        backButton.imagePosition = .imageLeading
+        backButton.target = self
+        backButton.action = #selector(goBack)
+        backButton.refusesFirstResponder = true
+        backButton.setAccessibilityIdentifier("canvas-all")
         stepLabel.lineBreakMode = .byTruncatingTail
-        stepLabel.imagePosition = .imageTrailing
-        stepLabel.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-        stepLabel.target = self
-        stepLabel.action = #selector(stepLabelClicked)
-        stepLabel.toolTip = "Go to an artboard"
-        stepLabel.refusesFirstResponder = true
         stepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stepLabel.setAccessibilityIdentifier("canvas-step")
-        stepper.setViews([previous, stepLabel, next, fit], in: .leading)
-        previous.toolTip = "Previous Screen (⌘[)"
-        next.toolTip = "Next Screen (⌘])"
-        fit.toolTip = "Show the Whole Page"
+        screenButtons.orientation = .horizontal
+        screenButtons.spacing = 2
+        stepper.setViews([backButton, previousButton, stepLabel, screenButtons, nextButton, fitButton], in: .leading)
         stepper.orientation = .horizontal
-        stepper.spacing = 4
-        stepper.edgeInsets = NSEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        stepper.spacing = 6
+        stepper.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
         stepper.wantsLayer = true
         stepper.layer?.cornerRadius = 9
         stepper.layer?.borderWidth = 1
@@ -177,18 +190,26 @@ final class CanvasView: NSView {
             messageLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             messageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+            messageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),   // (a narrow card)
         ])
         setAccessibilityIdentifier("canvas")
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// Show the board in `folder` (nil = nothing), watching it for changes.
-    /// The board was read (again): its artboards may have changed.
+    /// The board was read (again), or another page shows.
     var onLoad: (() -> Void)?
 
-    func show(_ folder: URL?) {
-        guard folder != self.folder else { return }
+    /// Show the board in `folder` (nil = nothing) on `page`, watching it for
+    /// changes. `standalone`: not beside a chat.
+    func show(_ folder: URL?, page: String? = nil, standalone: Bool = true) {
+        let was = isStandalone
+        isStandalone = standalone
+        guard folder != self.folder else {
+            if let page, page != pageID { showPage(page) } else if was != standalone { updateStepper() }
+            return
+        }
+        wantedPage = page
         self.folder = folder
         watcher = nil
         pendingReveal = nil
@@ -222,14 +243,15 @@ final class CanvasView: NSView {
             if !showsAllPages {
                 // The page it's on, while it's still there; else the one asked
                 // for, the one it was on last time, the first.
-                let next = [pendingReveal.flatMap { loaded.place($0)?.page }, pageID, Self.lastPage[folder]]
+                let next = [pendingReveal.flatMap { loaded.place($0)?.page }, pageID, wantedPage, Self.lastPage[folder]]
                     .compactMap { $0 }.first { loaded.page($0) != nil } ?? loaded.pages.first?.id
                 if next != pageID {
                     clearPage()
                     pageID = next
                 }
+                wantedPage = nil
             }
-            showMessage(loaded.artboards.isEmpty ? "Nothing on this board yet. Describe what to design in the chat beside it." : nil)
+            showMessage(loaded.artboards.isEmpty ? "Nothing on this canvas yet. Describe what to design in the chat beside it." : nil)
             layoutArtboards(loaded)
         }
         updateStepper()
@@ -296,6 +318,7 @@ final class CanvasView: NSView {
                 v.onSettled = { [weak self] in self?.loadVisibleSoon() }
                 v.onWanted = { [weak v] in v?.startLoad() }
                 v.isCommenting = isCommenting
+                v.onOpen = { [weak self] in self?.goTo(id) }
                 document.addSubview(v)
                 artboardViews[artboard.id] = v
                 return v
@@ -327,6 +350,7 @@ final class CanvasView: NSView {
         let size = extent.isNull ? .zero : extent.size
         showPageHeader(page.map { Self.pageSummary($0, board: board) }, note: page?.note,
                        at: NSRect(x: Self.margin, y: Self.margin, width: max(size.width, 400), height: Self.pageHeaderHeight - 16))
+        updateCatchers()
         loadVisibleSoon()
         document.setFrameSize(NSSize(width: max(size.width, 400) + 2 * Self.margin,
                                      height: size.height + 2 * Self.margin + Self.pageHeaderHeight))
@@ -430,7 +454,7 @@ final class CanvasView: NSView {
 
     /// Every page as a card: a picture of each design's first screens.
     @objc func showAllPages() {
-        guard let board, !board.pages.isEmpty, !showsAllPages else { return }
+        guard isStandalone, let board, !board.pages.isEmpty, !showsAllPages else { return }
         clearPage()
         showsAllPages = true
         layoutArtboards(board)
@@ -442,9 +466,9 @@ final class CanvasView: NSView {
         for view in cardViews { view.removeFromSuperview() }
         let columns = max(1, Int(Double(board.pages.count).squareRoot().rounded(.up)))
         let size = PageCard.size, gap: CGFloat = 40
-        // In the page menu's order (newest first, unless chosen otherwise), each saying when it last changed.
+        // The last changed first, each saying when that was.
         let dates = Dictionary(board.pages.map { ($0.id, board.dates(of: $0)) }, uniquingKeysWith: { a, _ in a })
-        cardViews = board.pages(in: Self.pageOrder, dates: dates).enumerated().map { i, page in
+        cardViews = board.pagesByUpdate(dates.compactMapValues(\.updated)).enumerated().map { i, page in
             let card = PageCard(page: page, board: board, current: page.id == pageID, updated: dates[page.id]?.updated)
             card.frame = NSRect(x: Self.margin + CGFloat(i % columns) * (size.width + gap),
                                 y: Self.margin + Self.pageHeaderHeight + CGFloat(i / columns) * (size.height + gap),
@@ -566,23 +590,83 @@ final class CanvasView: NSView {
         if let first = page.designs[next].screens.first, let index = pageScreens.firstIndex(of: first) { go(to: index) }
     }
 
-    /// "3 of 21 · A3 · Agate's sandbox"; the whole page: its name and size;
-    /// All Pages: how many.
+    /// The design that's open (nil: everything shows).
+    private var openDesign: CanvasBoard.Design? {
+        guard let board, let i = stepIndex, pageScreens.indices.contains(i), let a = board.artboard(pageScreens[i]) else { return nil }
+        return board.page(a.page)?.designs.first { $0.id == a.design }
+    }
+
+    /// Back one level: to everything on the canvas, then (a board on its own)
+    /// to all its pages.
+    @objc private func goBack() { if stepIndex != nil { showWholeBoard() } else { showAllPages() } }
+
     private func updateStepper() {
-        let screens = pageScreens
-        stepper.isHidden = board?.artboards.isEmpty ?? true
+        let screens = pageScreens, page = pageID.flatMap { board?.page($0) }
+        let pages = board?.pages.count ?? 0, canGoUp = isStandalone && pages > 1
+        if let i = stepIndex, !screens.indices.contains(i) { stepIndex = nil }
+        let design = openDesign
+        stepper.isHidden = (board?.artboards.isEmpty ?? true) || (design == nil && !showsAllPages && screens.count < 2 && !canGoUp)
+        backButton.isHidden = showsAllPages || (design == nil ? !canGoUp : screens.count < 2)
+        previousButton.isHidden = design == nil || screens.count < 2
+        nextButton.isHidden = previousButton.isHidden
+        fitButton.isHidden = design != nil || showsAllPages
         if showsAllPages, let board {
-            stepLabel.title = "\(board.pages.count) pages · \(board.artboards.count) screens"
-        } else if let i = stepIndex, screens.indices.contains(i), let artboard = board?.artboard(screens[i]) {
-            stepLabel.title = "\(i + 1) of \(screens.count) · \(Self.shortTitle(artboard))"
+            stepLabel.stringValue = "\(board.pages.count) pages · \(board.artboards.count) screens"
+        } else if let design {
+            setTitle("All \(page?.designs.count ?? 0)", of: backButton)
+            stepLabel.stringValue = Self.designTitle(design)
         } else {
-            stepIndex = nil
-            let page = pageID.flatMap { board?.page($0) }
-            let count = page.map(Self.count) ?? "0 screens"
-            stepLabel.title = (board?.pages.count ?? 0) > 1 ? "\(page?.title ?? "") · \(count)" : count
+            setTitle("\(pages) pages", of: backButton)
+            stepLabel.stringValue = page.map(Self.openHint) ?? ""
         }
-        stepLabel.setAccessibilityLabel(stepLabel.title)
+        showScreenButtons(design)
         restyleBars()
+    }
+
+    /// "Click one, or type A to J"
+    static func openHint(_ page: CanvasBoard.Page) -> String {
+        let labels = page.designs.compactMap(\.label).filter { !$0.contains(" ") }
+        guard page.designs.count > 1 else { return count(page) }
+        guard let first = labels.first(where: { $0 != "0" }), let last = labels.last, first != last else { return "Click one to open it" }
+        return "Click one, or type \(first) to \(last)"
+    }
+
+    /// An open design's screens, by number, the shown one named: 1, 2 · GitHub, 3.
+    private func showScreenButtons(_ design: CanvasBoard.Design?) {
+        for view in screenButtons.arrangedSubviews { view.removeFromSuperview() }
+        screenButtons.isHidden = (design?.screens.count ?? 0) < 2
+        guard !screenButtons.isHidden, let board, let design, let i = stepIndex else { return }
+        let shown = pageScreens[i]
+        for (n, id) in design.screens.enumerated() {
+            guard let artboard = board.artboard(id) else { continue }
+            let button = NSButton(title: "", target: self, action: #selector(screenClicked(_:)))
+            button.tag = n
+            button.isBordered = false
+            button.refusesFirstResponder = true
+            button.toolTip = Self.shortTitle(artboard)
+            button.setAccessibilityIdentifier("canvas-screen-\(n + 1)")
+            button.setAccessibilityLabel(Self.shortTitle(artboard))
+            button.wantsLayer = true
+            button.layer?.cornerRadius = 5
+            // (Many screens: the name gives way, the numbers stay.)
+            let title = id == shown && design.screens.count <= 8 ? "\(n + 1) \(artboard.name)" : "\(n + 1)"
+            setTitle(title, of: button, strong: id == shown)
+            button.state = id == shown ? .on : .off
+            button.widthAnchor.constraint(equalToConstant: min(button.fittingSize.width.rounded(.up) + 12, 180)).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            button.lineBreakMode = .byTruncatingTail
+            screenButtons.addArrangedSubview(button)
+        }
+    }
+
+    @objc private func screenClicked(_ sender: NSButton) {
+        if let screens = openDesign?.screens, screens.indices.contains(sender.tag) { goTo(screens[sender.tag]) }
+    }
+
+    private func setTitle(_ text: String, of button: NSButton, strong: Bool = false) {
+        button.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.role(.meta, weight: strong ? .semibold : .medium),
+            .foregroundColor: strong ? NSColor.labelColor : NSColor.secondaryLabelColor])
     }
 
     /// The step label's text and the bars' fill, in the canvas's own appearance:
@@ -594,9 +678,12 @@ final class CanvasView: NSView {
                 bar.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
                 bar.layer?.borderColor = NSColor.separatorColor.cgColor
             }
-            stepLabel.contentTintColor = .secondaryLabelColor
-            stepLabel.attributedTitle = NSAttributedString(string: stepLabel.title, attributes: [
-                .font: NSFont.role(.meta), .foregroundColor: NSColor.secondaryLabelColor])
+            stepLabel.font = .role(.meta)
+            stepLabel.textColor = .secondaryLabelColor
+            backButton.contentTintColor = .secondaryLabelColor
+            for case let button as NSButton in screenButtons.arrangedSubviews {
+                button.layer?.backgroundColor = button.state == .on ? NSColor.quaternaryLabelColor.cgColor : nil
+            }
         }
     }
 
@@ -607,165 +694,34 @@ final class CanvasView: NSView {
 
     // MARK: Menus
 
-    /// The step label's menu: this page's designs, the shown one open to its
-    /// screens (the others' in a submenu each), then the other pages.
-    func artboardMenu() -> NSMenu {
+    /// View ▸ Go To: the shown canvas's designs, a design's screens indented
+    /// under it, the one open ticked.
+    func goToMenu() -> NSMenu {
         let menu = NSMenu()
-        guard let board else { return menu }
+        guard let board, let page = pageID.flatMap({ board.page($0) }), !showsAllPages else { return menu }
         let shown = stepIndex.flatMap { pageScreens.indices.contains($0) ? pageScreens[$0] : nil }
-        if let page = pageID.flatMap({ board.page($0) }), !showsAllPages {
-            menu.addItem(.sectionHeader(title: page.title))
-            let open = shown.flatMap { board.artboard($0)?.design }
-            for design in page.designs {
-                if design.screens.count > 1 {
-                    let item = NSMenuItem(Self.designTitle(design)) { [weak self] in self?.goTo(design.screens[0]) }
-                    item.badge = NSMenuItemBadge(count: design.screens.count)
-                    if design.id == open {
-                        menu.addItem(item)
-                        for id in design.screens { if let a = board.artboard(id) { menu.addItem(screenItem(a, indent: 1, shown: shown)) } }
-                    } else {
-                        item.submenu = screensMenu(design, board: board, shown: shown)
-                        menu.addItem(item)
-                    }
-                } else if let a = design.screens.first.flatMap(board.artboard) {
-                    menu.addItem(screenItem(a, indent: 0, shown: shown))
-                }
-            }
-        }
-        let others = board.pages.filter { $0.id != pageID || showsAllPages }
-        if !others.isEmpty {
-            menu.addItem(.separator())
-            menu.addItem(.sectionHeader(title: showsAllPages ? "Pages" : "Other Pages"))
-            for page in others {
-                let item = NSMenuItem(page.title) { [weak self] in self?.showPage(page.id) }
-                item.submenu = designsMenu(page, board: board, shown: shown)
+        for design in page.designs {
+            let several = design.screens.count > 1
+            if several { menu.addItem(NSMenuItem(Self.designTitle(design)) { [weak self] in self?.goTo(design.screens[0]) }) }
+            for artboard in design.screens.compactMap(board.artboard) {
+                let item = NSMenuItem(Self.shortTitle(artboard)) { [weak self] in self?.goTo(artboard.id) }
+                item.indentationLevel = several ? 1 : 0
+                item.state = artboard.id == shown ? .on : .off
                 menu.addItem(item)
             }
         }
-        if board.pages.count > 1 {
-            menu.addItem(.separator())
-            let all = NSMenuItem("All Pages") { [weak self] in self?.showAllPages() }
-            all.state = showsAllPages ? .on : .off
-            menu.addItem(all)
-        }
         return menu
     }
 
-    /// View ▸ Go To: page › design › screen.
-    func goToMenu() -> NSMenu {
-        let menu = NSMenu()
-        guard let board else { return menu }
-        let shown = stepIndex.flatMap { pageScreens.indices.contains($0) ? pageScreens[$0] : nil }
-        for page in board.pages {
-            let item = NSMenuItem(page.title) { [weak self] in self?.showPage(page.id) }
-            item.state = page.id == pageID && !showsAllPages ? .on : .off
-            item.submenu = designsMenu(page, board: board, shown: shown)
-            menu.addItem(item)
-        }
-        return menu
-    }
-
-    /// The strip's menu (the canvas's half beside its chat): the pages.
-    /// How the page menu sorts the pages (the app's choice, kept).
-    static var pageOrderDefaults: UserDefaults = .standard
-    static var pageOrder: CanvasBoard.PageOrder {
-        get { pageOrderDefaults.string(forKey: "canvasPageOrder").flatMap(CanvasBoard.PageOrder.init) ?? .updated }
-        set { pageOrderDefaults.set(newValue.rawValue, forKey: "canvasPageOrder") }
-    }
-
-    /// The strip's menu (the canvas's half beside its chat): the pages, newest
-    /// first (or as chosen), each with its size and when it last changed; one
-    /// being worked on now (changed in the last 10 minutes) marked.
-    func pagesMenu(now: Date = .now) -> NSMenu {
-        let menu = NSMenu()
-        guard let board, !board.pages.isEmpty else { return menu }
-        let order = Self.pageOrder
-        let dates = Dictionary(board.pages.map { ($0.id, board.dates(of: $0)) }, uniquingKeysWith: { a, _ in a })
-        menu.addItem(.sectionHeader(title: "Pages"))
-        for page in board.pages(in: order, dates: dates) {
-            let item = NSMenuItem(page.title) { [weak self] in self?.showPage(page.id) }
-            item.state = page.id == pageID && !showsAllPages ? .on : .off
-            let date = order == .created ? dates[page.id]?.created : dates[page.id]?.updated
-            let when = date.map { (order == .created ? "made " : "") + Format.ago($0, now: now) }
-            item.badge = NSMenuItemBadge(string: [Self.count(page), when].compactMap { $0 }.joined(separator: " · "))
-            if let updated = dates[page.id]?.updated, now.timeIntervalSince(updated) < CanvasBoard.activeFor {
-                item.image = Self.activeMark
-                item.toolTip = "Being worked on: changed \(Format.ago(updated, now: now))"
-            }
-            menu.addItem(item)
-        }
-        menu.addItem(.separator())
-        let sort = NSMenuItem("Sort By")
-        sort.submenu = NSMenu()
-        for choice in CanvasBoard.PageOrder.allCases {
-            let item = NSMenuItem(choice.title) { Self.pageOrder = choice }
-            item.state = choice == order ? .on : .off
-            sort.submenu?.addItem(item)
-        }
-        menu.addItem(sort)
-        let all = NSMenuItem("All Pages") { [weak self] in self?.showAllPages() }
-        all.state = showsAllPages ? .on : .off
-        menu.addItem(all)
-        let next = NSMenuItem("Next Page") { [weak self] in self?.stepPage(by: 1) }
-        next.keyEquivalent = "]"
-        next.keyEquivalentModifierMask = [.command, .option]
-        let previous = NSMenuItem("Previous Page") { [weak self] in self?.stepPage(by: -1) }
-        previous.keyEquivalent = "["
-        previous.keyEquivalentModifierMask = [.command, .option]
-        menu.addItem(next)
-        menu.addItem(previous)
-        return menu
-    }
-
-    /// A page being worked on now: a small dot in the session's working color.
-    private static let activeMark: NSImage = {
-        let image = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
-            NSColor.sessionWorking.setFill()
-            NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
-            return true
-        }
-        image.accessibilityDescription = "Being worked on"
-        return image
-    }()
-
-    /// What the strip says beside its chat: "Canvas · Connections".
+    /// What the strip calls it beside its chat: its name.
     var stripLabel: String {
         guard let board, !board.artboards.isEmpty else { return "Canvas" }
-        if showsAllPages { return "Canvas · All Pages" }
-        return pageID.flatMap({ board.page($0) }).map { "Canvas · \($0.title)" } ?? "Canvas"
+        if showsAllPages { return "All Pages" }
+        return pageID.flatMap { board.page($0)?.title } ?? "Canvas"
     }
 
     static func designTitle(_ design: CanvasBoard.Design) -> String {
         design.label.map { "\($0) · \(design.title)" } ?? design.title
-    }
-
-    private func screenItem(_ artboard: CanvasBoard.Artboard, indent: Int, shown: String?) -> NSMenuItem {
-        let item = NSMenuItem(Self.shortTitle(artboard)) { [weak self] in self?.goTo(artboard.id) }
-        item.indentationLevel = indent
-        item.state = artboard.id == shown ? .on : .off
-        return item
-    }
-
-    private func screensMenu(_ design: CanvasBoard.Design, board: CanvasBoard, shown: String?) -> NSMenu {
-        let menu = NSMenu()
-        for id in design.screens { if let a = board.artboard(id) { menu.addItem(screenItem(a, indent: 0, shown: shown)) } }
-        return menu
-    }
-
-    /// A page's designs: one screen, an item; several, a submenu of them.
-    private func designsMenu(_ page: CanvasBoard.Page, board: CanvasBoard, shown: String?) -> NSMenu {
-        let menu = NSMenu()
-        for design in page.designs {
-            if design.screens.count > 1 {
-                let item = NSMenuItem(Self.designTitle(design)) { [weak self] in self?.goTo(design.screens[0]) }
-                item.submenu = screensMenu(design, board: board, shown: shown)
-                item.state = design.screens.contains { $0 == shown } ? .mixed : .off
-                menu.addItem(item)
-            } else if let a = design.screens.first.flatMap(board.artboard) {
-                menu.addItem(screenItem(a, indent: 0, shown: shown))
-            }
-        }
-        return menu
     }
 
     /// Show an artboard, on whichever page it is.
@@ -785,8 +741,38 @@ final class CanvasView: NSView {
         if window?.firstResponder !== self { window?.makeFirstResponder(self) }
     }
 
-    @objc private func stepLabelClicked() {
-        artboardMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: stepLabel.bounds.height + 4), in: stepLabel)
+    /// With everything showing, a click on a screen opens its design; an open
+    /// one takes its own clicks (its links and buttons work). On a canvas of
+    /// one screen there's nothing to open: it always does.
+    private func updateCatchers() {
+        let screens = pageScreens
+        let open = stepIndex.flatMap { screens.indices.contains($0) ? screens[$0] : nil }
+        for (id, view) in artboardViews { view.opensOnClick = id != open && screens.count > 1 }
+    }
+
+    /// Letters and digits typed on the canvas: a design by its label, or, with
+    /// one open, its screen by number. False: they name nothing here.
+    @discardableResult
+    func type(_ characters: String, at now: Date = .now) -> Bool {
+        guard let board, let page = pageID.flatMap({ board.page($0) }), !showsAllPages,
+              let character = characters.uppercased().first, character.isLetter || character.isNumber else { return false }
+        let more = now.timeIntervalSince(typed.at) < 0.8 ? typed.text + String(character) : String(character)
+        func design(_ label: String) -> CanvasBoard.Design? { page.designs.first { $0.label?.uppercased() == label } }
+        // "1" then "0" goes on to 10; a letter after a moment starts over.
+        let longer = more.count > 1 ? design(more) : nil
+        if longer == nil, let open = openDesign, open.screens.count > 1, let n = character.wholeNumberValue {
+            typed = ("", .distantPast)
+            guard (1...open.screens.count).contains(n) else { return false }
+            goTo(open.screens[n - 1])
+            return true
+        }
+        let text = longer == nil && design(String(character)) != nil ? String(character) : more
+        typed = (text, now)
+        guard let found = design(text), let first = found.screens.first else {
+            return page.designs.contains { $0.label?.uppercased().hasPrefix(text) == true }
+        }
+        goTo(first)
+        return true
     }
 
     /// The canvas the View menu's canvas commands act on: the one with
@@ -809,8 +795,9 @@ final class CanvasView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     /// While the canvas itself has focus (a page in it may want its keys):
-    /// ← → (and Space, ⇧Space) step the screens, ↑ ↓ the designs; on All
-    /// Pages, Return opens the page it came from.
+    /// a design's letter opens it, Esc goes back to everything, ← → (and
+    /// Space, ⇧Space) step the screens, ↑ ↓ the designs; on All Pages, Return
+    /// opens the page it came from.
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection([.command, .option, .control])
         guard flags.isEmpty else { return super.keyDown(with: event) }
@@ -822,12 +809,14 @@ final class CanvasView: NSView {
         case .carriageReturn?, .enter?: if showsAllPages { return showWholeBoard() }
         default: break
         }
+        if event.keyCode == 53, stepIndex != nil { return showWholeBoard() }   // Esc
+        if let characters = event.charactersIgnoringModifiers, type(characters) { return }
         if event.charactersIgnoringModifiers == " " { return step(by: event.modifierFlags.contains(.shift) ? -1 : 1) }
         super.keyDown(with: event)
     }
 
     /// While anything in the canvas has focus, a page in it too: ⌘] ⌘[ step
-    /// the screens, ⌥⌘] ⌥⌘[ the pages, ⌘↑ shows All Pages.
+    /// the screens, ⌥⌘] ⌥⌘[ the pages, ⌘↑ goes up: everything, then All Pages.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard flags.contains(.command), let responder = window?.firstResponder as? NSView,
@@ -840,7 +829,7 @@ final class CanvasView: NSView {
         case ([.command, .option], "["): stepPage(by: -1); return true
         default: break
         }
-        if flags == .command, event.specialKey == .upArrow, (board?.pages.count ?? 0) > 1 { showAllPages(); return true }
+        if flags == .command, event.specialKey == .upArrow, stepIndex != nil || (isStandalone && (board?.pages.count ?? 0) > 1) { goBack(); return true }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -975,6 +964,25 @@ final class CanvasView: NSView {
     }
     /// Whether a page gets its clicks (no overlay in the way).
     func debugOverlayShown(_ id: String) -> Bool { artboardViews[id]?.debugOverlay.isHidden == false }
+    /// Whether a click on a screen opens it (its page doesn't get it).
+    func debugOpensOnClick(_ id: String) -> Bool { artboardViews[id]?.opensOnClick == true }
+    /// A click (no `to`) or drag on a screen while everything shows.
+    func debugOpenGesture(_ id: String, dragging delta: CGSize = .zero) {
+        guard let catcher = artboardViews[id]?.debugCatcher, let window = catcher.window else { return }
+        let start = catcher.convert(CGPoint(x: 20, y: 20), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        let end = CGPoint(x: start.x + delta.width, y: start.y + delta.height)
+        if let down = event(.leftMouseDown, start) { catcher.mouseDown(with: down) }
+        if delta != .zero, let drag = event(.leftMouseDragged, end) { catcher.mouseDragged(with: drag) }
+        if let up = event(.leftMouseUp, end) { catcher.mouseUp(with: up) }
+    }
+    /// What the bar at the bottom says (nil: no bar), and its back button.
+    var debugBar: String? { stepper.isHidden ? nil : stepLabel.stringValue }
+    var debugBack: String? { stepper.isHidden || backButton.isHidden ? nil : backButton.title }
+    var debugScreenButtons: [String] { screenButtons.isHidden ? [] : screenButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } }
     var debugNotesBarShown: Bool { !notesBar.isHidden }
     /// What the last note being written is pointing at.
     private(set) var debugNoteElement: CanvasNote.Element?
@@ -1087,7 +1095,8 @@ private final class CanvasDocumentView: NSView {
 /// An artboard's page. Scrolling over it pans the board, as in a design tool
 /// (the artboards cover most of it); with ⌥ held it scrolls the page itself.
 /// Pinching zooms the board.
-private final class ArtboardWebView: WKWebView {
+/// Files dropped on it go on to the pane, or the window's current session.
+private final class ArtboardWebView: FileDropForwardingWebView {
     /// Whether the scroll gesture under way goes to the page.
     private var scrollsPage = false
     /// A note asked for at this point on the page (CSS pixels from the top left).
@@ -1177,6 +1186,76 @@ private final class CommentOverlay: NSView {
     }
 }
 
+/// Over a screen while the whole canvas shows: a click opens it, a drag pans
+/// the canvas, ⌥-click or right-click ▸ Add Note leaves a note.
+private final class OpenCatcher: NSView {
+    override var isFlipped: Bool { true }
+    var onOpen: (() -> Void)?
+    var onNote: ((CGPoint) -> Void)?
+    private var down: NSEvent?
+    private var panning = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 6
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private var isHovered = false {
+        didSet {
+            layer?.borderWidth = isHovered ? 3 : 0
+            layer?.borderColor = NSColor.controlAccentColor.cgColor
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func viewDidHide() { super.viewDidHide(); isHovered = false }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) { onNote?(convert(event.locationInWindow, from: nil)); return }
+        down = event
+        panning = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let down, let surface = enclosingScrollView?.documentView else { return }
+        if !panning {
+            guard hypot(event.locationInWindow.x - down.locationInWindow.x, event.locationInWindow.y - down.locationInWindow.y) > 4 else { return }
+            panning = true
+            surface.mouseDown(with: down)
+        }
+        surface.mouseDragged(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard down != nil else { return }
+        down = nil
+        if panning { enclosingScrollView?.documentView?.mouseUp(with: event) } else { onOpen?() }
+        panning = false
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let point = convert(event.locationInWindow, from: nil), menu = NSMenu()
+        menu.addItem(NSMenuItem("Open") { [weak self] in self?.onOpen?() })
+        menu.addItem(NSMenuItem("Add Note") { [weak self] in self?.onNote?(point) })
+        return menu
+    }
+
+    override func isAccessibilityElement() -> Bool { !isHidden }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityPerformPress() -> Bool { onOpen?(); return true }
+}
+
 /// A pin on a page: clicks go through it to the page.
 private final class ClickThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1234,6 +1313,13 @@ private final class ArtboardView: NSView, WKNavigationDelegate {
     private var pins: [NSView] = []
     private var areaBoxes: [NSView] = []
     private let overlay = CommentOverlay()
+    private let catcher = OpenCatcher()
+    var onOpen: (() -> Void)?
+    /// A click opens this screen, instead of reaching its page.
+    var opensOnClick: Bool {
+        get { !catcher.isHidden }
+        set { if catcher.isHidden == newValue { catcher.isHidden = !newValue } }
+    }
     var onNote: ((CGPoint, CGRect?) -> Void)?
     /// Comment mode: the overlay takes the page's clicks and drags.
     var isCommenting: Bool {
@@ -1262,7 +1348,10 @@ private final class ArtboardView: NSView, WKNavigationDelegate {
 
     var title: String {
         get { titleLabel.stringValue }
-        set { titleLabel.stringValue = newValue }
+        set {
+            titleLabel.stringValue = newValue
+            catcher.setAccessibilityLabel(newValue)
+        }
     }
 
     override var isFlipped: Bool { true }
@@ -1284,6 +1373,10 @@ private final class ArtboardView: NSView, WKNavigationDelegate {
         picture.imageScaling = .scaleAxesIndependently
         picture.onClick = { [weak self] in self?.onWanted?() }
         addSubview(picture)
+        catcher.onOpen = { [weak self] in self?.onOpen?() }
+        catcher.onNote = { [weak self] point in self?.onNote?(point, nil) }
+        catcher.isHidden = true
+        addSubview(catcher)
         addSubview(overlay)
     }
 
@@ -1296,6 +1389,7 @@ private final class ArtboardView: NSView, WKNavigationDelegate {
         web?.frame = page
         picture.frame = page
         overlay.frame = page
+        catcher.frame = page
     }
 
     private var pageFrame: NSRect {
@@ -1427,6 +1521,7 @@ private final class ArtboardView: NSView, WKNavigationDelegate {
     var debugProcessPool: WKProcessPool? { web?.configuration.processPool }
     var pinCount: Int { pins.count }
     var debugOverlay: NSView { overlay }
+    var debugCatcher: NSView { catcher }
     #endif
 
     /// Where a note's popover points from.

@@ -205,3 +205,17 @@ struct TerminalLinkTests {
         #expect(TerminalLink.resolve(link) == nil)
     }
 }
+
+/// A Mac terminal window's title bar is its folder's sidebar color.
+@MainActor
+struct TerminalTitleBarTests {
+    @Test(arguments: [("854a00", NSAppearance.Name.darkAqua), ("f2d8a0", .aqua)])
+    func takesTheColorAndTextThatReadsOnIt(hex: String, appearance: NSAppearance.Name) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.colorTitleBar(.hex(hex))
+        #expect(window.titlebarAppearsTransparent)
+        #expect(window.backgroundColor == .hex(hex))
+        #expect(window.appearance?.name == appearance)
+    }
+}

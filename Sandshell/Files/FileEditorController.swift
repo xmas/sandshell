@@ -652,7 +652,6 @@ final class FileEditorController: NSViewController, NSTextViewDelegate, NSMenuIt
     var debugMode: OpenFile.Mode? { current?.mode }
     /// The diff column's text, and what it says when it has none (nil: it has a diff).
     var diffColumnText: NSAttributedString? { diffText.textStorage }
-    var debugDiffColumnEmpty: String? { diffEmpty.isHidden ? nil : diffEmpty.stringValue }
     /// Whether the editor's Changes mode can be picked.
     var debugChangesModeEnabled: Bool { modeControl.isEnabled(forSegment: OpenFile.Mode.changes.rawValue) }
     /// Type at the caret, as a person would.

@@ -9,6 +9,10 @@ struct SeaBackdrop<Content: View>: View {
     var body: some View {
         VStack(spacing: 20) {
             SeaField(initialStir: initialStir)
+                // It fades out before the card's edges.
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0.04), .init(color: .black, location: 0.28),
+                                             .init(color: .black, location: 0.72), .init(color: .clear, location: 0.96)],
+                                     startPoint: .leading, endPoint: .trailing))
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

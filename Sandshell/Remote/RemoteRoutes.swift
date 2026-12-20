@@ -104,7 +104,7 @@ final class RemoteRoutes {
         if Self.isThisMac(request) { return .thisMac }
         guard let token = Self.cookie(Self.cookieName, in: request.headers["cookie"]),
               let device = devices.device(forToken: token) else { return nil }
-        devices.touch(device.id, from: Self.clientAddress(request))
+        devices.touch(device.id, from: Self.clientAddress(request), at: Self.host(request))
         return .device(device.id)
     }
 
@@ -122,6 +122,11 @@ final class RemoteRoutes {
     static func clientAddress(_ request: HTTPServer.Request) -> String {
         request.headers["x-forwarded-for"]?.split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) }
             ?? request.peer
+    }
+
+    /// The name a request was for, without its port.
+    private static func host(_ request: HTTPServer.Request) -> String? {
+        request.headers["host"].map { RemoteAddresses.hostName($0).name }
     }
 
     static func cookie(_ name: String, in header: String?) -> String? {
@@ -163,7 +168,7 @@ final class RemoteRoutes {
         }
         switch pairing.redeem(code: body.code, secret: body.secret, name: body.name ?? "Device") {
         case .paired(let device, let token):
-            devices.touch(device.id, from: Self.clientAddress(request))
+            devices.touch(device.id, from: Self.clientAddress(request), at: Self.host(request))
             var response = HTTPServer.Response.json(["ok": true, "device": .string(device.name)] as JSONValue)
             response.headers["Set-Cookie"] = Self.cookieHeader(token, secure: request.headers["x-forwarded-proto"] == "https")
             hub.refresh()

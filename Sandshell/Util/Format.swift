@@ -146,3 +146,25 @@ extension NSAttributedString {
         return out
     }
 }
+
+extension Sequence where Element: Hashable {
+    /// Each element once, where it first comes.
+    func uniqued() -> [Element] {
+        var seen = Set<Element>()
+        return filter { seen.insert($0).inserted }
+    }
+}
+
+extension [String] {
+    /// Names, each one different: a second "Home" is "Home 2".
+    var numbered: [String] {
+        var taken = Set(self), seen: Set<String> = []
+        return map { name in
+            if seen.insert(name).inserted { return name }
+            var n = 2
+            while taken.contains("\(name) \(n)") { n += 1 }
+            taken.insert("\(name) \(n)")
+            return "\(name) \(n)"
+        }
+    }
+}

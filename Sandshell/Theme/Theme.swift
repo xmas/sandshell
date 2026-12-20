@@ -65,17 +65,13 @@ struct ThemeColors {
     var panel: NSColor          // detail/content background
     var titleBar: NSColor       // window top bar (usually == panel; differs when Main matches the terminal)
     var sidebar: NSColor
-    var sidebarFg: NSColor
-    var sidebarMuted: NSColor
     var sidebarHover: NSColor
     var selection: NSColor
     var text: NSColor
     var text2: NSColor
-    var text3: NSColor
     var border: NSColor
     var hover: NSColor
     var accent: NSColor        // action / control accent
-    var accentFg: NSColor
     var key: NSColor           // brand / key color (app mark, emphasis)
     // Terminal
     var termBg: NSColor
@@ -107,9 +103,9 @@ struct ThemeColors {
     static let lightBase = ThemeColors(
         isDark: false,
         windowBackground: .hex("eef0f4"), panel: .hex("ffffff"), titleBar: .hex("ffffff"), sidebar: .hex("ffffff"),
-        sidebarFg: .hex("1a1d24"), sidebarMuted: .hex("8b91a0"), sidebarHover: .hex("f2f3f7"),
-        selection: .hex("e7eefe"), text: .hex("1a1d24"), text2: .hex("5b6170"), text3: .hex("9aa1ad"),
-        border: .hex("e7e9ef"), hover: .hex("f4f5f8"), accent: .hex("1d63ed"), accentFg: .hex("ffffff"),
+        sidebarHover: .hex("f2f3f7"),
+        selection: .hex("e7eefe"), text: .hex("1a1d24"), text2: .hex("5b6170"),
+        border: .hex("e7e9ef"), hover: .hex("f4f5f8"), accent: .hex("1d63ed"),
         key: .hex("1d63ed"),
         termBg: .hex("f7f8fb"), termText: .hex("1f2430"), termDim: .hex("9098a6"),
         termAccent: .hex("1d63ed"), termGreen: .hex("1a7f4b"), termRed: .hex("c0392b"))
@@ -118,10 +114,10 @@ struct ThemeColors {
     static let darkBase = ThemeColors(
         isDark: true,
         windowBackground: .hex("0c0d11"), panel: .hex("0c0d11"), titleBar: .hex("0c0d11"), sidebar: .hex("0f1116"),
-        sidebarFg: .hex("e6e8ee"), sidebarMuted: .hex("7a8190"), sidebarHover: .white(0.06),
+        sidebarHover: .white(0.06),
         selection: NSColor(srgbRed: 79/255, green: 139/255, blue: 255/255, alpha: 0.18),
-        text: .hex("e6e8ee"), text2: .hex("9aa1ad"), text3: .hex("6b7280"),
-        border: .white(0.08), hover: .white(0.05), accent: .hex("4f8bff"), accentFg: .hex("ffffff"),
+        text: .hex("e6e8ee"), text2: .hex("9aa1ad"),
+        border: .white(0.08), hover: .white(0.05), accent: .hex("4f8bff"),
         key: .hex("4f8bff"),
         termBg: .hex("15171d"), termText: .hex("cdd3dc"), termDim: .hex("6b7480"),
         termAccent: .hex("6ea0ff"), termGreen: .hex("46c08a"), termRed: .hex("ff7b72"))

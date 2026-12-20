@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+import SwiftUI
 
 /// What a session row's second line says — one grammar for every row:
 /// `<glyph> <StatusWord> · <detail>` — and the rest of the row that follows
@@ -224,16 +226,19 @@ enum WaitingFor {
     }
 }
 
-/// The sidebar's one tweak: how tall its rows are (View ▸ Comfortable / Compact).
+/// The sidebar's one tweak: how much each row says (View ▸ One Line / Compact
+/// / Comfortable). One line: its name and its state's dot; the rest is in its
+/// tooltip.
 enum SidebarDensity: String, CaseIterable, Sendable {
-    case comfortable, compact
+    case oneLine, compact, comfortable
 
-    static let defaultsKey = "SidebarDensity"
+    /// (Not the key from before one line was the sidebar's design.)
+    static let defaultsKey = "SidebarRowDensity"
     /// Posted (object nil) when it changes: every sidebar re-lays its rows.
     static let didChange = Notification.Name("SidebarDensityDidChange")
 
     static var current: SidebarDensity {
-        get { UserDefaults.standard.string(forKey: defaultsKey).flatMap(SidebarDensity.init(rawValue:)) ?? .comfortable }
+        get { UserDefaults.standard.string(forKey: defaultsKey).flatMap(SidebarDensity.init(rawValue:)) ?? .oneLine }
         set {
             guard newValue != current else { return }
             UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
@@ -241,7 +246,13 @@ enum SidebarDensity: String, CaseIterable, Sendable {
         }
     }
 
-    var title: String { self == .comfortable ? "Comfortable" : "Compact" }
+    var title: String {
+        switch self {
+        case .oneLine: "One Line"
+        case .compact: "Compact"
+        case .comfortable: "Comfortable"
+        }
+    }
 
     /// A session row's height: two lines (54 / 40), plus the instruction line
     /// when it shows (comfortable only).
@@ -255,11 +266,13 @@ enum SidebarDensity: String, CaseIterable, Sendable {
             return 54 + (card.ask == nil ? 0 : 44) + lines * 16
         case .compact:
             return 40
+        case .oneLine:
+            return 32
         }
     }
 }
 
-/// View ▸ Comfortable / Compact: the menu items' target (checkmark on the current one).
+/// View ▸ One Line / Compact / Comfortable: the menu items' target (checkmark on the current one).
 @MainActor
 final class SidebarDensityMenu: NSObject, NSMenuItemValidation {
     static let shared = SidebarDensityMenu()
@@ -330,8 +343,21 @@ struct SidebarPalette {
         searchFill = isDark ? background.mixed(with: .black, 0.26) : mix(0.06)
     }
 
-    init(_ theme: ThemeColors) {
-        self.init(background: theme.sidebar, foreground: theme.sidebarFg, isDark: theme.isDark)
+    /// The sidebar as part of the window's desk.
+    init(_ desk: DeskColors) {
+        func over(_ color: NSColor) -> NSColor { desk.side.mixed(with: color, 1) }
+        isDark = desk.isDark
+        (background, foreground) = (desk.side, desk.ink)
+        dimForeground = desk.side.mixed(with: desk.ink, 0.86)
+        muted = desk.dim
+        instruction = desk.faint
+        hint = desk.faint
+        selectedFill = over(desk.selected)
+        otherPaneFill = over(desk.open)
+        hoverFill = over(desk.open)
+        searchFill = over(desk.field)
+        rail = desk.side.mixed(with: desk.faint, 0.55)
+        separator = desk.side.mixed(with: desk.ink, 0.075)
     }
 
     /// The fixed status colours (chosen to differ in lightness too), a
@@ -377,4 +403,863 @@ extension NSColor {
 
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+// MARK: - The slim rail (the sidebar hidden)
+
+/// What the sidebar leaves behind when it's hidden: the project, and each
+/// session as its icon over a time — no words — so a window still says which
+/// project it is, and which of its sessions work or wait for you. The open
+/// session's children (its canvas, forks, subagents, workflows) get a second
+/// column. Design: .sandshell/canvas/sidebar-hidden, R. Pure: `RailModel`
+/// fills it in, `RailView` draws it.
+struct SidebarRail: Equatable {
+    typealias State = SessionRowStatus.State
+
+    static let width: CGFloat = AccountRail.width
+    static let childrenWidth: CGFloat = 92
+
+    /// What an icon says about the session's children while they aren't shown
+    /// beside it: the most urgent of them.
+    enum ChildMark: Equatable { case none, some, working, needsYou }
+
+    struct Item: Equatable, Identifiable {
+        let id: UUID
+        let name: String
+        let agent: AgentKind
+        let tint: DesignColor?
+        let state: State
+        let time: String?
+        /// "Needs you · permission to run tests", for its card and VoiceOver.
+        let status: String
+        /// What it asks, whole, while it waits.
+        let ask: String?
+        let children: ChildMark
+        let isOpen: Bool
+    }
+
+    struct Child: Equatable, Identifiable {
+        enum Kind: Equatable { case canvas(DesignColor), browser(DesignColor), fork(AgentKind), subagent, workflow }
+        enum ID: Hashable { case canvas(UUID, CanvasRef), browser(UUID, UUID), fork(UUID), subagent(UUID, String), workflow(UUID, String) }
+        let id: ID
+        let kind: Kind
+        let name: String
+        let state: State
+        let time: String?
+        var isOpen = false
+
+        var kindTitle: String {
+            switch kind {
+            case .canvas: "Canvas"
+            case .browser: "Browser"
+            case .fork: "Fork"
+            case .subagent: "Subagent"
+            case .workflow: "Workflow"
+            }
+        }
+    }
+
+    var items: [Item] = []
+    /// The open session's, in the second column (none: no column).
+    var children: [Child] = []
+
+    /// How wide it is now.
+    var width: CGFloat { Self.width + (children.isEmpty ? 0 : Self.childrenWidth) }
+
+    // MARK: Times
+
+    /// The time under an icon. With a colon it's counting now: how long it has
+    /// worked, or how long it has waited for you. "3m" is how long ago it was active.
+    static func time(_ runtime: SessionRuntime?, lastActivity: Date?, now: Date = .now) -> String? {
+        if SessionRowStatus.state(of: runtime) == .needsYou, let since = runtime?.lastActivityAt {
+            return SessionRowStatus.elapsed(now.timeIntervalSince(since))
+        }
+        return SessionRowStatus.time(runtime, lastActivity: lastActivity, now: now)
+    }
+
+    // MARK: Children
+
+    /// A session's canvases, the last changed first: as many as the sidebar
+    /// lists before "Show more", and any that's open beside it or being drawn.
+    static func canvases(of session: UUID, _ canvases: [CanvasSummary], open: [CanvasRef], drawing: Set<CanvasRef>,
+                         tint: DesignColor, now: Date = .now) -> [Child] {
+        canvases.enumerated().compactMap { i, canvas in
+            let isOpen = open.contains { $0.matches(canvas.ref) }, isDrawn = drawing.contains(canvas.ref)
+            guard i < SidebarListController.canvasesListed || isOpen || isDrawn else { return nil }
+            return Child(id: .canvas(session, canvas.ref), kind: .canvas(tint), name: canvas.title,
+                         state: isDrawn ? .working : .finishedSeen,
+                         time: isDrawn ? "now" : canvas.updated.map { SessionRowStatus.ago($0, now: now) }, isOpen: isOpen)
+        }
+    }
+
+    /// A session's browsers, in its rows' order: one an agent is using is working.
+    static func browsers(of session: UUID, _ browsers: [BrowserSummary], open: [CanvasRef], tint: DesignColor, now: Date = .now) -> [Child] {
+        browsers.map { browser in
+            Child(id: .browser(session, browser.id), kind: .browser(tint), name: browser.title,
+                  state: browser.isAsking ? .needsYou : browser.isWorking ? .working : .finishedSeen,
+                  time: browser.isWorking || browser.isAsking ? "now" : SessionRowStatus.ago(browser.usedAt, now: now),
+                  isOpen: open.contains(browser.ref))
+        }
+    }
+
+    /// A finished subagent or workflow stays this long (its time says when it
+    /// finished), so the column doesn't come and go with each one.
+    static let finishedStays: TimeInterval = 600
+
+    /// A session's subagents and workflows, oldest first: the running ones, and
+    /// those that ended a short while ago.
+    static func agents(of session: UUID, subagents: [SubagentInfo], workflows: [WorkflowRun], tasks: [BackgroundTask],
+                       now: Date = .now) -> [Child] {
+        func recent(_ date: Date?) -> Bool { date.map { now.timeIntervalSince($0) < finishedStays } ?? false }
+        func time(running: Bool, start: Date?, end: Date?) -> String? {
+            running ? start.map { SessionRowStatus.elapsed(now.timeIntervalSince($0)) } : end.map { SessionRowStatus.ago($0, now: now) }
+        }
+        let subs = subagents.filter { $0.isRunning || recent($0.lastWrite) }.map { info in
+            (info.startedAt, Child(id: .subagent(session, info.id), kind: .subagent, name: info.title, state: state(info.state),
+                                   time: time(running: info.isRunning, start: info.startedAt, end: info.lastWrite)))
+        }
+        let runs = workflows.compactMap { run -> (Date, Child)? in
+            let running = isRunning(run, tasks: tasks)
+            guard running || recent(run.lastWrite) else { return nil }
+            let failed = run.agents.contains { $0.state == .failed }
+            return (run.startedAt ?? .distantPast,
+                    Child(id: .workflow(session, run.id), kind: .workflow, name: run.name,
+                          state: running ? .working : failed ? .stopped : .finishedSeen,
+                          time: time(running: running, start: run.startedAt, end: run.lastWrite)))
+        }
+        return (subs + runs).sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    private static func state(_ state: SubagentInfo.State) -> State {
+        switch state {
+        case .running: .working
+        case .failed: .stopped
+        case .done, .stopped: .finishedSeen
+        }
+    }
+
+    static func isRunning(_ run: WorkflowRun, tasks: [BackgroundTask]) -> Bool {
+        tasks.first { $0.runID == run.id }.map(\.isRunning) ?? !run.agentsSettled
+    }
+
+    /// The most urgent of a session's children, for its icon.
+    static func mark(_ states: [State]) -> ChildMark {
+        if states.contains(.needsYou) { return .needsYou }
+        if states.contains(.working) { return .working }
+        return states.isEmpty ? .none : .some
+    }
+
+    /// The session whose family the second column shows: the open one, or the
+    /// source an open fork is listed under.
+    static func family(of open: UUID?, in order: [SessionOrder.Entry]) -> UUID? {
+        guard let open, let entry = order.first(where: { $0.id == open }) else { return nil }
+        return entry.nestedUnder ?? entry.id
+    }
+
+    // MARK: On or off
+
+    static let defaultsKey = "SidebarRailWhenHidden"
+    /// Posted (object nil) when it changes: every window shows or drops its rail.
+    static let didChange = Notification.Name("SidebarRailDidChange")
+
+    /// View ▸ Slim Rail When Hidden (on unless turned off).
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
+        set {
+            guard newValue != isOn else { return }
+            UserDefaults.standard.set(newValue, forKey: defaultsKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+}
+
+/// View ▸ Slim Rail When Hidden: the menu item's target (checked while it's on).
+@MainActor
+final class SidebarRailMenu: NSObject, NSMenuItemValidation {
+    static let shared = SidebarRailMenu()
+
+    func item() -> NSMenuItem {
+        NSMenuItem("Slim Rail When Sidebar Is Hidden", action: #selector(toggle(_:)), target: self)
+    }
+
+    @objc func toggle(_ sender: Any?) { SidebarRail.isOn.toggle() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.state = SidebarRail.isOn ? .on : .off
+        return true
+    }
+}
+
+/// Keeps a window's rail current while it shows (and does nothing while it doesn't).
+@MainActor
+final class RailModel: ObservableObject {
+    @Published fileprivate(set) var rail = SidebarRail()
+    @Published fileprivate(set) var profile: RootProfile
+    @Published fileprivate(set) var desk: DeskColors
+
+    /// The rail shows: it follows the workspace, and its times tick.
+    var isActive = false {
+        didSet {
+            guard isActive != oldValue else { return }
+            if isActive { start() } else { cancellables.removeAll(); card.hide() }
+        }
+    }
+
+    /// Its width changed (the second column came or went).
+    var onWidthChange: (() -> Void)?
+    var onShowSidebar: (() -> Void)?
+    var onToggleApps: ((UUID) -> Void)?
+    /// A canvas beside its chat: the only one (`alone`), or with the ones open.
+    var onShowCanvas: ((CanvasRef, UUID, _ alone: Bool) -> Void)?
+    /// An app's tile clicked: it comes up, or takes the focus if it's there.
+    var onPickApp: ((CanvasRef, UUID, _ alone: Bool) -> Void)?
+    var newSessionMenu: (() -> NSMenu?)?
+    let card = RailCardPanel()
+
+    let controller: WorkspaceController
+    private var cancellables: Set<AnyCancellable> = []
+    private var refreshQueued = false
+
+    init(controller: WorkspaceController) {
+        self.controller = controller
+        profile = controller.rootProfile
+        desk = controller.desk
+    }
+
+    private func start() {
+        let changes: [AnyPublisher<Void, Never>] = [
+            controller.$revision.map { _ in () }.eraseToAnyPublisher(),
+            controller.$selection.map { _ in () }.eraseToAnyPublisher(),
+            controller.$runtimes.map { _ in () }.eraseToAnyPublisher(),
+            controller.$subagents.map { _ in () }.eraseToAnyPublisher(),
+            controller.$workflows.map { _ in () }.eraseToAnyPublisher(),
+            controller.$canvases.map { _ in () }.eraseToAnyPublisher(),
+            controller.$drawingCanvases.map { _ in () }.eraseToAnyPublisher(),
+            controller.$browsers.map { _ in () }.eraseToAnyPublisher(),
+            controller.$rootProfile.map { _ in () }.eraseToAnyPublisher(),
+            controller.theme.$colors.map { _ in () }.eraseToAnyPublisher(),
+            controller.clockTick.map { _ in () }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(changes).sink { [weak self] in self?.refreshSoon() }.store(in: &cancellables)
+        refresh()
+    }
+
+    /// One refresh for however many of them change together.
+    private func refreshSoon() {
+        guard !refreshQueued else { return }
+        refreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshQueued = false
+            self?.refresh()
+        }
+    }
+
+    private func refresh() {
+        guard isActive else { return }
+        if profile != controller.rootProfile { profile = controller.rootProfile }
+        if desk != controller.desk { desk = controller.desk }
+        let next = make(now: .now)
+        guard next != rail else { return }
+        let width = rail.width
+        rail = next
+        if next.width != width { onWidthChange?() }
+    }
+
+    private func make(now: Date) -> SidebarRail {
+        let order = controller.sessionOrder
+        let open: UUID? = if case .session(let id)? = controller.selection { id } else { nil }
+        let family = SidebarRail.family(of: open, in: order)
+        var rail = SidebarRail()
+        for entry in order where entry.nestedUnder == nil {
+            guard let session = controller.session(id: entry.id) else { continue }
+            let runtime = controller.runtime(entry.id)
+            let status = SessionRowStatus.of(runtime, agent: session.agent)
+            let children = children(of: session, forks: order.filter { $0.nestedUnder == entry.id }.map(\.id), open: open, now: now)
+            if entry.id == family { rail.children = children }
+            rail.items.append(.init(
+                id: entry.id, name: controller.displayName(of: session), agent: session.agent, tint: session.designTint,
+                state: status.state,
+                time: SidebarRail.time(runtime, lastActivity: controller.lastActivity(entry.id), now: now),
+                status: [status.word, status.detail].compactMap { $0 }.joined(separator: " · "),
+                ask: status.state == .needsYou ? runtime?.waitingAsk?.oneLine.nonEmpty : nil,
+                // The second column shows the open session's children themselves.
+                children: entry.id == family ? .none : SidebarRail.mark(children.map(\.state)),
+                isOpen: entry.id == open))
+        }
+        return rail
+    }
+
+    private func children(of session: Session, forks: [UUID], open: UUID?, now: Date) -> [SidebarRail.Child] {
+        // An open fork's own, with its source's.
+        let owners = [session.id] + forks.filter { $0 == open }
+        var children = owners.flatMap { canvases(of: $0, isOpen: $0 == open, now: now) + browsers(of: $0, isOpen: $0 == open, now: now) }
+        children += forks.compactMap { id in
+            guard let fork = controller.session(id: id) else { return nil }
+            let runtime = controller.runtime(id)
+            return .init(id: .fork(id), kind: .fork(fork.agent), name: controller.displayName(of: fork),
+                         state: SessionRowStatus.state(of: runtime),
+                         time: SidebarRail.time(runtime, lastActivity: controller.lastActivity(id), now: now), isOpen: id == open)
+        }
+        for owner in owners {
+            children += SidebarRail.agents(of: owner, subagents: controller.subagents[owner] ?? [],
+                                           workflows: controller.workflows[owner] ?? [], tasks: controller.backgroundTasks[owner] ?? [],
+                                           now: now)
+        }
+        return children
+    }
+
+    private func canvases(of id: UUID, isOpen: Bool, now: Date) -> [SidebarRail.Child] {
+        guard let session = controller.session(id: id), let tint = session.designTint else { return [] }
+        let listed = controller.canvasList(of: session)
+        // A new board has no page to list yet: the board itself.
+        guard !listed.isEmpty else {
+            guard let board = session.board, controller.boardFolder(of: session) != nil else { return [] }
+            return [.init(id: .canvas(id, CanvasRef(board: board)), kind: .canvas(tint), name: "Canvas", state: .idle, time: nil,
+                          isOpen: isOpen && !session.boardHidden)]
+        }
+        return SidebarRail.canvases(of: id, listed, open: isOpen ? controller.shownCanvases(of: id) : [],
+                                    drawing: controller.drawingCanvases, tint: tint, now: now)
+    }
+
+    private func browsers(of id: UUID, isOpen: Bool, now: Date) -> [SidebarRail.Child] {
+        guard let browsers = controller.browsers[id], let tint = controller.session(id: id).flatMap(controller.pairTint) else { return [] }
+        return SidebarRail.browsers(of: id, browsers, open: isOpen ? controller.shownCanvases(of: id) : [], tint: tint, now: now)
+    }
+
+    // MARK: Clicks
+
+    func open(_ id: UUID) {
+        card.hide()
+        controller.selection = .session(id)
+    }
+
+    func open(_ child: SidebarRail.Child) {
+        card.hide()
+        switch child.id {
+        // As its sidebar row does: beside the ones open, or with ⌥ it alone.
+        case .canvas(let id, let canvas): onPickApp?(canvas, id, NSEvent.modifierFlags.contains(.option))
+        case .browser(let id, let browser): onPickApp?(CanvasRef(browser: browser), id, NSEvent.modifierFlags.contains(.option))
+        case .fork(let id): controller.selection = .session(id)
+        case .subagent(let session, let id):
+            guard let info = controller.subagents[session]?.first(where: { $0.id == id }) else { return }
+            SubagentWindowController.show(info, workspace: controller)
+        case .workflow(let session, let id):
+            guard let run = controller.workflows[session]?.first(where: { $0.id == id }) else { return }
+            WorkflowWindowController.show(run, sessionID: session, workspace: controller, stop: nil)
+        }
+    }
+
+    func popNewSessionMenu() {
+        card.hide()
+        newSessionMenu?()?.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+}
+
+/// The rail, in the sidebar's color.
+struct RailView: View {
+    @ObservedObject var model: RailModel
+
+    /// The window's colors: the account rail's, then the desk's beside it.
+    private var desk: DeskColors { model.desk }
+    private var background: NSColor { desk.rail }
+    private var ink: NSColor { desk.ink }
+    private var childrenBackground: NSColor { desk.side }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sessions
+                .frame(width: SidebarRail.width)
+                .background(Color(nsColor: background))
+            if !model.rail.children.isEmpty {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 6) {
+                        ForEach(model.rail.children) { RailChildTile(child: $0, model: model) }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.top, 12)
+                }
+                .frame(width: SidebarRail.childrenWidth)
+                .background(Color(nsColor: childrenBackground))
+            }
+        }
+        .foregroundStyle(Color(nsColor: ink))
+        .ignoresSafeArea()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sessions")
+    }
+
+    private var sessions: some View {
+        VStack(spacing: 0) {
+            // The traffic lights' band.
+            Color.clear.frame(height: 42)
+            Button { model.card.hide(); model.onShowSidebar?() } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: model.profile.icon)
+                        .font(.role(.title))
+                        .frame(width: 32, height: 32)
+                        .background(Color(nsColor: ink).opacity(0.18), in: .rect(cornerRadius: 9))
+                    Text(model.controller.workspace.rootURL.lastPathComponent)
+                        .font(.role(.meta)).fontWeight(.semibold)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("\(model.controller.workspace.rootURL.path(percentEncoded: false).tildeAbbreviated): show the sidebar (⌃⌘S)")
+            .accessibilityIdentifier("rail-folder")
+            .padding(.bottom, 8)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 4) {
+                    ForEach(model.rail.items) { RailSessionTile(item: $0, model: model) }
+                }
+            }
+            Button("New Session", systemImage: "plus") { model.popNewSessionMenu() }
+                .labelStyle(.iconOnly)
+                .font(.role(.title))
+                .buttonStyle(.plain)
+                .frame(width: 32, height: 32)
+                .contentShape(.rect)
+                .help("New Session")
+                .accessibilityIdentifier("rail-new-session")
+                .padding(.vertical, 6)
+        }
+        .padding(.horizontal, 6)
+    }
+}
+
+/// A session: its icon, ringed while it works, over its time.
+private struct RailSessionTile: View {
+    let item: SidebarRail.Item
+    let model: RailModel
+
+    var body: some View {
+        Button { model.open(item.id) } label: {
+            VStack(spacing: 2) {
+                ZStack {
+                    if item.state == .working { RailSpinner().frame(width: 32, height: 32) }
+                    badge.opacity(item.state == .idle ? 0.7 : 1)
+                }
+                .frame(width: 32, height: 32)
+                .overlay(alignment: .topTrailing) { RailMark(state: item.state) }
+                RailTime(time: item.time, state: item.state)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 5)
+            .padding(.bottom, 4)
+            .overlay(alignment: .trailing) { childMark.padding(.trailing, 2) }
+        }
+        .buttonStyle(RailTileStyle(state: item.state, isOpen: item.isOpen))
+        .contextMenu {
+            if let title = model.controller.appsTitle(of: item.id) { Button(title) { model.onToggleApps?(item.id) } }
+            Button("Close Session") { model.controller.closeSession(item.id) }
+        }
+        .railCard(model.card, title: item.name, status: item.status, state: item.state, ask: item.ask)
+        .accessibilityLabel([item.name, item.agent.displayName, item.status, item.time].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(item.isOpen ? .isSelected : [])
+        .accessibilityIdentifier("rail-session")
+    }
+
+    private var badge: some View {
+        BadgeMark(color: item.tint?.color ?? item.agent.badgeColor,
+                  content: item.tint == nil ? item.agent.badgeContent : .symbol("paintpalette"), side: 22)
+    }
+
+    /// Children it has out of sight; amber when one needs you.
+    @ViewBuilder private var childMark: some View {
+        switch item.children {
+        case .none: EmptyView()
+        case .some: Image(systemName: "chevron.right").font(.mark(8, weight: .bold)).opacity(0.7)
+        case .working: RailSpinner().frame(width: 9, height: 9)
+        case .needsYou: Circle().fill(Color(nsColor: SidebarPalette.needsYou)).frame(width: 9, height: 9)
+        }
+    }
+}
+
+/// One of the open session's children: a canvas as a small page in its color.
+private struct RailChildTile: View {
+    let child: SidebarRail.Child
+    let model: RailModel
+
+    var body: some View {
+        Button { model.open(child) } label: {
+            VStack(spacing: 4) {
+                glyph
+                HStack(spacing: 4) {
+                    if child.state == .working { RailSpinner().frame(width: 9, height: 9) }
+                    if child.state == .finishedUnread || child.state == .stopped { RailMark(state: child.state) }
+                    RailTime(time: child.time, state: child.state)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+        .buttonStyle(RailTileStyle(state: child.state, isOpen: child.isOpen))
+        .contextMenu {
+            if case .canvas(let id, let canvas) = child.id {
+                Button("Show Only This Canvas") { model.onShowCanvas?(canvas, id, true) }
+                if child.isOpen {
+                    Button("Close") { model.controller.closeCanvas(canvas, in: id) }
+                } else {
+                    Button("Show Beside the Others") { model.onShowCanvas?(canvas, id, false) }
+                }
+            }
+            if case .browser(let id, let browser) = child.id {
+                Button("Show Only This Browser") { model.onShowCanvas?(CanvasRef(browser: browser), id, true) }
+                if child.isOpen {
+                    Button("Hide") { model.controller.closeCanvas(CanvasRef(browser: browser), in: id) }
+                } else {
+                    Button("Show Beside the Others") { model.onShowCanvas?(CanvasRef(browser: browser), id, false) }
+                }
+                Divider()
+                Button("Close Browser") { BrowserHub.hub(for: model.controller.rootURL).close(browser) }
+            }
+        }
+        .railCard(model.card, title: child.name, status: child.kindTitle, state: child.state, ask: nil)
+        .accessibilityLabel([child.name, child.kindTitle, child.time].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(child.isOpen ? .isSelected : [])
+        .accessibilityIdentifier("rail-child")
+    }
+
+    @ViewBuilder private var glyph: some View {
+        switch child.kind {
+        case .canvas(let tint): RailPage(color: Color(nsColor: tint.color))
+        case .browser(let tint): RailBrowser(color: Color(nsColor: tint.color))
+        case .fork(let agent):
+            BadgeMark(color: agent.badgeColor, content: agent.badgeContent, side: 22)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "arrow.triangle.branch").font(.mark(10, weight: .bold)).offset(x: 9, y: 2)
+                }
+        case .subagent:
+            Circle().fill(Color(nsColor: AgentKind.claude.badgeColor)).frame(width: 22, height: 22)
+                .overlay { Image(systemName: "sparkles").font(.mark(10, weight: .semibold)).foregroundStyle(.white) }
+        case .workflow:
+            Image(systemName: "point.3.connected.trianglepath.dotted").font(.mark(16, weight: .semibold)).frame(height: 22)
+        }
+    }
+}
+
+/// A canvas's mark: a page with its color down the side.
+private struct RailPage: View {
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            color.frame(width: 16)
+            VStack(alignment: .leading, spacing: 5) {
+                line(22, 0.55)
+                line(30, 0.22)
+                line(26, 0.22)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(width: 62, height: 42)
+        .background(.white)
+        .clipShape(.rect(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.black.opacity(0.25), lineWidth: 0.5) }
+    }
+
+    private func line(_ width: CGFloat, _ strength: Double) -> some View {
+        Capsule().fill(.black.opacity(strength)).frame(width: width, height: 4)
+    }
+}
+
+/// A browser's mark: a page under its address bar, in its color.
+private struct RailBrowser: View {
+    let color: Color
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Capsule().fill(.white.opacity(0.9)).frame(height: 5).padding(.horizontal, 8)
+                .frame(maxWidth: .infinity).frame(height: 13)
+                .background(color)
+            Image(systemName: "globe").font(.mark(15)).foregroundStyle(.black.opacity(0.45))
+                .frame(maxHeight: .infinity)
+        }
+        .frame(width: 62, height: 42)
+        .background(.white)
+        .clipShape(.rect(cornerRadius: 5))
+        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.black.opacity(0.25), lineWidth: 0.5) }
+    }
+}
+
+/// The time under a tile, its digits steady as it counts.
+private struct RailTime: View {
+    let time: String?
+    let state: SidebarRail.State
+
+    var body: some View {
+        Text(time ?? " ")
+            .font(.role(.meta).monospacedDigit())
+            .fontWeight(isBusy ? .semibold : .regular)
+            .opacity(isBusy ? 1 : 0.85)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private var isBusy: Bool { [.needsYou, .working, .finishedUnread].contains(state) }
+}
+
+/// What a session's state adds to its icon's corner. Each differs in shape or
+/// place, not only in color.
+private struct RailMark: View {
+    let state: SidebarRail.State
+
+    var body: some View {
+        switch state {
+        case .needsYou:
+            Image(systemName: "questionmark.circle.fill")
+                .font(.mark(14, weight: .bold))
+                .foregroundStyle(Color(nsColor: SidebarPalette.needsYou), Color(nsColor: RailTileStyle.needsYouInk))
+                .offset(x: 3, y: -2)
+        case .finishedUnread: dot(SidebarPalette.fresh)
+        case .stopped: dot(SidebarPalette.error)
+        case .working, .finishedSeen, .ready, .idle: EmptyView()
+        }
+    }
+
+    private func dot(_ color: NSColor) -> some View {
+        Circle().fill(Color(nsColor: color)).frame(width: 8, height: 8)
+            .overlay { Circle().stroke(.black.opacity(0.35), lineWidth: 1.5) }
+    }
+}
+
+/// A tile's fill: amber while it needs you, lighter while it's open or pointed at.
+private struct RailTileStyle: ButtonStyle {
+    /// Dark on the amber tile, whatever the sidebar's color.
+    static let needsYouInk = NSColor.hex("221703")
+
+    let state: SidebarRail.State
+    let isOpen: Bool
+
+    func makeBody(configuration: Configuration) -> some View { Tile(style: self, configuration: configuration) }
+
+    private struct Tile: View {
+        let style: RailTileStyle
+        let configuration: Configuration
+        @Environment(\.railInk) private var railInk
+        @State private var isHovered = false
+
+        var body: some View {
+            let amber = style.state == .needsYou
+            // Named, not `.foreground`: a button's label takes the system's, which
+            // is white on a sidebar that needs dark text.
+            let ink = Color(nsColor: railInk)
+            configuration.label
+                .environment(\.railInk, amber ? RailTileStyle.needsYouInk : railInk)
+                .foregroundStyle(amber ? Color(nsColor: RailTileStyle.needsYouInk) : ink)
+                .background {
+                    if amber { RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: SidebarPalette.needsYou)) }
+                }
+                .background(ink.opacity(style.isOpen ? 0.18 : isHovered || configuration.isPressed ? 0.09 : 0),
+                            in: .rect(cornerRadius: 8))
+                .overlay {
+                    // The open one, when its fill is already amber.
+                    if amber, style.isOpen { RoundedRectangle(cornerRadius: 8).strokeBorder(ink, lineWidth: 2) }
+                }
+                .contentShape(.rect)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
+/// The sidebar's spinner, in the rail's ink (orange fades into a red or brown sidebar).
+private struct RailSpinner: NSViewRepresentable {
+    @Environment(\.railInk) private var ink
+
+    func makeNSView(context: Context) -> StatusSpinnerView { StatusSpinnerView(frame: .zero) }
+    func updateNSView(_ view: StatusSpinnerView, context: Context) { if view.color != ink { view.color = ink } }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: StatusSpinnerView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 10, height: 10))
+    }
+}
+
+extension EnvironmentValues {
+    /// The rail's text color, for what's drawn in AppKit.
+    @Entry var railInk: NSColor = .white
+}
+
+// MARK: The card beside a tile you point at
+
+extension View {
+    /// Its whole name, its status and what it asks, beside the tile while the pointer is on it.
+    fileprivate func railCard(_ panel: RailCardPanel, title: String, status: String, state: SidebarRail.State, ask: String?) -> some View {
+        modifier(RailCardModifier(panel: panel, card: RailCard(title: title, status: status, needsYou: state == .needsYou, ask: ask)))
+    }
+}
+
+private struct RailCardModifier: ViewModifier {
+    let panel: RailCardPanel
+    let card: RailCard
+    @State private var frame = CGRect.zero
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            .onHover { inside in if inside { panel.show(card, beside: frame) } else { panel.hide(card) } }
+    }
+}
+
+struct RailCard: View, Equatable {
+    let title: String
+    let status: String
+    let needsYou: Bool
+    let ask: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.role(.title)).lineLimit(2)
+            Text(status).font(.role(.meta))
+                .foregroundStyle(needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .lineLimit(2)
+            if let ask { Text(ask).font(.role(.code)).lineLimit(4).padding(.top, 4) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: 280, alignment: .leading)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: .rect(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.separator) }
+    }
+}
+
+/// One small window for the cards: it never takes the pointer or the focus.
+@MainActor
+final class RailCardPanel {
+    /// The rail's view: where a tile's frame is measured from.
+    weak var host: NSView?
+    private var panel: NSPanel?
+    private var shown: RailCard?
+    private var pending: Task<Void, Never>?
+
+    func show(_ card: RailCard, beside frame: CGRect) {
+        pending?.cancel()
+        shown = card
+        // At once when moving from tile to tile, after a moment the first time.
+        let delay = panel?.isVisible == true ? 0 : 250
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.present(card, beside: frame)
+        }
+    }
+
+    /// The pointer left `card`'s tile (and isn't on another's).
+    func hide(_ card: RailCard) { if shown == card { hide() } }
+
+    func hide() {
+        pending?.cancel()
+        shown = nil
+        panel?.orderOut(nil)
+    }
+
+    private func present(_ card: RailCard, beside frame: CGRect) {
+        guard let host, let window = host.window, window.isVisible else { return }
+        let panel = self.panel ?? make()
+        self.panel = panel
+        let content = NSHostingView(rootView: card)
+        panel.contentView = content
+        let size = content.fittingSize
+        let local = host.isFlipped ? frame : CGRect(x: frame.minX, y: host.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+        let tile = window.convertToScreen(host.convert(local, to: nil))
+        let edge = window.convertToScreen(host.convert(host.bounds, to: nil)).maxX
+        var origin = NSPoint(x: edge + 8, y: tile.maxY - size.height)
+        if let screen = window.screen?.visibleFrame {
+            origin.x = min(origin.x, screen.maxX - size.width)
+            origin.y = max(origin.y, screen.minY)
+        }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        if panel.parent !== window { panel.parent?.removeChildWindow(panel); window.addChildWindow(panel, ordered: .above) }
+        panel.orderFront(nil)
+    }
+
+    private func make() -> NSPanel {
+        let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = true
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        return panel
+    }
+}
+
+/// The detail area with the rail at its leading edge, while the sidebar is
+/// hidden. Around the panes rather than a split item of its own: the saved
+/// split (sidebar, panes, Files) stays the same.
+@MainActor
+final class RailHostController: NSViewController {
+    let model: RailModel
+    private let content: NSViewController
+    private var host: NSHostingView<AnyView>?
+    private var railWidth: NSLayoutConstraint?
+
+    /// The room it takes changed (0: not shown).
+    var onWidthChange: ((CGFloat) -> Void)?
+
+    init(model: RailModel, content: NSViewController) {
+        self.model = model
+        self.content = content
+        super.init(nibName: nil, bundle: nil)
+        model.onWidthChange = { [weak self] in self?.updateWidth() }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    var isShown = false {
+        didSet {
+            guard isShown != oldValue else { return }
+            model.isActive = isShown
+            updateWidth()
+        }
+    }
+
+    private(set) var width: CGFloat = 0
+
+    private func updateWidth() {
+        let width = isShown ? model.rail.width : 0
+        host?.isHidden = !isShown
+        railWidth?.constant = width
+        guard width != self.width else { return }
+        self.width = width
+        onWidthChange?(width)
+    }
+
+    override func loadView() {
+        let view = NSView()
+        let host = NSHostingView(rootView: AnyView(RailRoot(model: model)))
+        host.sizingOptions = []
+        host.safeAreaRegions = []
+        host.isHidden = true
+        addChild(content)
+        for v in [host, content.view] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        let railWidth = host.widthAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            railWidth,
+            host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.topAnchor.constraint(equalTo: view.topAnchor),
+            host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            content.view.leadingAnchor.constraint(equalTo: host.trailingAnchor),
+            content.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.view.topAnchor.constraint(equalTo: view.topAnchor),
+            content.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        self.host = host
+        self.railWidth = railWidth
+        model.card.host = host
+        self.view = view
+        updateWidth()
+    }
+}
+
+/// The rail with its ink in the environment (its spinners are AppKit's).
+private struct RailRoot: View {
+    @ObservedObject var model: RailModel
+    var body: some View {
+        RailView(model: model).environment(\.railInk, model.desk.ink)
+    }
 }

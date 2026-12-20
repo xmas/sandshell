@@ -122,16 +122,28 @@ struct CanvasBoardTests {
         #expect(dates.created == t && dates.updated == t.addingTimeInterval(50))
     }
 
-    @Test(arguments: [(CanvasBoard.PageOrder.updated, ["b", "a", "c"]), (.created, ["a", "b", "c"]), (.board, ["a", "b", "c"])])
-    func pagesSortNewestFirstOrAsTheyAre(order: CanvasBoard.PageOrder, expected: [String]) throws {
+    @Test func pagesSortByWhenTheyLastChanged() throws {
         let board = try parse(#"{"pages": [{"id": "a", "title": "A", "designs": []}, {"id": "b", "title": "B", "designs": []}, {"id": "c", "title": "C", "designs": []}]}"#)
         let t = Date(timeIntervalSince1970: 1_000)
-        let dates: [String: (created: Date?, updated: Date?)] = [
-            "a": (t.addingTimeInterval(30), t.addingTimeInterval(40)),
-            "b": (t.addingTimeInterval(20), t.addingTimeInterval(90)),
-            "c": (nil, nil),   // no files: last
-        ]
-        #expect(board.pages(in: order, dates: dates).map(\.id) == expected)
+        #expect(board.pagesByUpdate(["a": t, "b": t.addingTimeInterval(90)]).map(\.id) == ["b", "a", "c"], "no files: last")
+    }
+
+    @Test func aScreenOfANumberedDesignIsntReadAsAnotherNumber() {
+        #expect(CanvasBoard.screenCode("A", 1) == "A2")
+        #expect(CanvasBoard.screenCode("0", 0) == "0.1")
+    }
+
+    @Test func eachPageIsACanvasWithItsOptionsOrWhatWasChosen() throws {
+        let board = try parse("""
+            {"pages": [
+              {"id": "bar", "title": "Title bar", "designs": [{"title": "One", "file": "o.html"}, {"title": "Two", "file": "t.html"}]},
+              {"id": "empty", "title": "Not drawn yet", "designs": []},
+              {"id": "row", "title": "Rows", "note": "Which row? Chosen: G + H. The rest stay.", "designs": [{"title": "One", "file": "r.html"}]}]}
+            """)
+        let canvases = CanvasSummary.list(of: board, at: ".sandshell/canvas/app")
+        #expect(canvases.map(\.ref.page) == ["bar", "row"], "a page with nothing on it isn't one yet")
+        #expect(canvases.map(\.detail) == ["2 options", "Chose G + H"])
+        #expect(CanvasSummary.chosen(in: "Recommended: A") == nil)
     }
 
     @Test func anIdNamesAScreenADesignOrAPage() throws {
@@ -249,6 +261,18 @@ struct ChatDrawnBoardTests {
     func write(_ path: String, status: String = "completed") -> ChatItem {
         .tool(.init(id: UUID().uuidString, title: "Write", kind: "edit", status: status, output: "",
                     diffs: [.init(path: path, oldText: nil, newText: "<html>")]))
+    }
+
+    @Test func aChatsBoardsAreTheOnesItWroteAndItsLastReplyLinks() {
+        let items: [ChatItem] = [
+            .fileChanges(turn: "t", paths: ["/w/.sandshell/canvas/first/a.html", "/w/.sandshell/canvas/first/b.html"], restored: false),
+            .fileChanges(turn: "t", paths: ["/w/.sandshell/canvas/undone/a.html"], restored: true),
+            .agentText(id: "1", text: "See [A](canvas://mentioned/a)"),
+            .user(id: UUID(), text: "Now the rows", attachments: []),
+            .fileChanges(turn: "u", paths: ["/w/.sandshell/canvas/second/a.html"], restored: false),
+            .agentText(id: "2", text: "[A](canvas://linked/a)"),
+        ]
+        #expect(ChatSession.drawnBoardNames(in: items) == ["first", "second", "linked"])
     }
 
     @Test func lastBoardIsTheLatestWrittenOrLinked() {

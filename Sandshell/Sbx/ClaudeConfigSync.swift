@@ -17,10 +17,63 @@ enum ClaudeFolderTrust {
         }
     }
 
-    /// From the record the sandbox's Claude reads (`$CLAUDE_CONFIG_DIR` = `~/.claude`).
-    static func isTrusted(workdir: String, home: URL) -> Bool? {
-        guard let data = try? Data(contentsOf: home.appending(path: ".claude/.claude.json")) else { return nil }
+    /// The record a sandbox's Claude reads, and an account's (`CLAUDE_CONFIG_DIR`
+    /// = `<home>/.claude`); Claude on the Mac with its own account has it beside `.claude`.
+    static func record(home: URL, macsOwn: Bool = false) -> URL {
+        home.appending(path: macsOwn ? ".claude.json" : ".claude/.claude.json")
+    }
+
+    static func isTrusted(workdir: String, record: URL) -> Bool? {
+        guard let data = try? Data(contentsOf: record) else { return nil }
         return isTrusted(workdir: workdir, config: data)
+    }
+
+    /// `config` with a yes for `workdir`, as Claude Code records it — only ever
+    /// after the person said yes to Sandshell's question (`Question`). Nil when
+    /// the record isn't one we can read: Claude asks itself, then.
+    static func trusting(_ workdir: String, config: Data) -> Data? {
+        guard var root = (try? JSONSerialization.jsonObject(with: config)) as? [String: Any] else { return nil }
+        var path = URL(filePath: workdir).standardizedFileURL.path(percentEncoded: false)
+        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        var projects = root["projects"] as? [String: Any] ?? [:]
+        var project = projects[path] as? [String: Any] ?? [:]
+        project["hasTrustDialogAccepted"] = true
+        projects[path] = project
+        root["projects"] = projects
+        return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    @discardableResult
+    static func trust(_ workdir: String, record: URL) -> Bool {
+        guard let data = try? Data(contentsOf: record), let updated = trusting(workdir, config: data) else { return false }
+        let mode = (try? FileManager.default.attributesOfItem(atPath: record.path(percentEncoded: false)))?[.posixPermissions]
+        guard (try? updated.write(to: record, options: .atomic)) != nil else { return false }
+        if let mode {
+            try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: record.path(percentEncoded: false))
+        }
+        return true
+    }
+
+    /// Whether the folder's own Claude settings have hooks: commands Claude
+    /// Code runs without asking, once the folder is trusted.
+    static func hasHooks(folder: URL) -> Bool {
+        ["settings.json", "settings.local.json"].contains { name in
+            guard let data = try? Data(contentsOf: folder.appending(path: ".claude/\(name)")),
+                  let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let hooks = root["hooks"] as? [String: Any] else { return false }
+            return !hooks.isEmpty
+        }
+    }
+
+    /// Sandshell's own question before Claude's terminal opens in a sandbox:
+    /// Claude Code's is worded for a Mac, says nothing of the sandbox, and
+    /// comes up looking like a sign-in that went wrong.
+    static func question(folder: String, sandbox: String, hooks: Bool) -> (title: String, detail: String) {
+        ("Trust “\(folder)” in its sandbox?",
+         "Claude runs in the sandbox “\(sandbox)”. It can read, change and run what’s in this folder and any others you’ve "
+            + "shared with that sandbox, not the rest of your Mac."
+            + (hooks ? "\n\nThis folder’s Claude settings have hooks: commands that run in the sandbox without asking." : "")
+            + "\n\nClaude Code asks this once per folder before it opens in a terminal. It isn’t about signing in.")
     }
 }
 

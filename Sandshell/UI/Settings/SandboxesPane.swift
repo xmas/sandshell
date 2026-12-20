@@ -147,13 +147,13 @@ struct ClaudeAccountRow: View {
                 Text("New Account…").tag(Self.newAccount)
             } label: {
                 Text("Claude account")
-                Text("Its own account: a folder just for this folder’s sandboxes (~/.sandshell/claude-accounts/<name>), "
-                     + "so Claude in them signs in on its own — run /login in a session there. The Mac’s own Claude "
-                     + "never uses it. Takes effect when the sandbox is next rebuilt.")
+                Text("For this folder’s sandboxes. sbx keeps one Claude sign-in for all of them, so another account here needs an "
+                     + "API key of its own. To use it on this Mac instead, choose Add Account at the foot of the sidebar. Takes effect "
+                     + "when the sandbox is next rebuilt.")
             }
             .accessibilityIdentifier("sandboxes-claude-account")
             if overridden, let account = controller.claudeAccount {
-                Label(ClaudeAccounts.overriddenWarning(account: account, sandbox: sandbox), systemImage: "exclamationmark.triangle.fill")
+                Label(ClaudeAccounts.sandboxNote(account: account, sandbox: sandbox), systemImage: "exclamationmark.triangle.fill")
                     .font(.role(.meta))
                     .foregroundStyle(.orange)
                     .textSelection(.enabled)

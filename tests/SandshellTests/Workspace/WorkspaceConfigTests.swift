@@ -702,11 +702,12 @@ struct ClaudeAccountTests {
         #expect(args.contains { $0.hasPrefix("CLAUDE_CONFIG_DIR=") && $0.contains("/claude-accounts/personal") })
     }
 
-    @Test func theOverrideWarningSaysWhatToGiveSbx() {
-        let warning = ClaudeAccounts.overriddenWarning(account: "personal", sandbox: "proj-claude")
-        #expect(warning.contains("sbx secret set anthropic --sandbox proj-claude"), "the scoped command, with the sandbox")
-        #expect(warning.contains("API key"), "says the value is an API key")
-        #expect(warning.contains("sbx secret rm anthropic"), "and the subscription way: drop the global one")
-        #expect(!warning.contains("--oauth"), "sbx has no Anthropic OAuth secret")
+    @Test func theSandboxNoteSaysWhatWorks() {
+        let note = ClaudeAccounts.sandboxNote(account: "personal", sandbox: "proj-claude")
+        #expect(note.contains("sbx secret set anthropic --sandbox proj-claude"), "the scoped command, with the sandbox")
+        #expect(note.contains("API key"), "says the value is an API key")
+        #expect(note.contains("on this Mac"), "and the subscription way: the Mac runner")
+        #expect(note.contains("Don’t run /login there"), "it would replace every sandbox's sign-in")
+        #expect(!note.contains("--oauth") && !note.contains("secret rm"))
     }
 }

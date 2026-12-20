@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Sandshell
@@ -369,42 +370,144 @@ extension SidebarOutlineControllerTests {
     }
 }
 
-/// The sidebar's groups (`SidebarListController.groupedRows`): a heading for
-/// Needs you, Working and Earlier when there's more than one group; a fork
-/// stays with the session it's listed under; a file dropped on a heading goes
-/// to the first session under it.
-struct SidebarGroupTests {
+/// A chat's canvases, as rows under it.
+@MainActor
+struct SidebarCanvasRowTests {
+    private let chat = UUID()
+    private let canvases = (1...6).map {
+        CanvasSummary(ref: CanvasRef(board: "b", page: "p\($0)"), title: "Canvas \($0)", options: $0, chosen: nil, updated: nil)
+    }
+
+    private func shown(open: [String], all: Bool = false) -> [String] {
+        SidebarListController.canvasRows(of: chat, canvases, open: open.map { CanvasRef(board: "b", page: $0) }, all: all).map {
+            switch $0 {
+            case .canvas(_, let canvas): canvas.ref.page ?? "-"
+            case .moreCanvases(_, let hidden): "+\(hidden)"
+            default: "?"
+            }
+        }
+    }
+
+    @Test func theLastFewAndAnyOpenAreListed() {
+        #expect(shown(open: []) == ["p1", "p2", "p3", "+3"])
+        #expect(shown(open: ["p5"]) == ["p1", "p2", "p3", "p5", "+2"], "an open one always has its row")
+        #expect(shown(open: [], all: true) == ["p1", "p2", "p3", "p4", "p5", "p6", "+0"], "then Show fewer")
+    }
+
+    @Test func aRowIsTheSameCanvasWhateverItSays() {
+        var changed = canvases[0]
+        changed = CanvasSummary(ref: changed.ref, title: "Renamed", options: 9, chosen: "B", updated: .now)
+        #expect(SidebarListController.Row.canvas(chat, canvases[0]).id == SidebarListController.Row.canvas(chat, changed).id)
+        #expect(SidebarListController.Row.canvas(chat, changed).sessionID == chat)
+    }
+
+    @Test func aRowSaysWhoIsUsingItAndWhere() {
+        let palette = SidebarPalette(DeskColors(sidebarHex: "2B3550", dark: true))
+        var app = SidebarApp(canvases[1], tint: nil, isOpen: true, user: "Claude", position: CGRect(x: 0.4, y: 0, width: 0.6, height: 1))
+        let cell = SidebarAppCellView(app, palette: palette)
+        var closed = false
+        cell.onClose = { closed = true }
+        #expect(cell.debugText == "Canvas 2  Claude")
+        #expect(app.tip?.hasPrefix("Canvas 2: 2 options\nClaude is using it\nClick to go to it") == true)
+        cell.debugClose()
+        #expect(closed)
+        (app.user, app.isOpen, app.position) = (nil, false, nil)
+        cell.show(app)
+        #expect(cell.debugText == "Canvas 2")
+        #expect(app.tip?.contains("Click to show it beside the chat") == true)
+    }
+}
+
+/// The list (`SidebarListController.listedRows`): the account shown's chats
+/// and no folder (the window is one); a search lists every account's.
+struct SidebarListedRowsTests {
     typealias Row = SidebarListController.Row
-    typealias Group = SidebarListController.SessionGroup
-    private let a = UUID(), b = UUID(), c = UUID(), fork = UUID()
+    private let a = UUID(), b = UUID(), c = UUID()
 
-    private func rows(_ sessions: [UUID], groups: [UUID: Group], nested: Set<UUID> = []) -> [Row] {
-        SidebarListController.groupedRows(sessions, nested: nested, group: { groups[$0] ?? .earlier }) { [.session($0)] }
+    private func rows(_ accounts: [(place: AgentPlace, sessions: [UUID])], shown: AgentPlace = .sandbox, searching: Bool = false) -> [Row] {
+        SidebarListController.listedRows(accounts, shown: shown, searching: searching) { [.session($0)] }
     }
 
-    @Test func eachGroupHasItsHeadingAndCount() {
-        let r = rows([a, b, c], groups: [a: .needsYou, b: .working, c: .earlier])
-        #expect(r == [.group(.needsYou, count: 1), .session(a), .group(.working, count: 1), .session(b),
-                      .group(.earlier, count: 1), .session(c)])
+    @Test func onlyTheAccountShownIsListed() {
+        let accounts: [(place: AgentPlace, sessions: [UUID])] = [(.sandbox, [a, b]), (.mac, [c])]
+        #expect(rows(accounts) == [.session(a), .session(b)])
+        #expect(rows(accounts, shown: .mac) == [.session(c)])
     }
 
-    @Test func oneGroupHasNoHeading() {
-        #expect(rows([a, b], groups: [:]) == [.session(a), .session(b)])
+    @Test func anEmptyAccountListsNothing() {
+        #expect(rows([(.sandbox, [a]), (.mac, [])], shown: .mac).isEmpty)
     }
 
-    @Test func aForkStaysWithItsSessionsGroup() {
-        let r = rows([a, fork, b], groups: [a: .working, fork: .earlier, b: .earlier], nested: [fork])
-        #expect(r == [.group(.working, count: 2), .session(a), .session(fork), .group(.earlier, count: 1), .session(b)])
+    @Test func searchingListsEveryAccountWithAMatch() {
+        #expect(rows([(.sandbox, [a]), (.mac, [c])], searching: true)
+                == [.account(.sandbox), .session(a), .account(.mac), .session(c)])
+        #expect(rows([(.sandbox, []), (.mac, [c])], searching: true) == [.account(.mac), .session(c)])
+        #expect(rows([(.sandbox, [a])], searching: true) == [.session(a)], "one account: no need to name it")
     }
 
-    @Test func headingsHaveNoSession() {
-        #expect(Row.group(.working, count: 2).sessionID == nil)
-        #expect(Row.group(.working, count: 2).id == Row.group(.working, count: 5).id, "its count changes, it's the same row")
+    @Test func aDropOnAHeadingOrPastTheLastSessionGoesToASession() {
+        let r = rows([(.sandbox, [a]), (.mac, [b])], searching: true)
+        func drop(_ row: Int) -> Int { SidebarListController.dropRow(proposed: row, between: false, pointer: row, in: r) }
+        #expect(drop(0) == 1 && drop(2) == 3 && drop(4) == 3)
     }
 
-    @Test func aDropOnAHeadingGoesToTheFirstSessionUnderIt() {
-        let r = rows([a, b], groups: [a: .needsYou, b: .working])
-        #expect(SidebarListController.dropRow(proposed: 2, between: false, pointer: 2, in: r) == 3)
-        #expect(SidebarListController.dropRow(proposed: 0, between: false, pointer: 0, in: r) == 1)
+    @Test func aChatsAppsArentPickedAndBelongToIt() {
+        for row in [Row.files(a), .openApp(a), .moreCanvases(a, hidden: 2)] { #expect(row.isApp && !row.isHeading && row.sessionID == a) }
+        #expect(Row.account(.mac).isHeading && Row.account(.mac).sessionID == nil)
+    }
+
+    @Test(arguments: [(ContainerPhase.running, "Sandbox · Running"), (.rebuilding, "Sandbox · Rebuilding"),
+                      (.failed("x"), "Sandbox · Failed"), (.absent, "Sandbox · Not created yet")])
+    func aSandboxHeadingSaysItsState(_ phase: ContainerPhase, line: String) {
+        let section = SidebarSection(place: .sandbox, account: AccountTitle(name: "you"), state: SidebarSection.state(phase))
+        #expect(section.placeLine == line)
+        #expect(section.shortPlaceLine == (phase == .running ? "Sandbox" : line), "running goes without saying")
+        #expect(SidebarSection(place: .mac, account: AccountTitle(name: "you"), state: nil).placeLine == "This Mac")
+    }
+}
+
+/// The accounts' tiles (`AccountRail`).
+@MainActor
+struct AccountRailTests {
+    @Test(arguments: [("you@home.example", "Y"), ("  (work)", "W"), ("7up", "7"), ("—", "?"), ("", "?")])
+    func aTileHasItsAccountsLetter(_ name: String, letter: String) {
+        #expect(AccountRail.Tile(place: .mac, title: name, placeLine: "This Mac").letter == letter)
+    }
+}
+
+/// The desk's colors (`DeskColors`), from a folder's sidebar color.
+struct DeskColorsTests {
+    private func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        func luminance(_ c: NSColor) -> CGFloat {
+            guard let c = c.usingColorSpace(.sRGB) else { return 0 }
+            func f(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+            return 0.2126 * f(c.redComponent) + 0.7152 * f(c.greenComponent) + 0.0722 * f(c.blueComponent)
+        }
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    @Test("Text reads on every sidebar color, dark and light", arguments: ["2A2320", "2B3550", "E0442B", "0F9D58", "FFD400", "808080", "FFFFFF", "000000"],
+          [true, false])
+    func textReads(_ hex: String, dark: Bool) {
+        let d = DeskColors(sidebarHex: hex, dark: dark)
+        #expect(contrast(d.ink, d.side) >= 7 && contrast(d.ink, d.rail) >= 7)
+        #expect(contrast(d.dim, d.side) >= 4.5)
+        #expect(contrast(d.workInk, d.workBar) >= 4.5 && contrast(d.ink, d.workBar) >= 7)
+    }
+
+    @Test func theColorFadesOutAcrossTheDesk() {
+        let d = DeskColors(sidebarHex: "2B3550", dark: true)
+        #expect(d.color(at: 0) == d.side && d.color(at: 2000) == d.end)
+        let shares = [0, 150, 314, 600, 834].map { d.color(at: $0).hslComponents.saturation }
+        #expect(shares == shares.sorted(by: >), "less and less of it")
+    }
+
+    @Test(arguments: ["2B3550", "C96F52", "808080"])
+    func hslComesBackTheSame(_ hex: String) {
+        let color = NSColor.hex(hex), (h, s, l) = color.hslComponents
+        let back = NSColor.hsl(h, s, l)
+        #expect(abs(back.redComponent - color.redComponent) < 0.01 && abs(back.greenComponent - color.greenComponent) < 0.01
+                && abs(back.blueComponent - color.blueComponent) < 0.01)
     }
 }

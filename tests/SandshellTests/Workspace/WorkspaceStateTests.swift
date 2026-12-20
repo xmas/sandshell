@@ -1314,6 +1314,33 @@ struct DesignSessionStateTests {
         #expect(try WorkspaceStateJSON.roundTrip(session) == session)
     }
 
+    @Test func aChatKeepsSeveralBoardsAndWhichCanvasesAreOpen() throws {
+        var session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "",
+                              createdAt: WorkspaceStateFixture.referenceDate)
+        session.boards = ["c/one", "c/two"]
+        session.openCanvases = [CanvasRef(board: "c/two", page: "bar"), CanvasRef(board: "c/one", page: "row")]
+        #expect(session.board == "c/two", "the agent's told of the first one open")
+        #expect(try WorkspaceStateJSON.roundTrip(session) == session)
+        let json = try WorkspaceStateJSON.object(WorkspaceStateJSON.encode(session))
+        #expect(json["board"] as? String == "c/two", "an earlier build still finds one")
+    }
+
+    @Test func aBoardFromBeforeThereCouldBeSeveralIsOpen() throws {
+        let session = try WorkspaceStateJSON.decode(Session.self, from: #"{"agent":"claude","board":"c/one"}"#)
+        #expect(session.boards == ["c/one"])
+        #expect(session.openCanvases == [CanvasRef(board: "c/one")])
+    }
+
+    @Test func aChatKeepsWhichBrowsersAreOpenBesideIt() throws {
+        var session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "",
+                              createdAt: WorkspaceStateFixture.referenceDate)
+        let browser = CanvasRef(browser: UUID())
+        session.openCanvases = [browser]
+        #expect(try WorkspaceStateJSON.roundTrip(session) == session)
+        #expect(browser.matches(browser))
+        #expect(!browser.matches(CanvasRef(browser: UUID())) && !browser.matches(CanvasRef(board: "")))
+    }
+
     @Test func aShownBoardAndNoColorWriteNothing() throws {
         let session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "")
         let json = try WorkspaceStateJSON.object(WorkspaceStateJSON.encode(session))

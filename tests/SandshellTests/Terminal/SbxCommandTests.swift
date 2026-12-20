@@ -298,14 +298,14 @@ struct SbxCommandTests {
         @Test(.tags(.sbxCommandEdgeCase), arguments: [nil, Options(), Options(model: "", effort: "")] as [Options?])
         func claudeRunsPlainWithoutOptions(options: Options?) throws {
             let launch = try Fixture.terminal(agent: .claude, home: home, claude: options)
-            #expect(launch.body == Expected.pathSetup + " exec claude", "no options, or an empty model and effort, add no flags")
+            #expect(launch.body == Expected.pathSetup + Expected.claude(), "no options, or an empty model and effort, add no flags")
         }
 
         @Test func claudeFlagsComeInResumeModelEffortSettingsOrder() throws {
             let options = Options(model: "claude-opus-4-5", effort: "high", statusScriptPath: "/ws/.sandshell/status/feed.sh")
             let launch = try Fixture.terminal(agent: .claude, home: home,
                                               resumeID: "5f0c6b1e-2d3a-4c5b-8e9f-0a1b2c3d4e5f", claude: options)
-            #expect(launch.body == Expected.pathSetup + #" exec claude --resume 5f0c6b1e-2d3a-4c5b-8e9f-0a1b2c3d4e5f --model claude-opus-4-5 --effort high --settings '{"statusLine":{"type":"command","command":"/ws/.sandshell/status/feed.sh"}}'"#)
+            #expect(launch.body == Expected.pathSetup + Expected.claude(#" --resume 5f0c6b1e-2d3a-4c5b-8e9f-0a1b2c3d4e5f --model claude-opus-4-5 --effort high --settings '{"statusLine":{"type":"command","command":"/ws/.sandshell/status/feed.sh"}}'"#))
         }
 
         @Test(.tags(.sbxCommandEdgeCase))
@@ -313,7 +313,7 @@ struct SbxCommandTests {
             let command = Fixture.terminalCommand(agent: .claude, home: home, resumeID: "it's", claude: Options(model: "opus[1m]"))
             #expect(command.contains(#"--model '\''opus[1m]'\''"#), "the body's own quotes are escaped for the outer shell")
             let launch = try Invocation(Shell.words(command))
-            #expect(launch.body == Expected.pathSetup + #" exec claude --resume 'it'\''s' --model 'opus[1m]'"#)
+            #expect(launch.body == Expected.pathSetup + Expected.claude(#" --resume 'it'\''s' --model 'opus[1m]'"#))
         }
 
         @Test(arguments: [
@@ -365,14 +365,14 @@ struct SbxCommandTests {
         @Test(.disabled(if: HostDefaults.inferenceGatewayConfigured, "the inference gateway brings its own auth"))
         func proxyAuthHandsClaudeThePlaceholderToken() throws {
             let launch = try Fixture.terminal(agent: .claude, home: home, claude: Options(sbxProxyAuth: true))
-            #expect(launch.body == Expected.pathSetup + " " + Expected.proxyAuth + " exec claude")
+            #expect(launch.body == Expected.pathSetup + " " + Expected.proxyAuth + Expected.claude())
         }
 
         @Test(.enabled(if: HostDefaults.inferenceGatewayConfigured, "needs inferenceGatewayURL in the host app's defaults"))
         func inferenceGatewayRoutesClaudeInsteadOfProxyAuth() throws {
             let tag = ProcessTag(session: UUID())
             let launch = try Fixture.terminal(agent: .claude, home: home, claude: Options(sbxProxyAuth: true), tag: tag)
-            #expect(launch.body == Expected.pathSetup + " exec claude", "the gateway brings its own auth")
+            #expect(launch.body == Expected.pathSetup + Expected.claude(), "the gateway brings its own auth")
             let gateway = try #require(launch.env.firstIndex(where: { $0.hasPrefix("ANTHROPIC_BASE_URL=") }))
             #expect(launch.env.dropFirst(gateway + 1).first == "ANTHROPIC_AUTH_TOKEN=sandshell-inference-gateway")
             #expect(Array(launch.env.suffix(2)) == tag.pairs)
@@ -725,6 +725,11 @@ extension SbxCommandTests {
         static let pathSetup = #"P="$PATH"; [ -d "/home/agent/.cargo/bin" ] && P="/home/agent/.cargo/bin:$P"; [ -d "$HOME/bin" ] && P="$HOME/bin:$P"; [ -d "$HOME/.local/bin" ] && P="$HOME/.local/bin:$P"; [ -d /opt/sandshell/tools ] && P="$P:/opt/sandshell/tools"; export PATH="$P";"#
 
         static let proxyAuth = #"F="$HOME/.claude/.credentials.json"; T=$(sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p' "$F" 2>/dev/null); if [ -n "$T" ]; then export CLAUDE_CODE_OAUTH_TOKEN="$T"; S=$(sed -n 's/.*"scopes":\[\([^]]*\)\].*/\1/p' "$F" 2>/dev/null | tr -d '"' | tr ',' ' '); export CLAUDE_CODE_OAUTH_SCOPES="${S:-user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload}"; fi;"#
+
+        /// Claude in a terminal, with Sandshell's plugin and those the sandbox's kits bring.
+        static func claude(_ arguments: String = "") -> String {
+            #" KIT_PLUGINS=; [ -d /opt/sandshell/plugin ] && KIT_PLUGINS="$KIT_PLUGINS --plugin-dir /opt/sandshell/plugin"; [ -d /usr/share/beads/plugin ] && KIT_PLUGINS="$KIT_PLUGINS --plugin-dir /usr/share/beads/plugin"; exec claude\#(arguments) $KIT_PLUGINS"#
+        }
 
         static var launchEcho: String { #"echo "\#(SbxCommand.launchMarker)" >&2; "# }
 

@@ -397,3 +397,15 @@ fileprivate func verifyFont(of counts: NSAttributedString, sourceLocation: Sourc
         #expect(font == expected, "Font at \(index)", sourceLocation: sourceLocation)
     }
 }
+
+struct NumberedNamesTests {
+    @Test(arguments: [
+        (["Home", "Shop"], ["Home", "Shop"]),
+        (["Home", "Home", "Home"], ["Home", "Home 2", "Home 3"]),
+        (["Home", "Home 2", "Home"], ["Home", "Home 2", "Home 3"]),
+        ([], []),
+    ])
+    func noTwoAreAlike(_ names: [String], _ shown: [String]) {
+        #expect(names.numbered == shown)
+    }
+}

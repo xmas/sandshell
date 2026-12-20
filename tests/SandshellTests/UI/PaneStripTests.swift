@@ -3,21 +3,21 @@ import Testing
 @testable import Sandshell
 
 /// The pane strip's condensing rule (`PaneStripCondensing`), by the strip's
-/// own width: the name always; the branch chip beside it from 360 pt (under
-/// that it's in ⋯ only).
+/// own width: the name always; the branch chip beside it from 360 pt, and the
+/// view switch and Design from 560 (under that they're in ⋯ only).
 struct PaneStripCondensingTests {
     typealias Rule = PaneStripCondensing
 
     @Test("Each width spells out what the rule says", arguments: [
-        (1100, true), (600, true), (361, true), (360, true), (359, false), (200, false),
-    ] as [(CGFloat, Bool)])
-    func condensing(width: CGFloat, branch: Bool) {
-        #expect(Rule(width: width) == Rule(branch: branch))
+        (1100, true, true), (560, true, true), (559, true, false), (360, true, false), (359, false, false), (200, false, false),
+    ] as [(CGFloat, Bool, Bool)])
+    func condensing(width: CGFloat, branch: Bool, switches: Bool) {
+        #expect(Rule(width: width) == Rule(branch: branch, switches: switches))
     }
 
     @Test(.tags(.edgeCase), arguments: [0, -20] as [CGFloat])
     func noWidthHasNoChip(width: CGFloat) {
-        #expect(Rule(width: width) == Rule(branch: false))
+        #expect(Rule(width: width) == Rule(branch: false, switches: false))
     }
 
     @Test("Narrowing only ever takes away", arguments: [700, 360, 300] as [CGFloat])
@@ -168,33 +168,42 @@ struct SavedPaneLayoutTests {
     }
 }
 
-/// Where a design session's chat meets its board: side by side across a
-/// divider, tops level (one strip line), or not a pair.
-struct DesignSeamTests {
-    let chat = NSRect(x: 0, y: 0, width: 500, height: 700)
+/// Where a chat's next app goes: beside the chat, then under the first one,
+/// then in that row.
+struct AppSpotTests {
+    @Test func theFirstIsBesideTheChatTheRestUnderIt() {
+        #expect((0..<4).map { PaneTreeController.spot(forApp: $0) } == [.besideChat, .under, .inRow, .inRow])
+    }
+}
 
-    @Test func sideBySideMeetAtTheDivider() throws {
-        let seam = try #require(PaneTreeController.seam(between: chat, and: NSRect(x: 501, y: 0, width: 400, height: 700)))
-        #expect(seam.x == 500.5)
-        #expect(seam.top == 700)
-        #expect(seam.bottom == 0)
+/// The ways to arrange a chat (0) and its apps (1…).
+struct DeskLayoutTests {
+    @Test(arguments: DeskLayout.allCases, [true, false])
+    func everyLayoutFillsTheDeskOnce(layout: DeskLayout, trailing: Bool) throws {
+        for apps in 1...5 where DeskLayout.available(apps: apps).contains(layout) {
+            let frames = try #require(DeskArrangement(layout: layout, chatTrailing: trailing).shape(apps: apps)).frames
+            #expect(frames.count == apps + 1)
+            #expect(abs(frames.reduce(0) { $0 + $1.width * $1.height } - 1) < 0.001, "\(layout) with \(apps): \(frames)")
+            for (i, a) in frames.enumerated() {
+                for b in frames[(i + 1)...] {
+                    let both = a.intersection(b)
+                    #expect(both.isNull || both.width * both.height < 0.001, "\(layout) with \(apps): \(a) is over \(b)")
+                }
+            }
+            if DeskArrangement(layout: layout).hasSides { #expect((frames[0].midX > 0.5) == trailing) }
+        }
     }
 
-    @Test func theBoardOnTheLeftToo() throws {
-        let board = NSRect(x: 0, y: 0, width: 300, height: 700)
-        let right = NSRect(x: 301, y: 100, width: 500, height: 600)
-        let seam = try #require(PaneTreeController.seam(between: right, and: board))
-        #expect(seam.x == 300.5)
-        #expect(seam.bottom == 100, "the span they share")
+    @Test func aGridNeedsThreeApps() {
+        #expect(!DeskLayout.available(apps: 2).contains(.grid) && DeskLayout.available(apps: 3).contains(.grid))
+        #expect(DeskArrangement(layout: .grid).shape(apps: 2) == DeskArrangement(layout: .stack).shape(apps: 2))
+        #expect(DeskLayout.available(apps: 0).isEmpty && DeskArrangement(layout: .stack).shape(apps: 0) == nil)
     }
 
-    @Test(arguments: [
-        NSRect(x: 0, y: 701, width: 500, height: 300),   // stacked
-        NSRect(x: 520, y: 0, width: 400, height: 700),   // a pane between
-        NSRect(x: 501, y: 0, width: 400, height: 650),   // tops not level
-    ])
-    func otherwiseNotAPair(board: NSRect) {
-        #expect(PaneTreeController.seam(between: chat, and: board) == nil)
+    @Test func itIsSavedWithThePanes() throws {
+        var layout = SavedPaneLayout(session: UUID())
+        layout.arrangement = DeskArrangement(layout: .focus, chatTrailing: true)
+        #expect(try JSONDecoder().decode(SavedPaneLayout.self, from: JSONEncoder().encode(layout)) == layout)
     }
 }
 
@@ -209,69 +218,53 @@ struct DesignToggleTests {
         #expect(!strip.designButton.isHidden)
         #expect(strip.designButton.accessibilityValue() as? String == "off")
         strip.designToggle = .on(DesignColor.teal.color, shown: true)
-        #expect(strip.designButton.accessibilityValue() as? String == "board shown")
+        #expect(strip.designButton.accessibilityValue() as? String == "apps shown")
         #expect(strip.designButton.contentTintColor == DesignColor.teal.color)
         strip.designToggle = .on(DesignColor.teal.color, shown: false)
-        #expect(strip.designButton.accessibilityValue() as? String == "board put away")
+        #expect(strip.designButton.accessibilityValue() as? String == "apps hidden")
         strip.designToggle = nil
         #expect(strip.designButton.isHidden)
     }
 }
 
-/// A chat's canvas beside it: its strip is the canvas's half of one title.
+/// An app's bar: what it is, and who's using it, in the window's colors.
 @MainActor
-struct PairedCanvasStripTests {
+struct AppStripTests {
     private func find<T: NSView>(_ id: String, in view: NSView) -> T? {
         if view.accessibilityIdentifier() == id, let v = view as? T { return v }
         for sub in view.subviews { if let found: T = find(id, in: sub) { return found } }
         return nil
     }
 
-    private func strip(width: CGFloat, canvas: String?) -> PaneStripView {
-        let strip = PaneStripView(frame: NSRect(x: 0, y: 0, width: width, height: PaneStripView.height))
-        strip.setName("Design 6")
-        strip.pairedCanvas = canvas
+    private let desk = DeskColors(sidebarHex: "2B3550", dark: true)
+
+    private func strip(_ shown: PaneStripView.Shown, user: String?) -> PaneStripView {
+        let strip = PaneStripView(frame: NSRect(x: 0, y: 0, width: 700, height: PaneStripView.height))
+        strip.applyTheme(.base(dark: true))
+        strip.desk = desk
+        strip.setName("Pancakes")
+        strip.shown = shown
+        strip.user = user
         strip.layoutSubtreeIfNeeded()
         return strip
     }
 
-    @Test func itSaysCanvasAndSpellsOutItsActions() throws {
-        let s = strip(width: 720, canvas: "Canvas · Connections")
-        let label: NSTextField = try #require(find("pane-canvas-label", in: s))
-        #expect(label.stringValue.hasPrefix("Canvas · Connections"), "the page it shows, a menu of the pages")
-        #expect(!label.isHidden)
-        let hide: NSButton = try #require(find("pane-canvas-hide", in: s))
-        let full: NSButton = try #require(find("pane-canvas-fullscreen", in: s))
-        #expect(!hide.isHidden && !full.isHidden)
-        #expect(hide.title == "Hide Canvas" && full.title == "Fullscreen Canvas")
-        #expect(hide.imagePosition != .imageOnly, "worded while there's room")
-        #expect(full.frame.maxX <= hide.frame.minX, "Hide Canvas last")
-        let name: NSView = try #require(find("pane-name", in: s))
-        #expect(name.isHiddenOrHasHiddenAncestor, "no name of its own: the chat's strip has it")
+    @Test func itSaysWhoIsUsingItOnlyWhileTheyAre() throws {
+        let s = strip(.browser, user: "Claude")
+        let label: NSTextField = try #require(find("pane-app-user", in: s))
+        #expect(!label.isHidden && label.stringValue == "Claude is using it")
+        #expect(s.layer?.backgroundColor == desk.workBar.cgColor, "the bar takes the sidebar's hue")
+        s.user = nil
+        #expect(label.isHidden)
+        #expect(s.layer?.backgroundColor != desk.workBar.cgColor)
     }
 
-    @Test func anEmptyCanvasSaysJustCanvas() throws {
-        let label: NSTextField = try #require(find("pane-canvas-label", in: strip(width: 720, canvas: "Canvas")))
-        #expect(label.stringValue == "Canvas", "no pages: no menu, no chevron")
-    }
-
-    @Test func narrowItKeepsTheButtonsAsIcons() throws {
-        let s = strip(width: 190, canvas: "Canvas · Connections")
-        let hide: NSButton = try #require(find("pane-canvas-hide", in: s))
-        #expect(!hide.isHidden && hide.imagePosition == .imageOnly)
-        #expect(hide.frame.minX >= 0)
-    }
-
-    @Test func notPairedItsAnOrdinaryStrip() throws {
-        let s = strip(width: 720, canvas: nil)
-        let hide: NSButton = try #require(find("pane-canvas-hide", in: s))
-        #expect(hide.isHidden)
-        let name: NSView = try #require(find("pane-name", in: s))
-        #expect(!name.isHiddenOrHasHiddenAncestor)
+    @Test func aChatsBarIsNeverColored() {
+        #expect(strip(.session(.claude, tint: nil), user: nil).layer?.backgroundColor != desk.workBar.cgColor)
     }
 }
 
-/// A session on the Mac runner: an amber "Mac" chip before its name.
+/// Where a session runs, after its name: an amber "This Mac" chip, or a blue "Sandbox" one.
 @MainActor
 struct MacRunnerStripTests {
     private func find<T: NSView>(_ id: String, in view: NSView) -> T? {
@@ -280,34 +273,462 @@ struct MacRunnerStripTests {
         return nil
     }
 
-    private func strip(width: CGFloat, onMac: Bool) -> PaneStripView {
+    private func strip(width: CGFloat, runner: AgentRunner?) -> PaneStripView {
         let strip = PaneStripView(frame: NSRect(x: 0, y: 0, width: width, height: PaneStripView.height))
         strip.setName("Fix the printer")
-        strip.runsOnMac = onMac
+        strip.runner = runner
         strip.layoutSubtreeIfNeeded()
         return strip
     }
 
-    @Test func aMacSessionsStripSaysMacBeforeItsName() throws {
-        let s = strip(width: 720, onMac: true)
+    @Test func aMacSessionsStripSaysMacAfterItsName() throws {
+        let s = strip(width: 720, runner: .mac)
         let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: s))
         let name: NSView = try #require(find("pane-name", in: s))
         #expect(!chip.isHidden && !chip.label.isHidden)
-        #expect(chip.label.stringValue == "Mac")
-        #expect(chip.convert(chip.bounds, to: s).maxX <= name.convert(name.bounds, to: s).minX, "before the name")
+        #expect(chip.label.stringValue == "This Mac")
+        #expect(chip.convert(chip.bounds, to: s).minX >= name.convert(name.bounds, to: s).maxX, "after the name, before the controls")
     }
 
     @Test func narrowItKeepsJustTheLaptop() throws {
-        let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: strip(width: 300, onMac: true)))
+        let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: strip(width: 300, runner: .mac)))
         #expect(!chip.isHidden && chip.label.isHidden)
     }
 
-    @Test func aSandboxSessionHasNoChip() throws {
-        let s = strip(width: 720, onMac: false)
-        let chip: StripCrumb = try #require(find("pane-runs-on-mac", in: s))
-        #expect(chip.isHidden)
-        s.runsOnMac = true
+    @Test func aSandboxSessionSaysSandbox() throws {
+        let s = strip(width: 720, runner: .sandbox)
+        let mac: StripCrumb = try #require(find("pane-runs-on-mac", in: s))
+        let box: StripCrumb = try #require(find("pane-runs-in-sandbox", in: s))
+        #expect(mac.isHidden && !box.isHidden && box.label.stringValue == "Sandbox")
+        s.runner = .mac
         s.layoutSubtreeIfNeeded()
-        #expect(!chip.isHidden, "switched on, it shows")
+        #expect(!mac.isHidden && box.isHidden, "moved, it says so")
+    }
+
+    @Test func anEmptyPaneSaysNeither() throws {
+        let s = strip(width: 720, runner: nil)
+        for id in ["pane-runs-on-mac", "pane-runs-in-sandbox"] {
+            let chip: StripCrumb = try #require(find(id, in: s))
+            #expect(chip.isHidden)
+        }
+    }
+}
+
+/// A canvas:// link in a chat's reply opens the board beside the chat, under
+/// one title, as its Canvas button does: the board becomes the chat's.
+@MainActor
+final class CanvasLinkTests {
+    private let root = URL.temporaryDirectory.appending(path: "canvas-link-\(UUID().uuidString)", directoryHint: .isDirectory)
+    private let controller: WorkspaceController
+    private let tree: PaneTreeController
+    private let window: NSWindow
+    private let chat: Session, other: Session
+
+    private static func board(_ name: String, in root: URL, empty: Bool = false) throws -> URL {
+        let folder = CanvasBoard.boardsFolder(root: root).appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let designs = empty ? "" : #"{"id":"home","title":"Home","designs":[{"id":"a","title":"A","file":"a.html","width":390,"height":844}]}"#
+        try Data(#"{"title":"\#(name)","pages":[\#(designs)]}"#.utf8).write(to: folder.appending(path: CanvasBoard.fileName))
+        return folder
+    }
+
+    init() throws {
+        let root = root
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var config = WorkspaceConfig(policy: MountPolicy(), configured: true)
+        config.runner = .mac
+        try config.save(root: root)
+        let sessions = (0..<2).map { order in
+            var session = Session(folderID: UUID(), agent: .claude, name: "", order: order, workdir: root.path, createdAt: .now)
+            session.isChat = true
+            return session
+        }
+        chat = sessions[0]
+        other = sessions[1]
+        let store = try WorkspaceStore.shared(root: root)
+        controller = WorkspaceController(workspace: Workspace(rootURL: root, containerName: "canvas-link"), store: store)
+        tree = PaneTreeController(controller: controller, restoresLayout: false)
+        for session in sessions {   // chats that never start an agent
+            let quiet = ChatSession(title: "Claude", containerName: MacAgent.placeName, workdir: root.path, home: "/nonexistent/home")
+            quiet.macLaunch = MacAgent.Launch(executable: "/usr/bin/false", arguments: [], environment: [:], directory: root.path)
+            tree.surfaces.chats[session.id] = ChatSessionView(session: quiet)
+        }
+        var state = store.state
+        state.sessions = sessions
+        store.setState(state, by: tree)
+        window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 1000, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = tree.view
+        window.setContentSize(NSSize(width: 1000, height: 600))
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    /// Click a link to `board` in the chat's pane; whether it's the chat's app, beside it.
+    private func click(_ board: URL) async throws -> Bool {
+        defer {
+            tree.forgetLayout()
+            tree.teardown()
+            controller.windowClosed()
+            window.close()
+        }
+        controller.selection = .session(chat.id)
+        let pane = try #require(tree.panes.first { $0.shownSession == chat.id })
+        pane.onShowArtboard?(board, "a")
+        #expect(tree.panes.contains { $0.shownBoard?.lastPathComponent == board.lastPathComponent }, "the board opens")
+        window.layoutIfNeeded()
+        return tree.panes.first { $0.boardOwner == chat.id }?.shownBoard?.lastPathComponent == board.lastPathComponent && tree.panes.count == 2
+    }
+
+    private func done() {
+        tree.forgetLayout()
+        tree.teardown()
+        controller.windowClosed()
+        window.close()
+    }
+
+    /// The canvases on screen, left to right.
+    private var shown: [String] { tree.panes.compactMap { $0.shownBoard?.lastPathComponent } }
+
+    @Test func eachChatOpensOnItsOwnCanvases() throws {
+        defer { done() }
+        for name in ["one", "two"] { #expect(controller.adoptBoard(try Self.board(name, in: root), for: chat.id)) }
+        #expect(controller.adoptBoard(try Self.board("three", in: root), for: other.id))
+        controller.selection = .session(chat.id)
+        #expect(shown == ["one"], "the first one opened with it; the second is a row")
+        controller.openCanvas(CanvasRef(board: ".sandshell/canvas/two", page: "home"), in: chat.id, alone: false)
+        #expect(shown == ["one", "two"], "ticked: beside the one open")
+        #expect(tree.panes.map(\.shownSession) == [chat.id, nil, nil], "after the chat")
+
+        controller.selection = .session(other.id)
+        #expect(shown == ["three"], "another chat: its own, and none of the last one's")
+        #expect(tree.panes.count == 2, "no column added or left")
+        controller.selection = .session(chat.id)
+        #expect(shown == ["one", "two"], "back: both again")
+    }
+
+    @Test func choosingAChatFromACanvasKeepsTheChatsPlace() throws {
+        defer { done() }
+        #expect(controller.adoptBoard(try Self.board("one", in: root), for: chat.id))
+        controller.selection = .session(chat.id)
+        let canvas = try #require(tree.panes.first { $0.shownBoard != nil })
+        tree.focus(canvas)
+        #expect(controller.selection == .session(chat.id), "the canvas is the chat's: its row stays picked")
+        #expect(tree.focused === canvas)
+        controller.selection = .session(other.id)
+        #expect(tree.panes.map(\.shownSession) == [other.id], "the other chat, with no canvas of its own, alone")
+    }
+
+    @Test func aCanvasClosesAloneAndTheLastIsPutAway() throws {
+        defer { done() }
+        for name in ["one", "two"] { #expect(controller.adoptBoard(try Self.board(name, in: root), for: chat.id)) }
+        controller.selection = .session(chat.id)
+        controller.openCanvas(CanvasRef(board: ".sandshell/canvas/two", page: "home"), in: chat.id, alone: false)
+        tree.closeFromUser(try #require(tree.panes.first { $0.shownBoard?.lastPathComponent == "one" }))
+        #expect(shown == ["two"])
+        tree.closeFromUser(try #require(tree.panes.first { $0.shownBoard != nil }))
+        #expect(shown.isEmpty && tree.panes.count == 1)
+        tree.toggleBoard(ofSession: chat.id)
+        #expect(shown == ["two"], "Design brings back the last one")
+        controller.openCanvas(CanvasRef(board: ".sandshell/canvas/one", page: "home"), in: chat.id, alone: true)
+        #expect(shown == ["one"], "a click on a name shows only that one")
+    }
+
+    @Test func aBoardTheChatJustDrewIsARowNotAColumn() throws {
+        defer { done() }
+        controller.selection = .session(chat.id)
+        #expect(controller.adoptBoard(try Self.board("drawn", in: root), for: chat.id, quietly: true))
+        #expect(controller.session(id: chat.id)?.boards == [".sandshell/canvas/drawn"])
+        #expect(shown.isEmpty, "nothing opens by itself")
+        #expect(controller.canvasList(of: try #require(controller.session(id: chat.id))).map(\.title) == ["Home"], "its row")
+        tree.toggleBoard(ofSession: chat.id)
+        #expect(shown == ["drawn"])
+    }
+
+    // MARK: Browsers, which sit beside a chat as canvases do
+
+    private static func browser(_ title: String, working: Bool = false) -> BrowserSummary {
+        BrowserSummary(id: UUID(), title: title, address: "example.com", usedAt: .now, isWorking: working)
+    }
+    private var shownBrowsers: [UUID] { tree.panes.compactMap(\.shownBrowser) }
+
+    @Test func eachChatOpensOnItsOwnBrowsers() {
+        defer { done() }
+        let mine = Self.browser("Mine"), theirs = Self.browser("Theirs")
+        controller.setBrowsers([chat.id: [mine], other.id: [theirs]])
+        controller.selection = .session(chat.id)
+        #expect(shownBrowsers.isEmpty, "a row, till it's shown")
+        controller.showBrowser(mine.id, in: chat.id)
+        controller.showBrowser(theirs.id, in: other.id)
+        #expect(shownBrowsers == [mine.id], "beside its chat; the other chat's waits for it")
+        #expect(tree.panes.map(\.shownSession) == [chat.id, nil])
+        controller.selection = .session(other.id)
+        #expect(shownBrowsers == [theirs.id] && tree.panes.count == 2, "swapped in its place")
+        controller.selection = .session(chat.id)
+        #expect(shownBrowsers == [mine.id])
+    }
+
+    @Test func aBrowserTakesTheLastOnesPlaceNotTheCanvass() throws {
+        defer { done() }
+        #expect(controller.adoptBoard(try Self.board("one", in: root), for: chat.id))
+        let first = Self.browser("First"), popup = Self.browser("Popup")
+        controller.setBrowsers([chat.id: [first, popup]])
+        controller.selection = .session(chat.id)
+        controller.showBrowser(first.id, in: chat.id)
+        #expect(shown == ["one"] && shownBrowsers == [first.id], "beside the canvas")
+        controller.showBrowser(popup.id, in: chat.id)
+        #expect(shown == ["one"] && shownBrowsers == [popup.id], "no pane for each page a page opens")
+        controller.openCanvas(first.ref, in: chat.id, alone: false)
+        #expect(Set(shownBrowsers) == [first.id, popup.id], "ticked: both")
+    }
+
+    @Test func aHiddenBrowserKeepsItsRowAndAClosedOneGoes() throws {
+        defer { done() }
+        let browser = Self.browser("Shop")
+        controller.setBrowsers([chat.id: [browser]])
+        controller.selection = .session(chat.id)
+        controller.showBrowser(browser.id, in: chat.id)
+        tree.closeFromUser(try #require(tree.panes.first { $0.shownBrowser != nil }))
+        #expect(shownBrowsers.isEmpty && tree.panes.count == 1 && controller.browsers[chat.id] == [browser])
+        controller.openCanvas(browser.ref, in: chat.id, alone: true)
+        #expect(shownBrowsers == [browser.id])
+        controller.setBrowsers([:])
+        #expect(shownBrowsers.isEmpty && tree.panes.count == 1)
+        #expect(controller.session(id: chat.id)?.openCanvases == [], "nothing left to bring back")
+    }
+
+    // MARK: The desk
+
+    /// The chat with a canvas and two browsers: cards with the desk between
+    /// them, as their rows' maps show them.
+    @Test func appsAreCardsBesideTheirChat() throws {
+        defer { done() }
+        #expect(controller.adoptBoard(try Self.board("one", in: root), for: chat.id))
+        let first = Self.browser("First"), second = Self.browser("Second")
+        controller.setBrowsers([chat.id: [first, second]])
+        controller.selection = .session(chat.id)
+        controller.openCanvas(first.ref, in: chat.id, alone: false)
+        controller.openCanvas(second.ref, in: chat.id, alone: false)
+        window.layoutIfNeeded()
+        let frames = tree.panes.map(tree.debugFrame), all = tree.view.bounds
+        #expect(frames.count == 4)
+        let (talk, top, left, right) = (frames[0], frames[1], frames[2], frames[3])
+        #expect(talk.minX == DeskView.gap && top.minX - talk.maxX == DeskView.gap && all.maxX - top.maxX == DeskView.gap)
+        #expect(talk.height == all.height - 2 * DeskView.gap, "the chat is as tall as the desk")
+        #expect(top.minY - left.maxY == DeskView.gap && right.minX - left.maxX == DeskView.gap, "the later ones in a row under the first")
+        #expect(abs(left.width - right.width) <= 1)
+        let map = try #require(tree.position(of: second.ref, in: chat.id))
+        #expect(map.minX > 0.6 && map.minY > 0.5 && map.maxX <= 1 && map.maxY <= 1)
+        #expect(tree.position(of: second.ref, in: other.id) == nil)
+    }
+
+    /// A layout picked from an app's map: the cards move, and it holds as apps come and go.
+    @Test func aPickedLayoutHoldsAsAppsComeAndGo() throws {
+        defer { done() }
+        let browsers = ["First", "Second", "Third"].map { Self.browser($0) }
+        controller.setBrowsers([chat.id: browsers])
+        controller.selection = .session(chat.id)
+        func open(_ i: Int) { controller.openCanvas(browsers[i].ref, in: chat.id, alone: false); window.layoutIfNeeded() }
+        func pane(_ i: Int?) throws -> TerminalStackController {
+            let browser = i.map { browsers[$0].id }
+            return try #require(tree.panes.first { browser == nil ? $0.shownSession == chat.id : $0.shownBrowser == browser })
+        }
+        func frame(_ i: Int?) throws -> NSRect { tree.debugFrame(try pane(i)) }
+        #expect(tree.layoutMenuItems(ofSession: chat.id).isEmpty, "nothing to arrange")
+        open(0); open(1)
+
+        tree.arrange(ofSession: chat.id, as: DeskArrangement(layout: .chatBelow))
+        window.layoutIfNeeded()
+        #expect(try frame(nil).maxY < frame(0).minY && frame(0).minY == frame(1).minY && frame(0).maxX < frame(1).minX)
+        open(2)
+        #expect(try frame(2).minX > frame(1).maxX && frame(2).minY == frame(1).minY && frame(nil).maxY < frame(2).minY, "a third joins the row")
+
+        tree.arrange(ofSession: chat.id, as: DeskArrangement(layout: .chatAbove))
+        window.layoutIfNeeded()
+        #expect(try frame(nil).minY > frame(0).maxY && frame(0).minY == frame(2).minY, "the apps under the chat")
+
+        // The second one large, the chat and the others in a column on the right.
+        tree.arrange(ofSession: chat.id, as: DeskArrangement(layout: .focus, chatTrailing: true), large: try pane(1))
+        window.layoutIfNeeded()
+        #expect(try frame(1).maxX < frame(nil).minX && frame(nil).minX == frame(0).minX && frame(0).minX == frame(2).minX)
+        let items = tree.layoutMenuItems(for: browsers[1].ref, of: chat.id)
+        #expect(items.filter { $0.state == .on }.map(\.title) == ["Large “Second”", "Chat on the Right"])
+        controller.closeCanvas(browsers[0].ref, in: chat.id)
+        window.layoutIfNeeded()
+        #expect(tree.panes.count == 3)
+        #expect(try frame(1).maxX < frame(nil).minX && frame(2).minX == frame(nil).minX, "the large one stays large")
+        controller.closeCanvas(browsers[1].ref, in: chat.id)
+        controller.closeCanvas(browsers[2].ref, in: chat.id)
+        window.layoutIfNeeded()
+        #expect(tree.panes.count == 1 && tree.arrangement?.layout == .focus)
+    }
+
+    @Test func theLightIsBehindTheAppAnAgentIsUsing() throws {
+        defer { done() }
+        let idle = Self.browser("Shop")
+        controller.setBrowsers([chat.id: [idle]])
+        controller.selection = .session(chat.id)
+        controller.showBrowser(idle.id, in: chat.id)
+        window.layoutIfNeeded()
+        let card = try #require(tree.panes.first { $0.shownBrowser != nil })
+        tree.updateDesk()
+        #expect(card.user == nil && tree.debugLight(card) == 0)
+        let used = BrowserSummary(id: idle.id, title: "Shop", address: "example.com", usedAt: .now, isWorking: true)
+        controller.setBrowsers([chat.id: [used]])
+        #expect(card.user == AgentKind.claude.displayName && tree.debugLight(card) > 0)
+        controller.setBrowsers([chat.id: [idle]])
+        #expect(card.user == nil && tree.debugLight(card) == 0, "done: it goes")
+    }
+
+    @Test func anOpenAppTakesTheFocus() throws {
+        defer { done() }
+        let browser = Self.browser("Shop")
+        controller.setBrowsers([chat.id: [browser]])
+        controller.selection = .session(chat.id)
+        #expect(!tree.focusApp(browser.ref, of: chat.id), "it isn't up")
+        controller.showBrowser(browser.id, in: chat.id)
+        #expect(tree.focusApp(browser.ref, of: chat.id))
+        #expect(tree.focused.shownBrowser == browser.id && controller.selection == .session(chat.id))
+        #expect(controller.session(id: chat.id)?.isDesign == false, "a color, but not a design session")
+    }
+
+    @Test func aBoardDrawnBesideABrowserOpensNothing() throws {
+        defer { done() }
+        let browser = Self.browser("Shop")
+        controller.setBrowsers([chat.id: [browser]])
+        controller.selection = .session(chat.id)
+        controller.showBrowser(browser.id, in: chat.id)
+        #expect(controller.adoptBoard(try Self.board("drawn", in: root), for: chat.id, quietly: true))
+        #expect(shown.isEmpty && shownBrowsers == [browser.id])
+        tree.toggleBoard(ofSession: chat.id)
+        #expect(shown == ["drawn"] && shownBrowsers == [browser.id], "Design adds the canvas")
+    }
+
+    /// Nothing's on it yet, but it's open: it has a row to hide it and arrange it from.
+    @Test func anEmptyCanvasHasARowWhileItsOpen() throws {
+        defer { done() }
+        let board = try Self.board("design", in: root, empty: true)
+        #expect(controller.adoptBoard(board, for: chat.id))
+        let session = try #require(controller.session(id: chat.id))
+        #expect(controller.canvasList(of: session).map(\.title) == ["Canvas"])
+    }
+
+    /// Open… ▸ New Canvas, beside a browser: the blank one it already has
+    /// (closed, so no row left to open it from), then a new one once that's drawn on.
+    @Test func aNewCanvasOpensBesideTheOthers() throws {
+        defer { done() }
+        let browser = Self.browser("Shop")
+        controller.setBrowsers([chat.id: [browser]])
+        controller.selection = .session(chat.id)
+        controller.showBrowser(browser.id, in: chat.id)
+        tree.newCanvas(for: chat.id)
+        #expect(shown == ["design"] && shownBrowsers == [browser.id])
+        tree.closeFromUser(try #require(tree.panes.first { $0.shownBoard != nil }))
+        #expect(shown.isEmpty && shownBrowsers == [browser.id])
+        tree.newCanvas(for: chat.id)
+        #expect(shown == ["design"] && controller.session(id: chat.id)?.boards.count == 1, "the same blank one")
+        tree.newCanvas(for: chat.id)
+        #expect(shown == ["design", "design-2"] && shownBrowsers == [browser.id], "that one's up: another")
+        let made = try String(contentsOf: root.appending(path: ".sandshell/canvas/design-2/board.json"), encoding: .utf8)
+        #expect(made.contains(#""session": "\#(chat.id.uuidString)""#), "its agent can tell it's its own")
+    }
+
+    /// Hide Apps takes a chat's canvases and browsers; Show Apps brings the same ones back.
+    @Test func appsHideAndShowTogether() throws {
+        defer { done() }
+        #expect(controller.appsTitle(of: chat.id) == nil, "it has none")
+        let browser = Self.browser("Shop")
+        controller.setBrowsers([chat.id: [browser]])
+        controller.selection = .session(chat.id)
+        #expect(controller.appsTitle(of: chat.id) == "Show Apps")
+        tree.toggleApps(of: chat.id)
+        #expect(shownBrowsers == [browser.id], "never shown: the last one comes up")
+        #expect(controller.adoptBoard(try Self.board("one", in: root), for: chat.id))
+        controller.openCanvas(CanvasRef(board: ".sandshell/canvas/one"), in: chat.id, alone: false)
+        #expect(controller.appsTitle(of: chat.id) == "Hide Apps")
+        tree.toggleApps(of: chat.id)
+        #expect(shown.isEmpty && shownBrowsers.isEmpty && controller.appsTitle(of: chat.id) == "Show Apps")
+        tree.toggleApps(of: chat.id)
+        #expect(shown == ["one"] && shownBrowsers == [browser.id])
+    }
+
+    /// Two boards' "Home" pages, and two browsers on one page, are told apart —
+    /// by the same names on the cards as in the sidebar.
+    @Test func noTwoAppsHaveOneName() throws {
+        defer { done() }
+        for name in ["first", "second"] { #expect(controller.adoptBoard(try Self.board(name, in: root), for: chat.id)) }
+        let session = try #require(controller.session(id: chat.id))
+        let listed = controller.canvasList(of: session)
+        #expect(Set(listed.map(\.title)) == ["Home", "Home 2"])
+        #expect(listed.first { $0.ref.board == session.boards[0] }?.title == "Home", "the first one keeps the plain name")
+        for canvas in listed { #expect(controller.appName(canvas.ref, of: chat.id) == canvas.title) }
+    }
+
+    @Test func aCanvasOpenedFromTheMenuIsAGuest() throws {
+        defer { done() }
+        let board = try Self.board("loose", in: root)
+        controller.selection = .session(chat.id)
+        tree.presentBoard(board)
+        #expect(shown == ["loose"])
+        #expect(controller.session(id: chat.id)?.boards == [], "looked at, not the chat's")
+        controller.selection = .session(other.id)
+        #expect(shown.isEmpty, "it goes with the chat it was opened beside")
+    }
+
+    @Test func aLinkedBoardSharesTheChatsTitleAtOnce() async throws {
+        let board = try Self.board("homepage", in: root)
+        #expect(try await click(board))
+        #expect(controller.session(id: chat.id)?.board == ".sandshell/canvas/homepage", "it's the chat's now")
+    }
+
+    @Test func itTakesThePlaceOfABoardStillEmpty() async throws {
+        _ = try Self.board("design", in: root, empty: true)
+        let board = try Self.board("homepage", in: root)
+        #expect(controller.adoptBoard(CanvasBoard.boardsFolder(root: root).appending(path: "design"), for: chat.id))
+        #expect(try await click(board))
+        #expect(tree.panes.compactMap(\.shownBoard).count == 1, "the empty one isn't left open")
+    }
+
+    @Test func anotherChatsBoardStaysItsOwn() async throws {
+        let board = try Self.board("homepage", in: root)
+        #expect(controller.adoptBoard(board, for: other.id))
+        #expect(try await click(board), "it opens beside the chat, a guest")
+        #expect(controller.session(id: chat.id)?.boards == [] && controller.session(id: other.id)?.board == ".sandshell/canvas/homepage")
+    }
+}
+
+/// The gaps between the cards, where you drag to resize them.
+@MainActor
+struct DeskGrabTests {
+    @Test func aGapIsGrabbedAnywhereInItAndALittleBeside() throws {
+        let split = DeskSplitController(), view = DeskSplitView()
+        view.isVertical = true
+        view.dividerStyle = .thin
+        split.splitView = view
+        for width in [300.0, 400, 300] {
+            let part = NSViewController()
+            part.view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 600))
+            let item = NSSplitViewItem(viewController: part)
+            item.minimumThickness = 200
+            split.addSplitViewItem(item)
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1002, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 1002, height: 600))
+        split.view.layoutSubtreeIfNeeded()
+        let parts = view.arrangedSubviews
+        func grabs(_ x: CGFloat) -> Bool { view.hitTest(view.convert(NSPoint(x: x, y: 300), to: view.superview)) === view }
+
+        // Files: the gap ends at its card's edge.
+        let files = parts[2].frame.minX
+        let filesGap = stride(from: files - DeskView.gap - 3, through: files + 3, by: 1).filter { !grabs($0) }
+        #expect(filesGap.isEmpty, "not grabbed at \(filesGap), Files starting at \(files)")
+        #expect(!grabs(files - DeskView.gap - 8) && !grabs(files + 8))
+
+        // The sidebar: the gap starts at its edge.
+        let sidebar = parts[0].frame.maxX
+        let sidebarGap = stride(from: sidebar - 3, through: sidebar + DeskView.gap + 3, by: 1).filter { !grabs($0) }
+        #expect(sidebarGap.isEmpty, "not grabbed at \(sidebarGap), the sidebar ending at \(sidebar)")
+        #expect(!grabs(sidebar - 8) && !grabs(sidebar + DeskView.gap + 8))
     }
 }

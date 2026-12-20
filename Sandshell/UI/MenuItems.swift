@@ -20,9 +20,16 @@ extension NSMenuItem {
     }
 
     /// A menu item that runs `handler` (the item keeps it alive).
-    convenience init(_ title: String, handler: @escaping () -> Void) {
+    convenience init(_ title: String, symbol: String? = nil, handler: @escaping () -> Void) {
         let box = ClosureMenuItem(handler)
-        self.init(title, action: #selector(ClosureMenuItem.run), target: box, object: box)
+        self.init(title, action: #selector(ClosureMenuItem.run), target: box, symbol: symbol, object: box)
+    }
+
+    /// With its picture showing: macOS 27 leaves menus' images out unless asked.
+    @discardableResult func showingImage(_ image: NSImage? = nil) -> NSMenuItem {
+        if let image { self.image = image }
+        if #available(macOS 27.0, *) { preferredImageVisibility = .visible }
+        return self
     }
 }
 

@@ -136,6 +136,8 @@ targets:
         # own copies still pass theirs (.dev, .uitest).
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: com.xmas.sandshell.debug
+          # What the menu bar, Dock and ⌘⇥ call it.
+          SANDSHELL_APP_NAME: "Sandshell - Debug"
 
   # Swift Testing unit tests for the app's core logic, hosted in the app (which
   # opens no windows when it sees it's hosting tests — see AppDelegate).

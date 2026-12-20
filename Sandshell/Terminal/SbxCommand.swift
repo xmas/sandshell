@@ -50,6 +50,25 @@ enum SbxCommand {
     /// Where Sandshell's kits put the commands agents run (nothing else there).
     static let kitTools = "/opt/sandshell/tools"
 
+    /// Claude Code plugins kits build in: beads' skill (the beads and berg
+    /// kits). Given to Claude by path, because it reads the Mac's `~/.claude`
+    /// (`CLAUDE_CONFIG_DIR`), not the sandbox's own, where sbx puts the skill
+    /// (`agent-skill@1`) — as it does for every other agent, which finds it there.
+    static let kitPlugins = ["/usr/share/beads/plugin"]
+
+    /// A command line that runs `script` in a sandbox from a terminal, with a
+    /// session's PATH and the Claude config its sessions use.
+    static func inSandbox(_ name: String, home: String, sbxPath: String, run script: String) -> String {
+        [shellQuote(sbxPath), "exec", "-it", shellQuote(name), "env", shellQuote("CLAUDE_CONFIG_DIR=\(home)/.claude"),
+         "bash", "-c", shellQuote("\(pathSetup) \(script)")].joined(separator: " ")
+    }
+
+    /// `$KIT_PLUGINS`: `--plugin-dir` for Sandshell's own plugin and each of
+    /// them this sandbox has.
+    private static var kitPluginSetup: String {
+        "KIT_PLUGINS=; " + ([ChatSession.sandshellPluginPath] + kitPlugins).map { #"[ -d \#($0) ] && KIT_PLUGINS="$KIT_PLUGINS --plugin-dir \#($0)";"# }.joined(separator: " ")
+    }
+
     /// Claude auth via sbx's credential proxy. The sandbox's own
     /// `$HOME/.claude/.credentials.json` holds a placeholder token that sbx's
     /// proxy swaps for the real credential (refreshing OAuth on the host, once,
@@ -215,7 +234,9 @@ enum SbxCommand {
         // program(...) already returns a properly-quoted command line (incl. any
         // `--resume <id>`), so it's not re-quoted here.
         let auth = agent == .claude && useProxyAuth(claude?.sbxProxyAuth ?? false) ? " \(proxyAuthSetup)" : ""
-        let bashc = "\(pathSetup)\(auth) exec \(program(for: agent, resumeID: resumeID, claude: claude))"
+        let program = program(for: agent, resumeID: resumeID, claude: claude)
+        let bashc = agent == .claude ? "\(pathSetup)\(auth) \(kitPluginSetup) exec \(program) $KIT_PLUGINS"
+            : "\(pathSetup)\(auth) exec \(program)"
         var parts: [String] = [shellQuote(sbxPath), "exec", "-it"]
         if !workdir.isEmpty { parts += ["-w", shellQuote(workdir)] }
         parts.append(shellQuote(containerName))

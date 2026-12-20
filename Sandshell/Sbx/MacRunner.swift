@@ -7,6 +7,35 @@ enum AgentRunner: String, Codable, Sendable, CaseIterable {
 
     /// The other one (⌥↩ in the Open palette).
     var other: AgentRunner { self == .mac ? .sandbox : .mac }
+
+    /// What the sidebar, a chat's footer and its menus call it.
+    var placeTitle: String { self == .mac ? "This Mac" : "Sandbox" }
+    var symbolName: String { self == .mac ? "laptopcomputer" : "cube" }
+}
+
+/// One section of a folder's sidebar: a Claude account in one place.
+struct AgentPlace: Codable, Hashable, Sendable {
+    var runner: AgentRunner
+    /// On this Mac, the Claude account's name (`ClaudeAccounts`; nil: the
+    /// Mac's own `~/.claude`). A sandbox has none of its own here: its sign-in
+    /// is sbx's, and its folder `WorkspaceConfig.claudeAccount`.
+    var account: String?
+
+    static let sandbox = AgentPlace(runner: .sandbox)
+    static let mac = AgentPlace(runner: .mac)
+
+    init(runner: AgentRunner, account: String? = nil) {
+        self.runner = runner
+        self.account = runner == .mac ? account : nil
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(runner: try c.decode(AgentRunner.self, forKey: .runner),
+                  account: try c.decodeIfPresent(String.self, forKey: .account).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil })
+    }
+
+    var isMac: Bool { runner == .mac }
 }
 
 /// A chat's ACP agent on this Mac: Sandshell's wrapper (the bundled
@@ -52,14 +81,21 @@ enum MacAgent {
         bundledKit("sandshell-claude")?.appending(path: "plugin").path(percentEncoded: false)
     }
 
+    /// The commands agents run (`sandshell-browser`, `sandshell-notify`; a
+    /// sandbox's are its kit's, `SbxCommand.kitTools`), for a session's PATH.
+    static var toolsPath: String? {
+        bundledKit("sandshell-claude")?.appending(path: "mac").path(percentEncoded: false)
+    }
+
     /// The launch for `agent`'s chat in `workdir`. `base` is the environment to
     /// start from (this app's, with `PathFixer`'s PATH); `claude` the Mac's
     /// `claude`, which the adapter then drives (nil: the SDK's own copy);
-    /// `claudeConfigDir` a workspace's own Claude account (nil: `~/.claude`).
+    /// `claudeConfigDir` a workspace's own Claude account (nil: `~/.claude`);
+    /// `tools` goes last on PATH (`toolsPath`).
     static func launch(agent: AgentKind, node: String, wrapper: String, adapterDir: String,
                                    claude: String?, workdir: String, model: String?,
                                    claudeConfigDir: String? = nil, tag: SbxCommand.ProcessTag? = nil,
-                                   notifyDir: String? = nil, base: [String: String]) -> Launch? {
+                                   notifyDir: String? = nil, tools: String? = nil, base: [String: String]) -> Launch? {
         guard agent == .claude else { return nil }
         var env = base
         // Nothing of an sbx sandbox's, should Sandshell itself run in one.
@@ -82,6 +118,8 @@ enum MacAgent {
         let nodeDir = (node as NSString).deletingLastPathComponent
         let path = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         if !path.split(separator: ":").contains(Substring(nodeDir)) { env["PATH"] = nodeDir + ":" + path }
+        if let tools { env["PATH"] = (env["PATH"] ?? path) + ":" + tools }
+        env["SANDSHELL_NODE"] = node
         return Launch(executable: node, arguments: [wrapper], environment: env, directory: workdir)
     }
 
@@ -89,10 +127,12 @@ enum MacAgent {
     /// Mac runner): the agent in your login shell, in its folder, as
     /// `SbxCommand.program` spells it (resume, model, effort, the status
     /// feed); `shell` is the login shell itself. Nil for a custom kit agent,
-    /// which only its sandbox has.
+    /// which only its sandbox has. `plugin` is Sandshell's, for Claude
+    /// (`claudePluginPath`); `tools` goes last on PATH (`toolsPath`), run by `node`.
     static func terminalScript(agent: AgentKind, workdir: String, resumeID: String? = nil,
                                claude: SbxCommand.ClaudeOptions? = nil, tag: SbxCommand.ProcessTag? = nil,
-                               notifyDir: String? = nil, claudeConfigDir: String? = nil) -> String? {
+                               notifyDir: String? = nil, claudeConfigDir: String? = nil,
+                               plugin: String? = nil, tools: String? = nil, node: String? = nil) -> String? {
         guard agent.isBuiltin else { return nil }
         let q = SbxCommand.shellQuote
         var env: [(String, String)] = []
@@ -105,9 +145,14 @@ enum MacAgent {
             if kv.count == 2 { env.append((kv[0], kv[1])) }
         }
         if let notifyDir { env.append(("SANDSHELL_NOTIFY_DIR", notifyDir)) }
+        if let node { env.append(("SANDSHELL_NODE", node)) }
+        let path = tools.map { #"export PATH="$PATH":"# + q($0) }
+        var program = SbxCommand.program(for: agent, resumeID: resumeID, claude: claude)
+        if agent == .claude, let plugin { program += " --plugin-dir " + q(plugin) }
+        // An agent's PATH is added to after your profile has set its own.
         let run = agent == .shell
-            ? #"exec "${SHELL:-/bin/zsh}" -l"#
-            : #"exec "${SHELL:-/bin/zsh}" -lc "# + q(SbxCommand.program(for: agent, resumeID: resumeID, claude: claude))
+            ? (path.map { $0 + "\n" } ?? "") + #"exec "${SHELL:-/bin/zsh}" -l"#
+            : #"exec "${SHELL:-/bin/zsh}" -lc "# + q((path.map { $0 + "; " } ?? "") + program)
         return (["#!/bin/sh",
                  // A debug run's inserted dylibs (Xcode's) aren't for the agent.
                  #"for v in $(env | sed -n 's/^\(DYLD_[A-Za-z_]*\)=.*/\1/p'); do unset "$v"; done"#,
@@ -134,8 +179,8 @@ enum MacAgent {
         var errorDescription: String? {
             switch self {
             case .unsupported(let agent):
-                "\(agent.displayName) chats can’t run on this Mac yet: only Claude’s can. Switch this folder to "
-                    + "run in a sandbox (Settings ▸ General ▸ This Folder), or start a Claude chat."
+                "\(agent.displayName) chats can’t run on this Mac yet: only Claude’s can. Start it in a "
+                    + "sandbox, or start a Claude chat."
             case .noNode:
                 "Running chats on this Mac needs Node.js, and Sandshell can’t find node on your PATH. Install it "
                     + "(brew install node, or nodejs.org), then Reconnect."
@@ -165,7 +210,7 @@ enum MacAgent {
         let claude = which("claude", path: base["PATH"])
         guard let launch = launch(agent: agent, node: node, wrapper: wrapper, adapterDir: adapterDir.path(percentEncoded: false),
                                   claude: claude, workdir: workdir, model: model, claudeConfigDir: claudeConfigDir,
-                                  tag: tag, notifyDir: notifyDir, base: base)
+                                  tag: tag, notifyDir: notifyDir, tools: toolsPath, base: base)
         else { throw Problem.unsupported(agent) }
         return launch
     }

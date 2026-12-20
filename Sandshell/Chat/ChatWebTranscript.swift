@@ -61,7 +61,8 @@ final class ChatWebTranscript: NSView {
         config.userContentController.addUserScript(WKUserScript(
             source: "document.documentElement.classList.add('embedded', 'transcript-only');",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        webView = WKWebView(frame: bounds, configuration: config)
+        // Files dropped on it go to the chat (its pane attaches them).
+        webView = FileDropForwardingWebView(frame: bounds, configuration: config)
         webView.navigationDelegate = relay
         webView.autoresizingMask = [.width, .height]
         // The chat's own background shows through.

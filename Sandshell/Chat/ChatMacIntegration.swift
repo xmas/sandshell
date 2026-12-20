@@ -71,13 +71,6 @@ final class ImageAttachment: NSTextAttachment {
 /// as files (Finder, Mail, any app), and have Copy / Save / Open in Preview on
 /// their context menu. Everything else is a normal read-only NSTextView.
 final class TranscriptTextView: NSTextView {
-    /// The pointer moved over / left the transcript (view coordinates; nil = left).
-    var onHover: ((NSPoint?) -> Void)?
-    /// Whether `point` is over controls laid on the text (a reply's Copy /
-    /// Fork bar): the pointer is an arrow there, not the I-beam.
-    var isOverControls: ((NSPoint) -> Bool)?
-    private var hoverArea: NSTrackingArea?
-
     /// The end of a live resize (the Files sidebar sliding shut, a window
     /// drag): NSTextView's own re-sizes itself "forcing a scroll" through
     /// TextKit 2's viewport, and on a text whose content changed meanwhile
@@ -87,34 +80,6 @@ final class TranscriptTextView: NSTextView {
     override func viewDidEndLiveResize() {
         textLayoutManager?.textViewportLayoutController.layoutViewport()
         needsDisplay = true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        super.mouseMoved(with: event)
-        let point = convert(event.locationInWindow, from: nil)
-        onHover?(point)
-        if isOverControls?(point) == true { NSCursor.arrow.set() }
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        if isOverControls?(convert(event.locationInWindow, from: nil)) == true { return NSCursor.arrow.set() }
-        super.cursorUpdate(with: event)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        super.mouseExited(with: event)
-        // Leaving for the action bar (a subview) isn't leaving the reply.
-        let point = convert(event.locationInWindow, from: nil)
-        if !visibleRect.contains(point) { onHover?(nil) }
     }
 
     /// The image attachment under `point` (view coordinates), if any.
@@ -163,19 +128,10 @@ final class TranscriptTextView: NSTextView {
         context == .outsideApplication ? [.copy] : [.copy, .generic]
     }
 
-    /// The reply under a right-click: its actions lead the menu (Copy Reply, Fork…).
-    var replyMenuItems: ((NSPoint) -> [NSMenuItem])?
-
     override func menu(for event: NSEvent) -> NSMenu? {
         let base = super.menu(for: event) ?? NSMenu()
         let point = convert(event.locationInWindow, from: nil)
-        guard let attachment = image(at: point) else {
-            let items = replyMenuItems?(point) ?? []
-            guard !items.isEmpty else { return base }
-            base.insertItem(.separator(), at: 0)
-            for item in items.reversed() { base.insertItem(item, at: 0) }
-            return base
-        }
+        guard let attachment = image(at: point) else { return base }
         let menu = NSMenu()
         func add(_ title: String, _ handler: @escaping () -> Void) { menu.addItem(NSMenuItem(title, handler: handler)) }
         add("Quick Look") { if let url = attachment.fileURL { QuickLook.shared.show([url]) } }

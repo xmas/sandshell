@@ -348,6 +348,7 @@ extension SidebarRowStatusTests {
             #expect(comfortable.sessionRowHeight(card: plan) < comfortable.sessionRowHeight(card: quotes))
             #expect(comfortable.sessionRowHeight(card: ask) > comfortable.sessionRowHeight(card: .init(prompts: ["a"])))
             #expect(SidebarDensity.compact.sessionRowHeight(card: quotes) == 40)
+            #expect(SidebarDensity.oneLine.sessionRowHeight(card: quotes) == 32)
         }
 
         @Test func theFirstInstructionIsTheTooltipOnlyWhenTheTitleIsntIt() {
@@ -485,5 +486,114 @@ struct DrawingTests {
         #expect(!WorkspaceController.isDrawing(written: now.addingTimeInterval(-40), workingSince: since, working: true, now: now))
         #expect(!WorkspaceController.isDrawing(written: now.addingTimeInterval(-(WorkspaceController.drawingWindow + 1)),
                                                workingSince: now.addingTimeInterval(-600), working: true, now: now))
+    }
+}
+
+// MARK: - The slim rail
+
+/// The rail that stands in for a hidden sidebar (`SidebarRail`): its times,
+/// which children it lists, and what an icon says about the ones out of sight.
+struct SidebarRailTests {
+    static let now = SidebarRowStatusTests.now
+    static let session = UUID()
+
+    static func subagent(_ id: String, _ state: SubagentInfo.State, started: TimeInterval, wrote: TimeInterval) -> SubagentInfo {
+        SubagentInfo(id: id, sessionID: session, title: "Explore \(id)", agentType: "Explore",
+                     transcript: URL(filePath: "/nonexistent/agent-\(id).jsonl"),
+                     startedAt: now.addingTimeInterval(-started), lastWrite: now.addingTimeInterval(-wrote), state: state)
+    }
+
+    static func workflow(_ state: WorkflowRun.Agent.State, started: TimeInterval, wrote: TimeInterval) -> WorkflowRun {
+        let start = now.addingTimeInterval(-started), end = now.addingTimeInterval(-wrote)
+        return WorkflowRun(id: "wf_1", dir: URL(filePath: "/nonexistent/wf_1"), name: "Review", summary: nil, phases: [],
+                           agents: [.init(id: "w1", label: "Reviewer", phase: nil, model: nil, tokens: 0,
+                                          startedAt: start, lastWrite: end, state: state)],
+                           startedAt: start, lastWrite: end)
+    }
+
+    static func children(_ subagents: [SubagentInfo], _ workflows: [WorkflowRun] = []) -> [SidebarRail.Child] {
+        SidebarRail.agents(of: session, subagents: subagents, workflows: workflows, tasks: [], now: now)
+    }
+
+    @Test func timeCountsWhileItWorksOrWaits() {
+        // Working: this turn so far. Waiting: since the agent last wrote.
+        #expect(SidebarRail.time(SidebarRowStatusTests.runtime(.working), lastActivity: nil, now: Self.now) == "4:12")
+        #expect(SidebarRail.time(SidebarRowStatusTests.runtime(.needsYou), lastActivity: nil, now: Self.now) == "6:00")
+    }
+
+    @Test func timeOtherwiseSaysHowLongAgo() {
+        #expect(SidebarRail.time(nil, lastActivity: Self.now.addingTimeInterval(-7200), now: Self.now) == "2h")
+        #expect(SidebarRail.time(nil, lastActivity: nil, now: Self.now) == nil)
+    }
+
+    @Test func listsRunningAgentsAndThoseThatJustEnded() {
+        let list = Self.children([
+            Self.subagent("old", .done, started: 4000, wrote: 3000),
+            Self.subagent("recent", .done, started: 400, wrote: 180),
+            Self.subagent("long", .running, started: 5000, wrote: 2000),
+            Self.subagent("failed", .failed, started: 90, wrote: 60),
+        ])
+        #expect(list.map(\.name) == ["Explore long", "Explore recent", "Explore failed"])
+        #expect(list.map(\.state) == [.working, .finishedSeen, .stopped])
+        #expect(list.map(\.time) == ["1:23:20", "3m", "1m"])
+    }
+
+    @Test func listsTheLatestCanvasesAndAnyOpenOrBeingDrawn() {
+        let refs = (0..<6).map { CanvasRef(board: "b", page: "p\($0)") }
+        let canvases = refs.enumerated().map { i, ref in
+            CanvasSummary(ref: ref, title: "Canvas \(i)", options: 1, chosen: nil, updated: Self.now.addingTimeInterval(-600 * Double(i + 1)))
+        }
+        let list = SidebarRail.canvases(of: Self.session, canvases, open: [refs[4]], drawing: [refs[0]], tint: .teal, now: Self.now)
+        #expect(list.map(\.name) == ["Canvas 0", "Canvas 1", "Canvas 2", "Canvas 4"])
+        #expect(list.map(\.state) == [.working, .finishedSeen, .finishedSeen, .finishedSeen])
+        #expect(list.map(\.time) == ["now", "20m", "30m", "50m"])
+        #expect(list.map(\.isOpen) == [false, false, false, true])
+        #expect(Set(list.map(\.id)).count == list.count)
+    }
+
+    @Test func aBrowserInUseIsWorkingAndOneAskingNeedsYou() {
+        let used = Self.now.addingTimeInterval(-1200)
+        let browsers = [
+            BrowserSummary(id: UUID(), title: "Shop", address: "shop.example", usedAt: used),
+            BrowserSummary(id: UUID(), title: "Docs", address: "docs.example", usedAt: used, isWorking: true),
+            BrowserSummary(id: UUID(), title: "Browser 2", address: "", usedAt: used, isWorking: true, isAsking: true),
+        ]
+        let list = SidebarRail.browsers(of: Self.session, browsers, open: [browsers[1].ref], tint: .teal, now: Self.now)
+        #expect(list.map(\.state) == [.finishedSeen, .working, .needsYou])
+        #expect(list.map(\.time) == ["20m", "now", "now"])
+        #expect(list.map(\.isOpen) == [false, true, false])
+        #expect(list.map(\.kindTitle) == ["Browser", "Browser", "Browser"])
+    }
+
+    @Test func aWorkflowRunsUntilItsAgentsSettle() throws {
+        let running = try #require(Self.children([], [Self.workflow(.running, started: 65, wrote: 5)]).first)
+        #expect(running.state == .working)
+        #expect(running.time == "1:05")
+        let done = try #require(Self.children([], [Self.workflow(.done, started: 300, wrote: 120)]).first)
+        #expect(done.state == .finishedSeen)
+        #expect(done.time == "2m")
+    }
+
+    @Test(arguments: [
+        ([], .none), ([.finishedSeen, .idle], .some), ([.idle, .working], .working), ([.working, .needsYou], .needsYou),
+    ] as [([SessionRowStatus.State], SidebarRail.ChildMark)])
+    func anIconCarriesItsMostUrgentChild(states: [SessionRowStatus.State], mark: SidebarRail.ChildMark) {
+        #expect(SidebarRail.mark(states) == mark)
+    }
+
+    @Test func anOpenForkShowsItsSourcesFamily() {
+        let source = UUID(), fork = UUID()
+        let order = [SessionOrder.Entry(id: source, nestedUnder: nil), .init(id: fork, nestedUnder: source)]
+        #expect(SidebarRail.family(of: source, in: order) == source)
+        #expect(SidebarRail.family(of: fork, in: order) == source)
+        #expect(SidebarRail.family(of: UUID(), in: order) == nil)
+        #expect(SidebarRail.family(of: nil, in: order) == nil)
+    }
+
+    @Test func theSecondColumnTakesRoomOnlyWithChildren() {
+        var rail = SidebarRail()
+        #expect(rail.width == SidebarRail.width)
+        rail.children = Self.children([Self.subagent("a", .running, started: 5, wrote: 1)])
+        #expect(rail.width == SidebarRail.width + SidebarRail.childrenWidth)
     }
 }

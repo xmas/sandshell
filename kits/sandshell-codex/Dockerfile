@@ -17,3 +17,6 @@ COPY --chmod=0755 scripts/sandshell-hold /opt/sandshell/bin/sandshell-hold
 # sandshell-notify, on every session's PATH (/opt/sandshell/tools holds only what agents run).
 COPY scripts/sandshell-notify.mjs /opt/sandshell/sandshell-notify.mjs
 COPY --chmod=0755 scripts/sandshell-notify /opt/sandshell/tools/sandshell-notify
+# sandshell-browser: the browser beside the chat, on the Mac (Sandshell/Browser).
+COPY scripts/sandshell-browser.mjs /opt/sandshell/sandshell-browser.mjs
+COPY --chmod=0755 scripts/sandshell-browser /opt/sandshell/tools/sandshell-browser

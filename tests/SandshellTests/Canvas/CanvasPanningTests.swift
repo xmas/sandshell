@@ -280,17 +280,6 @@ struct CanvasNoteTests {
     }
 }
 
-/// A design session offers its board again, once it's been closed.
-@MainActor
-struct ShowBoardButtonTests {
-    @Test func theStripOffersItOnlyWhenAsked() {
-        let strip = PaneStripView(frame: NSRect(x: 0, y: 0, width: 600, height: 34))
-        #expect(!strip.showsBoardButton)
-        strip.showsBoardButton = true
-        #expect(strip.showsBoardButton)
-    }
-}
-
 /// Any session can have a board: making one, and telling a running chat.
 @MainActor
 struct SessionBoardTests {
@@ -351,23 +340,20 @@ struct CanvasSteppingTests {
         return (canvas, window, folder)
     }
 
-    private func label(_ view: NSView) -> String? {
-        if let b = view as? NSButton, b.accessibilityIdentifier() == "canvas-step" { return b.title }
-        return view.subviews.lazy.compactMap(label).first
-    }
-
     @Test func stepsGoInTheBoardsOrderAndStopAtTheEnds() throws {
         let (canvas, window, folder) = try canvas()
         defer { canvas.show(nil); window.orderOut(nil); window.close(); try? FileManager.default.removeItem(at: folder) }
         #expect(canvas.stepIndex == nil)
-        #expect(label(canvas) == "3 screens")
+        #expect(canvas.debugBar == "Click one to open it")
+        #expect(canvas.debugBack == nil, "everything shows: nowhere to go back to")
         canvas.nextArtboard()
         #expect(canvas.stepIndex == 0)
-        #expect(label(canvas) == "1 of 3 · Option 1")
+        #expect(canvas.debugBar == "Option 1")
+        #expect(canvas.debugBack == "All 3")
         canvas.nextArtboard(); canvas.nextArtboard(); canvas.nextArtboard()
         #expect(canvas.stepIndex == 2, "stays on the last")
         canvas.previousArtboard()
-        #expect(label(canvas) == "2 of 3 · Option 2")
+        #expect(canvas.debugBar == "Option 2")
         canvas.showWholeBoard()
         #expect(canvas.stepIndex == nil)
         canvas.previousArtboard()
@@ -388,13 +374,28 @@ struct CanvasSteppingTests {
         #expect(canvas.stepIndex == 1)
         #expect(canvas.performKeyEquivalent(with: key(33, "[", .command)))
         #expect(canvas.stepIndex == 0)
+        canvas.keyDown(with: key(53, "\u{1b}"))
+        #expect(canvas.stepIndex == nil, "Esc goes back to everything")
+    }
+
+    @Test func aClickOpensAScreenAndADragPans() throws {
+        let (canvas, window, folder) = try canvas()
+        defer { canvas.show(nil); window.orderOut(nil); window.close(); try? FileManager.default.removeItem(at: folder) }
+        #expect(canvas.debugOpensOnClick("a1") && canvas.debugOpensOnClick("a2"))
+        let before = canvas.debugVisibleOrigin
+        canvas.debugOpenGesture("a2", dragging: CGSize(width: 40, height: 25))
+        #expect(canvas.stepIndex == nil && canvas.debugVisibleOrigin != before, "a drag pans, and opens nothing")
+        canvas.debugOpenGesture("a2")
+        #expect(canvas.stepIndex == 1)
+        #expect(!canvas.debugOpensOnClick("a2"), "open, its page gets its clicks")
+        #expect(canvas.debugOpensOnClick("a1"), "another one showing beside it opens")
     }
 
     @Test func theMenuListsEveryArtboardTheShownOneTicked() throws {
         let (canvas, window, folder) = try canvas()
         defer { canvas.show(nil); window.orderOut(nil); window.close(); try? FileManager.default.removeItem(at: folder) }
         canvas.go(to: 1)
-        let items = canvas.artboardMenu().items.filter { !$0.isSeparatorItem && !$0.isSectionHeader }
+        let items = canvas.goToMenu().items
         #expect(items.map(\.title) == ["Option 1", "Option 2", "Option 3"], "one page: its screens, nothing else")
         #expect(items.filter { $0.state == .on }.map(\.title) == ["Option 2"])
         #expect(CanvasView.target(in: window) === canvas, "the window's canvas, for View ▸ Next Screen")
@@ -457,7 +458,7 @@ struct CanvasPagesTests {
         defer { close(canvas, window, folder) }
         #expect(canvas.pageID == "people", "the first page")
         #expect(canvas.debugArtboardIDs == ["p1", "p2"], "only its artboards")
-        #expect(canvas.stripLabel == "Canvas · People")
+        #expect(canvas.stripLabel == "People")
         canvas.stepPage(by: 1)
         #expect(canvas.pageID == "connections")
         #expect(canvas.debugArtboardIDs == ["a1", "a2", "a3", "b1", "b2"])
@@ -498,44 +499,60 @@ struct CanvasPagesTests {
         #expect(canvas.pageID == "people", "a screen on another page: that page")
     }
 
-    @Test func theBarsMenuOpensTheShownDesignAndListsTheOtherPages() throws {
+    @Test func lettersOpenDesignsAndNumbersTheirScreens() throws {
+        let (canvas, window, folder) = try canvas()
+        defer { close(canvas, window, folder) }
+        canvas.showPage("connections")
+        #expect(canvas.debugBar == "Click one, or type A to B")
+        #expect(canvas.type("b"))
+        #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "b1")
+        #expect(canvas.debugScreenButtons == ["1 Gmail", "2"], "its screens by number, the shown one named")
+        #expect(canvas.type("2"))
+        #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "b2")
+        #expect(!canvas.type("7"), "no such screen")
+        #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "b2")
+        #expect(canvas.type("a", at: .now.addingTimeInterval(5)))
+        #expect(canvas.debugBar == "A · A connection picked")
+        #expect(canvas.debugBack == "All 2")
+    }
+
+    @Test func aTwoDigitLabelIsTypedInOneGo() throws {
+        let (canvas, window, folder) = try canvas()
+        defer { close(canvas, window, folder) }
+        let designs = ["1", "10"].map { #"{"id": "d\#($0)", "label": "\#($0)", "title": "T\#($0)", "file": "a.html", "width": 400, "height": 300}"# }
+        try Data(#"{"title": "Agate", "pages": [{"id": "n", "title": "Numbered", "designs": [\#(designs.joined(separator: ","))]}]}"#.utf8)
+            .write(to: folder.appending(path: CanvasBoard.fileName))
+        canvas.reload()
+        let now = Date()
+        canvas.type("1", at: now)
+        #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "d1")
+        canvas.type("0", at: now.addingTimeInterval(0.2))
+        #expect(canvas.pageScreens[canvas.stepIndex ?? -1] == "d10")
+    }
+
+    @Test func goToListsTheShownCanvasFlat() throws {
         let (canvas, window, folder) = try canvas()
         defer { close(canvas, window, folder) }
         canvas.goTo("a2")
-        let items = canvas.artboardMenu().items
-        let titles = items.filter { !$0.isSeparatorItem }.map(\.title)
-        #expect(titles == ["Connections", "A · A connection picked", "A1 · Nothing picked", "A2 · GitHub", "A3 · Slack",
-                           "B · A route picked", "Other Pages", "People", "All Pages"])
+        let items = canvas.goToMenu().items
+        #expect(items.map(\.title) == ["A · A connection picked", "A1 · Nothing picked", "A2 · GitHub", "A3 · Slack",
+                                       "B · A route picked", "B1 · Gmail", "B2 · Drive"])
+        #expect(items.map(\.indentationLevel) == [0, 1, 1, 1, 0, 1, 1])
+        #expect(items.allSatisfy { $0.submenu == nil }, "nothing nested")
         #expect(items.filter { $0.state == .on }.map(\.title) == ["A2 · GitHub"])
-        #expect(items.first { $0.title == "B · A route picked" }?.submenu?.items.map(\.title) == ["B1 · Gmail", "B2 · Drive"],
-                "a design not shown: its screens a submenu away")
-        let goTo = canvas.goToMenu().items
-        #expect(goTo.map(\.title) == ["People", "Connections"])
-        #expect(goTo[1].submenu?.items.map(\.title) == ["A · A connection picked", "B · A route picked"])
-        #expect(goTo[0].submenu?.items.map(\.title) == ["A · Who is who", "B · Keeping up"], "one-screen designs: an item each")
-        #expect(canvas.pagesMenu().items.filter { $0.state == .on }.map(\.title) == ["Connections"])
     }
 
-    @Test func thePageMenuSaysWhenEachChangedAndMarksTheOneBeingWorkedOn() throws {
-        let suite = "canvas-order-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        CanvasView.pageOrderDefaults = defaults
-        defer { CanvasView.pageOrderDefaults = .standard; defaults.removePersistentDomain(forName: suite) }
+    @Test func besideAChatItOpensOnItsPageAndHasNoAllPages() throws {
         let (canvas, window, folder) = try canvas()
         defer { close(canvas, window, folder) }
-        // a.html (every screen's file) was just written: both pages changed now.
-        let menu = canvas.pagesMenu(now: Date().addingTimeInterval(5))
-        let pages = menu.items.filter { $0.action != nil && ["People", "Connections"].contains($0.title) }
-        #expect(pages.map(\.title) == ["People", "Connections"], "newest first, ties in the canvas's order")
-        #expect(pages.allSatisfy { $0.image != nil }, "changed just now: being worked on")
-        #expect(pages.first { $0.title == "Connections" }?.badge?.stringValue?.hasPrefix("2 designs · 5 screens · ") == true)
-        let later = canvas.pagesMenu(now: Date().addingTimeInterval(3600))
-        #expect(later.items.filter { $0.image != nil && $0.title == "People" }.isEmpty, "an hour on, not any more")
-        let sort = try #require(menu.items.first { $0.title == "Sort By" }?.submenu)
-        #expect(sort.items.map(\.title) == ["Last Updated", "Date Created", "Canvas Order"])
-        #expect(sort.items.filter { $0.state == .on }.map(\.title) == ["Last Updated"])
-        sort.items[2].target.map { _ = ($0 as AnyObject).perform(sort.items[2].action) }
-        #expect(CanvasView.pageOrder == .board)
+        canvas.show(nil)
+        canvas.show(folder, page: "connections", standalone: false)
+        #expect(canvas.pageID == "connections")
+        #expect(canvas.debugBack == nil)
+        canvas.showAllPages()
+        #expect(!canvas.showsAllPages, "its other pages are rows under the chat")
+        canvas.show(folder, page: "people", standalone: false)
+        #expect(canvas.pageID == "people", "the same board, another of its canvases")
     }
 
     @Test func allPagesShowsACardEachAndOneOpensItsPage() throws {
@@ -545,7 +562,7 @@ struct CanvasPagesTests {
         #expect(canvas.showsAllPages)
         #expect(canvas.debugArtboardIDs.isEmpty, "no pages load on All Pages")
         #expect(canvas.debugCardTitles == ["People", "Connections"])
-        #expect(canvas.stripLabel == "Canvas · All Pages")
+        #expect(canvas.stripLabel == "All Pages")
         canvas.debugOpenCard("Connections")
         #expect(!canvas.showsAllPages && canvas.pageID == "connections")
     }

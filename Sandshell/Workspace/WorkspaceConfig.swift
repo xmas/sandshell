@@ -45,10 +45,25 @@ struct WorkspaceConfig: Codable {
     var cloneRepo: Bool?
     /// A Claude account of this workspace's own (`ClaudeAccounts`): its
     /// sandboxes' Claude uses that folder instead of this Mac's `~/.claude`.
-    /// nil = this Mac's.
+    /// nil = this Mac's. (On this Mac, each section has its own: `AgentPlace`.)
     var claudeAccount: String?
-    /// Where its agents run (`AgentRunner`); nil = in its sandbox.
+    /// Where new sessions start when nothing's picked (`AgentRunner`); nil =
+    /// in its sandbox.
     var runner: AgentRunner?
+    /// The sidebar's sections, in order; nil = only where new sessions start.
+    var sections: [AgentPlace]?
+
+    /// The section new sessions start in when nothing's picked.
+    var defaultPlace: AgentPlace {
+        let runner = runner ?? .sandbox
+        return sections?.first { $0.runner == runner } ?? AgentPlace(runner: runner)
+    }
+
+    /// The folder's sections: the ones it has, and where new sessions start.
+    var places: [AgentPlace] {
+        let saved = sections ?? []
+        return saved.contains(defaultPlace) ? saved : [defaultPlace] + saved
+    }
 
     static let defaultArchiveInterval: TimeInterval = 1800   // 30 min
 
@@ -79,7 +94,7 @@ struct WorkspaceConfig: Codable {
     enum CodingKeys: String, CodingKey {
         case schemaVersion, policy, primaryAgent, configured, archiveInterval, theme, kits
         case imageChannel, customImage, claudeModel, claudeEffort, customAgents, sandshellKits, cloneRepo, claudeAccount, runner
-        case declinedKitOffers, usesXcode
+        case declinedKitOffers, usesXcode, sections
     }
 
     init(from decoder: Decoder) throws {
@@ -111,6 +126,13 @@ struct WorkspaceConfig: Codable {
         claudeAccount = try c.decodeIfPresent(String.self, forKey: .claudeAccount).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
         // One a newer Sandshell knows and this one doesn't: its sandbox.
         runner = (try? c.decodeIfPresent(AgentRunner.self, forKey: .runner)) ?? nil
+        sections = (try? c.decodeIfPresent([AgentPlace].self, forKey: .sections)) ?? nil
+        // Before sections, a folder that ran on this Mac had its chats'
+        // account here: it's that section's now, not its sandbox's.
+        if sections == nil, runner == .mac, let account = claudeAccount {
+            sections = [AgentPlace(runner: .mac, account: account)]
+            claudeAccount = nil
+        }
         // Builds before this field kept them in `kits`: move them over.
         let own = kits.filter(KitStore.isSandshellKit)
         if !own.isEmpty {
@@ -177,12 +199,21 @@ struct WorkspaceConfig: Codable {
     }
 }
 
+/// An account as a section's heading says it: who, and — lighter, after it —
+/// how, when it isn't a subscription ("API key").
+struct AccountTitle: Hashable, Sendable {
+    var name: String
+    var note: String?
+    var text: String { [name, note].compactMap(\.self).joined(separator: " ") }
+}
+
 /// Claude accounts a workspace's sandboxes can use instead of this Mac's
 /// `~/.claude` — say a personal one on a work Mac whose own Claude is managed:
 /// each a folder of its own (`~/.sandshell/claude-accounts/<name>/.claude`)
 /// mounted into those sandboxes as Claude's config (`CLAUDE_CONFIG_DIR`), so
 /// its sign-in, settings and transcripts stay there. The Mac's own Claude
-/// never uses it. Sign in once inside the sandbox (`/login`).
+/// never uses it. Only agents that run on the Mac can sign in to one: sbx
+/// keeps one Claude sign-in for every sandbox (`sandboxNote`).
 enum ClaudeAccounts {
     /// Where the accounts' folders are.
     static func root(home: URL) -> URL {
@@ -207,20 +238,16 @@ enum ClaudeAccounts {
             && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) }
     }
 
-    /// What to say when sbx's global Anthropic credential would stand in for
-    /// the account's own sign-in (its proxy overwrites the sign-in on every
-    /// request to Anthropic; a credential scoped to the sandbox wins over it).
-    /// The `anthropic` service holds an API key (`ANTHROPIC_API_KEY`): sbx has
-    /// no sign-in with a Claude subscription scoped to one sandbox, so the
-    /// subscription way is removing the global credential.
-    static func overriddenWarning(account: String, sandbox: String) -> String {
-        "This workspace uses its own Claude account (“\(account)”), but sbx holds an Anthropic credential for every "
-            + "sandbox, and its proxy puts it on this sandbox's requests over the sign-in inside — so Claude here runs "
-            + "as that credential's account, not “\(account)”. Either give this sandbox an API key of its own: on the "
-            + "Mac run sbx secret set anthropic --sandbox \(sandbox) and paste an API key from “\(account)”'s Claude "
-            + "Console (billed as API use, not its subscription). Or, to use its Claude subscription with /login, "
-            + "remove the global credential: sbx secret rm anthropic — sandboxes that relied on it then need "
-            + "another sign-in."
+    /// Why a folder's own account doesn't sign in inside its sandbox, and what
+    /// works. sbx's proxy puts its one Claude sign-in on every sandbox's
+    /// requests; `/login` in any sandbox is caught by that proxy and becomes
+    /// the sign-in of all of them (tested 2026-11-19, sbx 0.54). An API key
+    /// scoped to the sandbox wins over it.
+    static func sandboxNote(account: String, sandbox: String) -> String {
+        "sbx keeps one Claude sign-in and uses it for every sandbox, so Claude in “\(sandbox)” runs as that account, not "
+            + "“\(account)”. Don’t run /login there: it would change the account of all your sandboxes. To use “\(account)”, "
+            + "add it on this Mac (Add Account, at the foot of the sidebar). Or give this sandbox an API key "
+            + "from that account, billed as API use: sbx secret set anthropic --sandbox \(sandbox)"
     }
 
     /// Who each account was last seen signed in as (a chat's `AgentAccount`),
@@ -239,19 +266,100 @@ enum ClaudeAccounts {
         (seenDefaults.dictionary(forKey: seenKey) as? [String: String])?[account ?? ""]
     }
 
-    /// A terminal on this Mac that signs `account` in (nil: this Mac's own):
-    /// Claude Code with the account's folder as its config, where /login goes.
+    /// Where a sandbox's sign-in is remembered among those ("@" is in no
+    /// account's name): the sandbox's own, and the one sbx uses for all of them.
+    static func sandboxKey(_ sandbox: String) -> String { "@sandbox/\(sandbox)" }
+    static let sharedSandboxKey = "@sandbox"
+
+    /// Who an account's folder says is signed in: the email Claude Code keeps
+    /// in its `.claude.json` (beside `~/.claude`, or in a named account's).
+    static func signedInEmail(_ account: String?, home: URL) -> String? {
+        guard let data = try? Data(contentsOf: accountFile(account, home: home)),
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let email = (saved["oauthAccount"] as? [String: Any])?["emailAddress"] as? String, !email.isEmpty else { return nil }
+        return email
+    }
+
+    private static func accountFile(_ account: String?, home: URL) -> URL {
+        account == nil ? home.appending(path: ".claude.json")
+            : claudeHome(account, home: home).appending(path: ".claude/.claude.json")
+    }
+
+    /// `signedInEmail`, looked at again at most every half minute, and read
+    /// only if it changed (the Mac's file can be megabytes, and the sidebar
+    /// asks often). `afresh`: now.
+    @MainActor static func email(_ account: String?, home: URL, afresh: Bool = false) -> String? {
+        let key = claudeHome(account, home: home).path(percentEncoded: false)
+        if !afresh, let kept = emails[key], Date.now.timeIntervalSince(kept.at) < 30 { return kept.email }
+        let file = accountFile(account, home: home).path(percentEncoded: false)
+        let changed = (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date
+        if !afresh, let kept = emails[key], let changed, kept.changed == changed {
+            emails[key]?.at = .now
+            return kept.email
+        }
+        let email = signedInEmail(account, home: home)
+        emails[key] = (.now, changed, email)
+        return email
+    }
+    @MainActor private static var emails: [String: (at: Date, changed: Date?, email: String?)] = [:]
+
+    /// Whether this Mac's organization decides who signs in to Claude on it
+    /// (Claude Code's managed settings): another account may be refused, and
+    /// that's for its administrator.
+    static func isSignInManaged(
+        settings: URL = URL(filePath: "/Library/Application Support/ClaudeCode/managed-settings.json")) -> Bool {
+        guard let data = try? Data(contentsOf: settings),
+              let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return saved["forceLoginOrgUUID"] != nil || saved["forceLoginMethod"] != nil
+    }
+
+    /// What a section's heading and menus call its account. `email`: what its
+    /// folder says (this Mac's accounts only).
+    static func title(of place: AgentPlace, sandbox: String, email: String?) -> AccountTitle {
+        if place.isMac {
+            if let email { return AccountTitle(name: email) }
+            let seen = seen(place.account)
+            if let seen, seen.contains("@") { return AccountTitle(name: seen) }
+            let name = place.account ?? "This Mac’s Claude"
+            return seen?.hasPrefix("API key") == true ? AccountTitle(name: name, note: "API key") : AccountTitle(name: name)
+        }
+        let seen = seen(sandboxKey(sandbox)) ?? seen(sharedSandboxKey)
+        if let seen, seen.contains("@") { return AccountTitle(name: seen) }
+        if seen?.hasPrefix("API key") == true { return AccountTitle(name: sandbox, note: "API key") }
+        return AccountTitle(name: "Your sandboxes’ Claude")
+    }
+
+    /// Sign in without opening Claude Code itself, which first asks for a
+    /// theme and whether to trust the folder; then say who's signed in. A
+    /// Claude too old for `claude auth login` opens, for /login.
+    /// (No single quotes: it's passed through a shell or two.)
+    static let signInCommand = #"if claude auth --help 2>/dev/null | grep -q "Manage authentication"; then if claude auth login; then echo; claude auth status --text; echo; echo "Signed in. You can close this window."; else echo; echo "That did not sign you in. Close this window and try again."; fi; else echo "Type /login, finish in your browser, then /exit."; claude; fi"#
+
+    /// A terminal on this Mac that signs `account` in (nil: this Mac's own),
+    /// in the account's folder.
     static func signInScript(account: String?, home: URL) -> String {
         let q = SbxCommand.shellQuote
-        let name = account.map { "“\($0)”" } ?? "this Mac’s ~/.claude"
         var lines = ["#!/bin/bash", "cd \(q(home.path(percentEncoded: false))) 2>/dev/null || true"]
         if let account {
             lines.append("export CLAUDE_CONFIG_DIR=\(q(claudeHome(account, home: home).appending(path: ".claude").path(percentEncoded: false)))")
         }
-        lines.append("printf '%s\\n\\n' \(q("Signing Claude in for \(name). Type /login, finish in your browser, then /exit."))")
-        lines.append(#"exec "${SHELL:-/bin/zsh}" -lc claude"#)
+        lines.append(intro("Signing Claude in for \(account.map { "“\($0)”" } ?? "this Mac’s own account"). Finish in your browser."))
+        // Your login shell, for its PATH; bash in it, whatever shell that is.
+        lines.append(#""${SHELL:-/bin/zsh}" -lc "# + q("bash -c " + q(signInCommand)))
+        lines.append(waitToClose)
         return lines.joined(separator: "\n") + "\n"
     }
+
+    /// A terminal that signs Claude in from inside `sandbox`: sbx's proxy opens
+    /// the browser here and keeps the sign-in on this Mac, for every sandbox.
+    static func signInScript(sandbox: String, home: URL, sbxPath: String = PathFixer.sbxPath()) -> String {
+        let command = SbxCommand.inSandbox(sandbox, home: home.path(percentEncoded: false), sbxPath: sbxPath, run: signInCommand)
+        return ["#!/bin/bash", intro("Signing Claude in for all your sandboxes. Finish in your browser."), command, waitToClose]
+            .joined(separator: "\n") + "\n"
+    }
+
+    private static func intro(_ text: String) -> String { "printf '%s\\n\\n' \(SbxCommand.shellQuote(text))" }
+    private static let waitToClose = #"printf '\nPress Return to close. '; read -r _"#
 
     /// Make `name`'s folder (and its `.claude`), ready to mount.
     static func make(_ name: String, home: URL) {

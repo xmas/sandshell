@@ -51,6 +51,7 @@ final class CommitsListView: NSView, NSTableViewDataSource, NSTableViewDelegate 
         table.addTableColumn(column)
         table.headerView = nil
         table.style = .sourceList
+        table.backgroundColor = .clear
         table.rowHeight = 22
         table.dataSource = self
         table.delegate = self

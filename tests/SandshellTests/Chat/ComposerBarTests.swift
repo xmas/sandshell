@@ -263,22 +263,36 @@ struct ComposerBarTests {
         #expect(composer.debugPlaceholder.hasPrefix("Message Claude…"))
     }
 
-    /// Off (the agent's starting), the pill says why instead of inviting a
-    /// message, and spins where Send goes; on again, it's a field.
-    @Test func whileOffThePillSaysWhyAndSpins() {
+    /// While the agent starts there's no pill (any box looks like somewhere to
+    /// type); it takes its place, at the same height, once it's ready.
+    @Test func whileTheAgentStartsThereIsNoPill() {
         let composer = ChatComposerView(frame: NSRect(x: 0, y: 0, width: 600, height: 48))
         composer.suggestion = "Run the tests"
-        composer.setEnabled(false, reason: "Starting Claude… you can type when it’s ready", busy: true)
-        #expect(!composer.isEnabled)
-        #expect(composer.debugPlaceholder == "Starting Claude… you can type when it’s ready")
-        #expect(composer.sendButton.isHidden)
+        let height = composer.fittingSize.height
+        composer.setEnabled(false)
+        #expect(composer.isAway && !composer.isEnabled)
+        #expect(composer.subviews.allSatisfy { $0.isHidden })
+        composer.updateLayer()
+        #expect(composer.layer?.backgroundColor == nil && composer.layer?.borderColor == NSColor.clear.cgColor)
+        #expect(composer.fittingSize.height == height, "nothing moves when it appears")
+
+        // What's put in it meanwhile (a link's prompt, a dropped file) waits out of sight.
+        composer.setDraft("Fix the login")
+        composer.addAttachments([ChatAttachment(kind: .file(URL(filePath: "/tmp/brief.txt")))])
+        #expect(composer.subviews.allSatisfy { $0.isHidden })
 
         composer.setEnabled(true)
-        #expect(composer.isEnabled)
+        #expect(!composer.isAway && composer.isEnabled)
+        #expect(composer.subviews.allSatisfy { !$0.isHidden })
+        #expect(composer.debugText == "Fix the login")
+        #expect(composer.takeAttachments().count == 1)
+        composer.setDraft("")
+        composer.updateLayer()
+        #expect(composer.layer?.backgroundColor != nil && composer.layer?.borderColor != nil)
         #expect(composer.debugPlaceholder == "Run the tests")
         #expect(!composer.sendButton.isHidden)
 
-        // Gone for good: no spinner, the round button (Reconnect) stays.
+        // Gone for good: the pill says so, and the round button (Reconnect) stays.
         composer.setEnabled(false, reason: "This chat has ended")
         #expect(composer.debugPlaceholder == "This chat has ended")
         #expect(!composer.sendButton.isHidden)

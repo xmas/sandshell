@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import WebKit
 
 /// The main Finder-style window: a source-list sidebar of the workspace's
 /// projects/sessions plus a detail pane, driven by `WorkspaceController`.
@@ -10,28 +11,25 @@ final class MainWindowController: NSWindowController {
     private var sidebar: SidebarListController?
     private var themeObserver: AnyCancellable?
     private var sidebarItem: NSSplitViewItem?
+    /// The slim rail, beside the panes while the sidebar is hidden.
+    private(set) var rail: RailHostController?
+    private var railObserver: AnyCancellable?
     /// Files pane (tree + editor) on the trailing edge; follows the active session.
     private var filesPane: FilesPaneController?
     private var filesItem: NSSplitViewItem?
     private var selectionObserver: AnyCancellable?
-    /// The Sandbox group follows its sandbox (running, stopped, busy).
+    /// The sandbox section follows its sandbox (running, stopped, busy).
     private var sandboxObserver: AnyCancellable?
     /// Sandbox ▸ Folder Access…'s popover.
     private var accessPopover: NSPopover?
     /// An account's sign-in terminal (Add Account…, Sign In…), kept while open.
-    private var signInTerminal: HostTerminalWindowController?
+    /// Where you're signing in, by account or sandbox: one window each.
+    private var signInTerminals: [String: HostTerminalWindowController] = [:]
     /// Whether this window's Files inspector is open (per folder and window).
     private var filesVisibleKey = "filesPaneVisible"
     private var detail: PaneTreeController?
     /// This workspace's Search window (⇧⌘F), created on first use.
     private var searchWindow: SearchWindowController?
-    /// The focused session's sandbox, in the sidebar's header (there's no
-    /// toolbar: the panes' strips are the title bar).
-    private lazy var sandboxStatus: SandboxStatusButton = {
-        let view = SandboxStatusButton()
-        view.sandboxMenu = { [weak self] in self?.sandboxMenu() }
-        return view
-    }()
     /// Follows the Files sidebar however it collapses (toggle, menu, a drag).
     private var filesCollapseObserver: NSKeyValueObservation?
     /// Follows the sidebar however it collapses: the top-left strip makes room
@@ -72,21 +70,31 @@ final class MainWindowController: NSWindowController {
         return freeInstanceIndex(used: used)
     }
 
+    /// What a window's frame, split, Files and layout are saved under: its
+    /// folder's path, each further window's apart.
+    nonisolated static func windowName(_ path: String, instanceIndex: Int) -> String {
+        path + (instanceIndex == 0 ? "" : "#\(instanceIndex)")
+    }
+
     /// `restoresLayout: false` opens one fresh pane instead of the window's
     /// saved layout (Duplicate Window).
     init(root: URL, instanceIndex: Int = 0, restoresLayout: Bool = true) {
         self.root = root
         self.instanceIndex = instanceIndex
+        // Open this folder's workspace before building the views that bind to it.
+        guard let controller = try? WorkspaceController.open(root: root) else {
+            fatalError("Sandshell: could not open the workspace at \(root.path)")
+        }
+        let thisWindow = Self.windowName(root.path, instanceIndex: instanceIndex)
         let window = TrafficLightInsetWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        // No toolbar: the panes' strips are the title bar, and the traffic
-        // lights center in their band (the sidebar's top row matches it).
-        window.trafficLightCenterFromTop = PaneStripView.height / 2
-        window.title = root.lastPathComponent
+        // No toolbar: the traffic lights sit over the account rail (or, with
+        // the sidebar hidden, in the first card's title bar).
+        window.trafficLightCenterFromTop = TrafficLightInsetWindow.lightsCenter
         // We restore windows ourselves (AppDelegate + OpenWindows); opt out of
         // macOS's automatic state restoration so it never re-presents a sheet
         // (e.g. the per-root inspector) that was open at quit.
@@ -98,23 +106,24 @@ final class MainWindowController: NSWindowController {
         // Per-root frame autosave so each folder's window remembers its own size.
         // Duplicate windows on the same root use a suffixed name so they don't
         // fight over one stored frame (and instead cascade — see below).
-        window.setFrameAutosaveName(
-            instanceIndex == 0 ? "MainWindow-\(root.path)" : "MainWindow-\(root.path)#\(instanceIndex)")
+        window.setFrameAutosaveName("MainWindow-" + thisWindow)
         window.tabbingMode = .disallowed
         super.init(window: window)
         window.delegate = self
 
-        // Open this folder's workspace before building the views that bind to it.
-        guard let controller = try? WorkspaceController.open(root: root) else {
-            fatalError("Sandshell: could not open the workspace at \(root.path)")
-        }
         workspace = controller
+        window.title = root.lastPathComponent
         controller.undoManager = window.undoManager
 
-        let split = NSSplitViewController()
+        let split = DeskSplitController()
+        // Its dividers are the desk, never a line.
+        let splitView = DeskSplitView()
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        split.splitView = splitView
+        self.splitView = splitView
         // Sidebar and inspector widths (and whether they're collapsed), per window.
-        split.splitView.autosaveName = instanceIndex == 0 ? "MainSplit-\(root.path)" : "MainSplit-\(root.path)#\(instanceIndex)"
-        let thisWindow = instanceIndex == 0 ? root.path : "\(root.path)#\(instanceIndex)"
+        split.splitView.autosaveName = "MainSplit-" + thisWindow
         filesVisibleKey = "filesPaneVisible:" + thisWindow
 
         let sidebarVC = SidebarListController(controller: controller)
@@ -126,11 +135,15 @@ final class MainWindowController: NSWindowController {
             self?.workspace?.selection = .session(id)
             self?.detail?.dropFiles(urls, on: id)
         }
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarVC)
+        // (A plain item, not a "sidebar" one: those come with a backing of their
+        // own, and the desk is behind this one too.)
+        let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
+        sidebarItem.holdingPriority = .init(260)
+        sidebarItem.canCollapseFromWindowResize = true
         // Resizable within a range; collapses (auto-collapses when dragged below
         // the minimum, since it's a sidebar item with canCollapse).
-        sidebarItem.minimumThickness = 220
-        sidebarItem.maximumThickness = 460
+        sidebarItem.minimumThickness = AccountRail.width + 220
+        sidebarItem.maximumThickness = AccountRail.width + 400
         sidebarItem.canCollapse = true
         self.sidebarItem = sidebarItem
         split.addSplitViewItem(sidebarItem)
@@ -138,11 +151,20 @@ final class MainWindowController: NSWindowController {
         let detail = PaneTreeController(controller: controller, instanceIndex: instanceIndex,
                                         restoresLayout: restoresLayout)
         self.detail = detail
+        detail.deskHost = splitView
+        splitView.onLayout = { [weak self] in self?.placeCards() }
         detail.newSessionMenu = { [weak self] in self?.sidebar?.newSessionMenu() }
         detail.onShowFiles = { [weak self] changesOnly in self?.showInFiles(changesOnly: changesOnly) }
         detail.onOpenFile = { [weak self] url, line in self?.showInFiles(url, line: line) }
         detail.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         detail.onToggleFiles = { [weak self] in self?.toggleFiles() }
+        // Files is on the same desk, and the sidebar maps it.
+        detail.onDeskChange = { [weak self] in
+            guard let self else { return }
+            self.dressDesk()
+            self.filesPane?.header.deskPosition = self.filesPosition
+            self.sidebar?.refreshApps()
+        }
         // The focused pane's session names the window (its strip shows it).
         detail.onChromeChange = { [weak self] chrome in
             guard let self else { return }
@@ -151,10 +173,29 @@ final class MainWindowController: NSWindowController {
             // the folder name. The native title bar is hidden.
             let folder = self.root.lastPathComponent
             self.window?.title = chrome.map { "\(folder) — \($0.title)" } ?? folder
-            self.updateSandboxStatus()
+            self.sidebar?.refreshSections()
         }
-        let detailItem = NSSplitViewItem(viewController: detail)
-        detailItem.minimumThickness = 420
+        // Files dropped anywhere nothing else takes them: the current session's.
+        window.registerForDraggedTypes([.fileURL])
+        window.fileDrop = { [weak self] in
+            guard let self, case .session(let id)? = self.workspace?.selection else { return nil }
+            return .init(highlight: { [weak self] shown in self?.detail?.showFileDrop(shown, on: id) },
+                         drop: { [weak self] urls in self?.detail?.dropFiles(urls, on: id) })
+        }
+        // With the sidebar hidden, the slim rail stands in for it.
+        let rail = RailHostController(model: RailModel(controller: controller), content: detail)
+        self.rail = rail
+        rail.model.newSessionMenu = { [weak self] in self?.sidebar?.newSessionMenu() }
+        rail.model.onShowSidebar = { [weak self] in self?.setSidebarCollapsed(false) }
+        rail.model.onToggleApps = { [weak self] id in self?.detail?.toggleApps(of: id) }
+        rail.model.onShowCanvas = { [weak self] canvas, id, alone in self?.detail?.showCanvas(canvas, of: id, alone: alone) }
+        rail.model.onPickApp = { [weak self] canvas, id, alone in self?.detail?.pickApp(canvas, of: id, alone: alone) }
+        let detailItem = NSSplitViewItem(viewController: rail)
+        detailItem.minimumThickness = Self.deskMinimum
+        rail.onWidthChange = { [weak self, weak detailItem] width in
+            detailItem?.minimumThickness = Self.deskMinimum + width
+            self?.detail?.railShown = width > 0
+        }
         // To the window's top: the panes' strips are its title bar.
         detailItem.allowsFullHeightLayout = true
         detailItem.titlebarSeparatorStyle = .none
@@ -172,10 +213,12 @@ final class MainWindowController: NSWindowController {
             guard let self, case .session(let id)? = self.workspace?.selection else { return NSSound.beep() }
             self.detail?.askAgent(text, on: id)
         }
-        // Files is the window's right sidebar: full height (its header is its
-        // top band, beside the strips), never a pane. As wide as you like; at
+        files.header.layoutItems = { [weak self] in self?.filesLayoutItems() ?? [] }
+        files.header.onClose = { [weak self] in self?.setFilesShown(false) }
+        // Files is the desk's last card, never a pane. As wide as you like; at
         // least what its shown columns need.
-        let filesItem = NSSplitViewItem(inspectorWithViewController: files)
+        let filesItem = NSSplitViewItem(viewController: files)
+        filesItem.holdingPriority = .init(260)
         filesItem.minimumThickness = files.minimumWidth
         filesItem.maximumThickness = NSSplitViewItem.unspecifiedDimension
         files.onMinimumWidthChange = { [weak self] width in self?.filesMinimumWidthChanged(width) }
@@ -191,27 +234,33 @@ final class MainWindowController: NSWindowController {
         }
         sandboxObserver = controller.$containerPhases.map { _ in () }
             .merge(with: controller.$sandboxBusy.map { _ in () })
-            .merge(with: NotificationCenter.default.publisher(for: WorkspaceController.runnerChanged).map { _ in () })
             .sink { [weak self] in
-                Task { @MainActor [weak self] in self?.updateSandboxStatus() }
+                Task { @MainActor [weak self] in self?.sidebar?.refreshSections() }
             }
 
         window.contentViewController = split
-        // No toolbar: the panes' strips are the title bar, the sandbox's state
-        // is in the sidebar's header; and, in DEBUG, a construction-tape banner.
+        // No toolbar: the cards' bars are the title bar, the sandbox's state is
+        // in its account's heading; and, in DEBUG, a construction-tape banner.
         Self.forgetOldToolbarConfigurations()
-        sidebarVC.setHeaderAccessory(sandboxStatus)
         filesCollapseObserver = filesItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.filesVisibilityChanged() }
         }
         sidebarCollapseObserver = sidebarItem.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, change in
             let collapsed = change.newValue ?? false
-            MainActor.assumeIsolated { self?.detail?.sidebarHidden = collapsed }
+            MainActor.assumeIsolated {
+                self?.detail?.sidebarHidden = collapsed
+                self?.updateRail(sidebarHidden: collapsed)
+            }
+        }
+        railObserver = NotificationCenter.default.publisher(for: SidebarRail.didChange).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateRail(sidebarHidden: self?.isSidebarCollapsed ?? false) }
         }
         filesVisibilityChanged()
-        updateSandboxStatus()
         installDebugTapeIfNeeded()
-        window.setContentSize(NSSize(width: 1000, height: 640))
+        window.setContentSize(NSSize(width: 1240, height: 780))
+        if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames MainSplit-" + thisWindow) == nil {
+            splitView.setPosition(AccountRail.width + 262, ofDividerAt: 0)
+        }
         // Restore this folder's remembered frame; for a folder opened for the
         // first time, center the first window and cascade subsequent ones so
         // multiple workspaces don't stack exactly on top of each other.
@@ -256,13 +305,36 @@ final class MainWindowController: NSWindowController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Tint the window background to the detail background color so the
-    /// transparent titlebar reads as the same color as the chrome below it.
+    private weak var splitView: DeskSplitView?
+    /// The narrowest the desk gets: a card, and the desk around it.
+    private static let deskMinimum: CGFloat = 420 + 2 * DeskView.gap
+
+    /// The window in the desk's colors, Files in the theme's.
     private func applyWindowTheme(_ colors: ThemeColors) {
-        // The transparent titlebar shows the window background; use the title-bar
-        // color (== panel normally, the selected Main color when matching terminal).
-        window?.backgroundColor = colors.titleBar
         filesPane?.applyChrome(colors)
+        dressDesk()
+    }
+
+    /// The desk's color under everything the panes don't cover: the title
+    /// bar's band, the dividers, and around Files.
+    private func dressDesk() {
+        guard let desk = workspace?.desk else { return }
+        if window?.backgroundColor != desk.side { window?.backgroundColor = desk.side }
+        splitView?.ground.colors = desk
+        filesPane?.setDesk(desk)
+        placeFiles()
+    }
+
+    /// The cards moved: their soft edges follow.
+    private func placeCards() {
+        detail?.placeCards()
+        placeFiles()
+    }
+
+    private func placeFiles() {
+        guard let splitView else { return }
+        let card = isFilesShown ? filesPane?.card : nil
+        splitView.ground.show(card.map { [.init(id: ObjectIdentifier($0), frame: splitView.convert($0.bounds, from: $0))] } ?? [], of: .files)
     }
 
     // MARK: - Old toolbars + debug construction tape
@@ -284,10 +356,11 @@ final class MainWindowController: NSWindowController {
         // `titlebarAppearsTransparent` a subview at the back shows through behind
         // the toolbar items. autoresizes to track the titlebar+toolbar height.
         guard let titlebar = window?.standardWindowButton(.closeButton)?.superview else { return }
-        // A 5pt-tall hazard stripe pinned to the very top of the titlebar
-        // (full width), behind the toolbar items. Auto Layout so "top" is
-        // unambiguous regardless of the titlebar view's coordinate flip.
+        // A 5pt-tall hazard stripe pinned to the very top of the titlebar, the
+        // window's whole width (which build this is has to be plain at a
+        // glance); the cards start below it. Auto Layout so "top" is unambiguous regardless of the titlebar view's coordinate flip.
         let stripe = ConstructionTapeView(frame: .zero)
+        stripe.clipsToBounds = true
         stripe.translatesAutoresizingMaskIntoConstraints = false
         titlebar.addSubview(stripe, positioned: .below, relativeTo: nil)
         NSLayoutConstraint.activate([
@@ -341,26 +414,25 @@ final class MainWindowController: NSWindowController {
     var inspectorFiles: FilesPaneController? { filesPane }
     var workspaceController: WorkspaceController? { workspace }
     var sidebarList: SidebarListController? { sidebar }
-    var searchWindowController: SearchWindowController? { searchWindow }
 
     #if DEBUG
-    /// Self-test: the sidebar's sandbox status — shown, which sandbox, what it says.
+    /// Self-test: the sandbox section — shown, which sandbox, what it says.
     var debugSandboxStatus: (shown: Bool, name: String?, tip: String) {
-        updateSandboxStatus()
-        return (!sandboxStatus.isHidden, sandboxStatus.sandboxName, sandboxStatus.toolTip ?? "")
+        (sidebar?.sectionButton(.sandbox) != nil, sectionSandbox?.name, sandboxTip ?? "")
     }
-    /// Self-test: the sandbox menu's titles ("" for a separator).
-    var debugSandboxMenuTitles: [String] { sandboxMenu()?.items.map { $0.isSeparatorItem ? "" : $0.title } ?? [] }
+    /// Self-test: the sandbox section's menu titles, after its heading ("" for a separator).
+    var debugSandboxMenuTitles: [String] { sectionMenu(.sandbox).items.dropFirst().map { $0.isSeparatorItem ? "" : $0.title } }
     /// Self-test: Inspect, as the sandbox menu does it.
     func debugInspectSandbox() { inspectSandboxFromMenu() }
-    /// Self-test: the sandbox status's tooltip (its state and access).
-    var debugSandboxAccess: String { sandboxStatus.toolTip ?? "" }
+    /// Self-test: the sandbox section's tooltip (its state and access).
+    var debugSandboxAccess: String { sandboxTip ?? "" }
     func debugShowSandboxAccess() -> Bool { showSandboxAccessFromMenu(); return accessPopover?.isShown == true }
     func debugCloseSandboxAccess() { accessPopover?.close(); accessPopover = nil }
     /// Self-test: the access popover's content and its anchor, on screen.
     var debugAccessPopoverFrames: (popover: NSRect, anchor: NSRect)? {
-        guard let view = accessPopover?.contentViewController?.view, let pop = view.window else { return nil }
-        return (pop.convertToScreen(view.convert(view.bounds, to: nil)), sandboxStatus.debugScreenRect)
+        guard let view = accessPopover?.contentViewController?.view, let pop = view.window,
+              let button = sidebar?.sectionButton(.sandbox), let main = button.window else { return nil }
+        return (pop.convertToScreen(view.convert(view.bounds, to: nil)), main.convertToScreen(button.convert(button.bounds, to: nil)))
     }
     /// Self-test: collapse or expand Files as a person's click does (animated).
     func debugSetFilesShownAnimated(_ show: Bool) {
@@ -417,8 +489,9 @@ final class MainWindowController: NSWindowController {
 
     /// New Claude chat seeded with text/files (Services, Shortcuts); `send`
     /// submits it as soon as the agent is ready.
-    func newChat(draft: String, urls: [URL], send: Bool) {
-        guard let session = workspace?.newChatInCurrentContext() else { return }
+    /// `place`: the section it starts in (nil: the picked session's).
+    func newChat(draft: String, urls: [URL], send: Bool, place: AgentPlace? = nil) {
+        guard let session = workspace?.newChatInCurrentContext(place: place) else { return }
         detail?.queueDraft(draft, urls: urls, send: send, for: session.id)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
@@ -436,6 +509,7 @@ final class MainWindowController: NSWindowController {
         item.animator().isCollapsed = collapsed
     }
     func toggleSidebar() { setSidebarCollapsed(!(sidebarItem?.isCollapsed ?? false)) }
+    private func updateRail(sidebarHidden: Bool) { rail?.isShown = sidebarHidden && SidebarRail.isOn }
 
     /// View ▸ Show / Hide Files (⇧⌥⌘0), the title bar's Files button, the
     /// sidebar's own close button: the window's Files sidebar, which follows
@@ -469,7 +543,32 @@ final class MainWindowController: NSWindowController {
         window.setFrame(frame, display: true, animate: !AutomatedRun.isActive)
     }
 
-    @objc func toggleFilesFromToolbar() { toggleFiles() }
+    /// Where Files is on the desk (nil: it's hidden).
+    var filesPosition: CGRect? {
+        guard isFilesShown, let card = filesPane?.card else { return nil }
+        return detail?.position(ofCard: card)
+    }
+
+    /// Files' map: how much of the desk it takes, then the open chat's layouts.
+    func filesLayoutItems() -> [NSMenuItem] {
+        let now = filesPosition?.width ?? 0
+        var items = [("A Third for Files", 1.0 / 3), ("Half for Files", 0.5), ("Two Thirds for Files", 2.0 / 3)].map { title, share in
+            let item = NSMenuItem(title) { [weak self] in self?.setFilesShare(share) }
+            item.state = abs(now - share) < 0.03 ? .on : .off
+            return item.showingImage(DeskMap.image(of: [CGRect(x: 1 - share, y: 0, width: share, height: 1)], filled: 0))
+        }
+        if case .session(let id)? = workspace?.selection, let layouts = detail?.layoutMenuItems(ofSession: id), !layouts.isEmpty {
+            items += [.separator()] + layouts
+        }
+        return items
+    }
+
+    /// Files takes this much of the desk (as far as the panes can give it).
+    private func setFilesShare(_ share: CGFloat) {
+        guard isFilesShown, let splitView, let detail, splitView.arrangedSubviews.count > 2 else { return }
+        let desk = splitView.bounds.width - splitView.convert(detail.view.bounds, from: detail.view).minX
+        splitView.setPosition(splitView.bounds.width - desk * share, ofDividerAt: splitView.arrangedSubviews.count - 2)
+    }
 
     /// View ▸ File Tree / Diff Column: that column of the Files sidebar,
     /// showing the sidebar too if it's hidden.
@@ -505,6 +604,7 @@ final class MainWindowController: NSWindowController {
         let shown = isFilesShown
         // The top-right strip's Files toggle shows it pressed.
         detail?.filesShown = shown
+        sidebar?.refreshApps()
         UserDefaults.standard.set(shown, forKey: filesVisibleKey)
         syncFilesRoot()
         // Once it has expanded (and been laid out), make sure it's in the window.
@@ -544,11 +644,14 @@ final class MainWindowController: NSWindowController {
         guard let workspace, let filesItem, !filesItem.isCollapsed else { return }
         var folder = workspace.rootURL
         var agent = workspace.primaryAgent
+        var onMac = workspace.defaultPlace.isMac
         if case .session(let id) = workspace.selection, let s = workspace.session(id: id) {
             folder = URL(fileURLWithPath: s.workdir)
             agent = s.containerAgentKind
+            onMac = workspace.runsOnMac(s)
         }
-        filesPane?.setRoot(folder, access: workspace.sandboxAccess(for: folder, agent: agent))
+        // On this Mac a session sees every file: there's no sandbox to speak of.
+        filesPane?.setRoot(folder, access: onMac ? nil : workspace.sandboxAccess(for: folder, agent: agent))
     }
 
     /// ⇧⌘F / the sidebar: search this workspace's open sessions and
@@ -583,6 +686,71 @@ final class MainWindowController: NSWindowController {
         return true
     }
 
+    // MARK: Moving a session to another section
+
+    /// "Continue on This Mac…", "Continue in Sandbox…": one for each section
+    /// the session could move to, the account named when that's what differs.
+    func moveItems(for id: UUID) -> [NSMenuItem] {
+        guard let workspace, let session = workspace.session(id: id) else { return [] }
+        let here = workspace.place(of: session)
+        let targets = workspace.moveTargets(session)
+        return targets.map { place in
+            let alone = place.runner != here.runner && targets.count { $0.runner == place.runner } == 1
+            let title = Self.moveTitle(place.runner, account: alone ? nil : workspace.accountTitle(place).text)
+            return NSMenuItem(title + "…", symbol: place.runner.symbolName) { [weak self] in self?.continueSession(id, in: place) }
+        }
+    }
+
+    nonisolated static func moveTitle(_ runner: AgentRunner, account: String?) -> String {
+        (runner == .mac ? "Continue on This Mac" : "Continue in Sandbox") + (account.map { " as \($0)" } ?? "")
+    }
+
+    /// Continue a session in another section, once its person has seen what
+    /// that changes.
+    func continueSession(_ id: UUID, in place: AgentPlace) {
+        guard let workspace, let session = workspace.session(id: id), workspace.moveTargets(session).contains(place) else {
+            return NSSound.beep()
+        }
+        let name = workspace.displayName(of: session)
+        guard !SessionSurfaces.live.contains(where: { $0.pending.contains(id) }) else {
+            return Alerts.inform("“\(name)” is still starting", "Move it once it’s up.", in: window)
+        }
+        let here = workspace.place(of: session)
+        let question = Self.moveQuestion(
+            name, from: here.runner, to: place.runner,
+            account: session.agent == .claude ? workspace.accountTitle(place).text : nil,
+            changesAccount: workspace.claudeHome(of: here) != workspace.claudeHome(of: place),
+            working: SessionRowStatus.state(of: workspace.runtime(id)) == .working)
+        Task { @MainActor [weak self] in
+            guard let self, await Alerts.confirm(question.title, question.info, confirm: question.button, in: self.window) else { return }
+            // Whichever window runs it lets go of it; it starts in its new section.
+            var leftover: String?
+            for surfaces in SessionSurfaces.live where surfaces.isRunning(id) { leftover = surfaces.end(id) ?? leftover }
+            workspace.move(id, to: place, leftover: leftover)
+            self.selectSession(id)
+        }
+    }
+
+    /// What moving a session asks: what it can reach there, whose Claude it
+    /// is (`account`; nil: not a Claude session), whether its history goes to
+    /// another account's folder, and what stops.
+    nonisolated static func moveQuestion(_ name: String, from: AgentRunner, to: AgentRunner, account: String?, changesAccount: Bool,
+                                         working: Bool) -> (title: String, info: String, button: String) {
+        var info = "It starts again there, with its history."
+        if from != to {
+            info += to == .mac ? " On this Mac it runs as you and can open anything you can, not just the folders you shared."
+                : " In the sandbox it can only reach the folders you shared."
+        }
+        if let account {
+            info += " Claude there is \(account)."
+            if changesAccount { info += " This conversation moves to that account, and what’s in it is sent to Claude as that account from then on." }
+        }
+        if working { info += "\n\nWhat it’s doing now stops." }
+        if from == to, let account { return ("Continue “\(name)” as \(account)?", info, "Continue") }
+        return to == .mac ? ("Continue “\(name)” on this Mac?", info, "Continue on This Mac")
+            : ("Continue “\(name)” in the sandbox?", info, "Continue in Sandbox")
+    }
+
     /// Whether the session runs in this window (its terminal or chat is up or
     /// starting); another window on the folder only shows it's open elsewhere.
     func isRunning(_ id: UUID) -> Bool { detail?.surfaces.isRunning(id) ?? false }
@@ -611,9 +779,15 @@ final class MainWindowController: NSWindowController {
         if case .session? = workspace?.selection { true } else { false }
     }
 
-    /// ⌘W closes the selected session, falling back to closing the window.
+    /// A chat's canvas has the focus: ⌘W closes it, not the chat.
+    var closesCanvas: Bool { detail?.focused?.boardOwner != nil }
+
+    /// ⌘W closes the canvas in focus, else the selected session, falling back
+    /// to closing the window.
     func closeSessionOrWindow() {
-        if let workspace, case let .session(id) = workspace.selection {
+        if closesCanvas {
+            closePane()
+        } else if let workspace, case let .session(id) = workspace.selection {
             workspace.closeSession(id)
         } else {
             window?.performClose(nil)
@@ -661,11 +835,18 @@ final class MainWindowController: NSWindowController {
 /// (the panes' strips' band: there's no toolbar to set it). AppKit re-lays out
 /// the standard buttons on every layout pass, so we re-apply it after each.
 final class TrafficLightInsetWindow: NSWindow {
+    /// Where ours are: in a card's title bar when one is at the window's corner
+    /// (it starts 3 pt down), as deep as AppKit's title bar lets them be.
+    static let lightsCenter: CGFloat = 21
     /// The buttons' vertical center, in points from the window's top (nil: AppKit's own).
     var trafficLightCenterFromTop: CGFloat? { didSet { layoutTrafficLights() } }
 
     private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
     private var positioning = false
+    /// Where files dropped on the window go now (nil: nowhere).
+    var fileDrop: (() -> FileDrop?)?
+    /// The drop a drag of files over the window is showing.
+    fileprivate var fileDragShown: FileDrop?
 
     override func layoutIfNeeded() {
         super.layoutIfNeeded()
@@ -685,6 +866,132 @@ final class TrafficLightInsetWindow: NSWindow {
             let y = max(0, (midY - button.frame.height / 2).rounded())
             if button.frame.origin.y != y { button.setFrameOrigin(NSPoint(x: button.frame.origin.x, y: y)) }
         }
+    }
+}
+
+// MARK: - Files dropped anywhere
+
+/// Files dropped on the window, on nothing that takes them itself (the
+/// sidebar's header, the Files pane's chrome, a canvas, a pane between
+/// sessions…), go to its current session: a chat attaches them, a terminal
+/// types their paths. What does take files keeps its own meaning: a sidebar
+/// row is that session's, the Files tree copies into a folder, a pane is its
+/// session's, the composer attaches.
+extension TrafficLightInsetWindow {
+    /// Where files dropped on the window go: `highlight` shows (or clears)
+    /// where they'd land, `drop` takes them.
+    struct FileDrop {
+        let highlight: (Bool) -> Void
+        let drop: ([URL]) -> Void
+    }
+
+    @objc func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { fileDragMoved(sender) }
+    @objc func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { fileDragMoved(sender) }
+    @objc func draggingExited(_ sender: NSDraggingInfo?) { endFileDrag() }
+    @objc func concludeDragOperation(_ sender: NSDraggingInfo?) { endFileDrag() }
+
+    @objc func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { endFileDrag() }
+        guard let urls = sender.draggingPasteboard.draggedFileURLs, let target = fileDrop?() else { return false }
+        target.drop(urls)
+        return true
+    }
+
+    private func fileDragMoved(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard sender.draggingPasteboard.draggedFileURLs != nil, let target = fileDrop?() else {
+            endFileDrag()
+            return []
+        }
+        if fileDragShown == nil {
+            target.highlight(true)
+            fileDragShown = target
+        }
+        return .copy
+    }
+
+    private func endFileDrag() {
+        fileDragShown?.highlight(false)
+        fileDragShown = nil
+    }
+}
+
+extension NSPasteboard {
+    /// The files a drag carries; nil: none.
+    var draggedFileURLs: [URL]? {
+        let urls = readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        return urls?.isEmpty == false ? urls : nil
+    }
+}
+
+extension NSView {
+    /// Where a drag of files goes that this view can't use: the nearest view
+    /// around it that takes files (its pane), else the window.
+    func forwardFileDrag(_ sender: NSDraggingInfo?) -> FileDragRelay? {
+        guard let sender, sender.draggingPasteboard.availableType(from: [.fileURL, .tiff, .png]) != nil else { return nil }
+        var outer = superview
+        while let view = outer {
+            if view.registeredDraggedTypes.contains(.fileURL) { return .view(view) }
+            outer = view.superview
+        }
+        return (window as? TrafficLightInsetWindow).map { .window($0) }
+    }
+}
+
+/// A drag handed on (`NSView.forwardFileDrag`).
+@MainActor enum FileDragRelay {
+    case view(NSView)
+    case window(TrafficLightInsetWindow)
+
+    func entered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        switch self {
+        case .view(let v): v.draggingEntered(sender)
+        case .window(let w): w.draggingEntered(sender)
+        }
+    }
+    func updated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        switch self {
+        case .view(let v): v.draggingUpdated(sender)
+        case .window(let w): w.draggingUpdated(sender)
+        }
+    }
+    func exited(_ sender: NSDraggingInfo?) {
+        switch self {
+        case .view(let v): v.draggingExited(sender)
+        case .window(let w): w.draggingExited(sender)
+        }
+    }
+    func perform(_ sender: NSDraggingInfo) -> Bool {
+        switch self {
+        case .view(let v): v.performDragOperation(sender)
+        case .window(let w): w.performDragOperation(sender)
+        }
+    }
+    func conclude(_ sender: NSDraggingInfo?) {
+        switch self {
+        case .view(let v): v.concludeDragOperation(sender)
+        case .window(let w): w.concludeDragOperation(sender)
+        }
+    }
+}
+
+/// A web view (a chat's transcript, a canvas page) that passes drags of
+/// files on to its pane, or the window, rather than take them itself:
+/// WebKit would accept them and do nothing.
+class FileDropForwardingWebView: WKWebView {
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        forwardFileDrag(sender)?.entered(sender) ?? super.draggingEntered(sender)
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        forwardFileDrag(sender)?.updated(sender) ?? super.draggingUpdated(sender)
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if let relay = forwardFileDrag(sender) { relay.exited(sender) } else { super.draggingExited(sender) }
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        forwardFileDrag(sender)?.perform(sender) ?? super.performDragOperation(sender)
+    }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let relay = forwardFileDrag(sender) { relay.conclude(sender) } else { super.concludeDragOperation(sender) }
     }
 }
 
@@ -719,42 +1026,33 @@ extension MainWindowController: NSWindowDelegate {
     }
 }
 
-// MARK: - The sandbox (its state in the sidebar's header, its menu)
+// MARK: - Sections (each one's menu: its sandbox, its sign-in)
 
 extension MainWindowController {
-    /// The sidebar's sandbox status: hidden while the focused pane shows no
-    /// session; else its sandbox, tinted by its state.
-    func updateSandboxStatus() {
-        guard detail != nil else { return }
-        if let workspace, workspace.runsOnMac {
-            guard focusedSandbox != nil else { return sandboxStatus.setSandbox(name: nil, stateColor: nil, tip: nil) }
-            return sandboxStatus.setOnMac(tip: "Runs on this Mac: no sandbox. Chats run as you, in this folder.")
+    /// The sandbox section's sandbox: its container's name and agent (nil: the
+    /// folder has no sandbox section).
+    private var sectionSandbox: (name: String, agent: AgentKind)? {
+        guard let workspace, workspace.uses(.sandbox) else { return nil }
+        let agent = workspace.sandboxAgent
+        return (workspace.containerName(for: agent), agent)
+    }
+
+    /// What hovering the sandbox section's heading says.
+    var sandboxTip: String? {
+        guard let workspace, let box = sectionSandbox else { return nil }
+        let state = SidebarSection.state(workspace.containerPhases[box.agent]).title.lowercased()
+        let folder = switch sandboxAccess?.mode {
+        case .readWrite: " · reads and writes the folder"
+        case .readOnly: " · reads the folder"
+        case .notShared: " · can’t see the folder"
+        case nil: ""
         }
-        let box = focusedSandbox
-        let phase = box.flatMap { workspace?.containerPhases[$0.agent] }
-        let access = focusedSandboxAccess
-        let (color, state): (NSColor?, String) = switch phase {
-        case .running?: (.systemBlue, "running")
-        case .creating?, .rebuilding?: (.sessionWorking, "being built")
-        case .failed?: (.systemRed, "failed")
-        case .stopped?: (nil, "stopped")
-        case .absent?, nil: (nil, "not created yet")
-        }
-        sandboxStatus.setSandbox(name: box?.name, stateColor: color, tip: box.map { box in
-            let folder = access.map { a in
-                switch a.mode {
-                case .readWrite: " · reads and writes the folder"
-                case .readOnly: " · reads the folder"
-                case .notShared: " · can’t see the folder"
-                }
-            } ?? ""
-            return "Sandbox “\(box.name)” (\(state))\(folder)"
-        })
+        return "Sandbox “\(box.name)” (\(state))\(folder)"
     }
 
     /// Sandbox ▸ Stop: the focused session's process in its sandbox.
     @objc private func stopFromToolbar() {
-        guard let workspace, let box = focusedSandbox else { return }
+        guard let workspace, let box = sectionSandbox else { return }
         if workspace.containerPhases[box.agent] == .stopped {
             return workspace.startSandbox(box.name) { [weak self] in self?.restartSessions(inSandboxOf: box.agent) }
         }
@@ -767,7 +1065,7 @@ extension MainWindowController {
     /// Sandbox ▸ Restart: the sandbox stopped and started again, then the
     /// sessions this window shows in it.
     @objc private func restartSandboxFromMenu() {
-        guard let workspace, let box = focusedSandbox else { return }
+        guard let workspace, let box = sectionSandbox else { return }
         let live = workspace.liveSessionCount(inSandboxOf: box.agent)
         guard live == 0 || Alerts.confirm("Restart the sandbox “\(box.name)”?",
                                           "\(live == 1 ? "The session" : "All \(live) sessions") running in it will stop; "
@@ -780,12 +1078,12 @@ extension MainWindowController {
     /// workspace's kits. First looks for what was added in it since it was
     /// made, and offers to keep that as a kit (installed again on the new one).
     @objc private func rebuildFromToolbar() {
-        guard let workspace, let box = focusedSandbox else { return }
+        guard let workspace, let box = sectionSandbox else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             let found: Result<SandboxChanges, Error>
             do { found = .success(try await SbxClient.shared.readChanges(inSandbox: box.name)) } catch { found = .failure(error) }
-            self.updateSandboxStatus()
+            self.sidebar?.refreshSections()
             let live = workspace.liveSessionCount(inSandboxOf: box.agent)
             var info = "It’s made again from its image and the workspace’s kits"
                 + (live == 0 ? "." : "; \(live == 1 ? "the session" : "all \(live) sessions") running in it stop.")
@@ -814,135 +1112,154 @@ extension MainWindowController {
 
     /// The sandbox's details, and what was added in it (with Keep as Kit).
     @objc private func inspectSandboxFromMenu() {
-        guard let workspace, let box = focusedSandbox else { return }
+        guard let workspace, let box = sectionSandbox else { return }
         SandboxInspectWindowController.show(sandbox: box.name, agent: box.agent, workspace: workspace, near: window)
     }
 
-    /// The menu under the sandbox's name in the title bar.
-    private func sandboxMenu() -> NSMenu? {
-        guard let workspace, let box = focusedSandbox else { return nil }
-        if workspace.runsOnMac { return macMenu(workspace) }
-        let stopped = workspace.containerPhases[box.agent] == .stopped
-        let busy = workspace.sandboxBusy.contains(box.name)
+    /// Who's signed in somewhere is newly known: the sidebar's headings say it.
+    func accountsChanged() { sidebar?.refreshSections() }
+
+    /// A section's ••• menu: whose it is and where, its sandbox's controls,
+    /// its sign-in, and removing it.
+    func sectionMenu(_ place: AgentPlace) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        func add(_ title: String, _ action: Selector, symbol: String, enabled: Bool = true) {
-            let item = NSMenuItem(title, action: action, target: self, symbol: symbol)
-            item.isEnabled = enabled && !busy
-            menu.addItem(item)
-        }
-        add("Inspect…", #selector(inspectSandboxFromMenu), symbol: "info.circle")
-        add("Folder Access…", #selector(showSandboxAccessFromMenu), symbol: "lock.open")
-        add("Keep What Was Added as a Kit…", #selector(inspectSandboxFromMenu), symbol: "shippingbox")
-        menu.addItem(.separator())
-        add(stopped ? "Start" : "Stop", #selector(stopFromToolbar), symbol: stopped ? "play.fill" : "stop.fill")
-        add("Restart", #selector(restartSandboxFromMenu), symbol: "arrow.clockwise", enabled: !stopped)
-        add("Rebuild…", #selector(rebuildFromToolbar), symbol: "hammer")
-        return menu
-    }
-
-    /// What the focused session's sandbox can do with its folder.
-    private var focusedSandboxAccess: SandboxAccess? {
-        guard let workspace, let id = detail?.focused?.shownSession, let session = workspace.session(id: id) else { return nil }
-        return workspace.sandboxAccess(for: URL(filePath: session.workdir, directoryHint: .isDirectory),
-                                       agent: session.containerAgentKind)
-    }
-    /// Sandbox ▸ Folder Access…: what it can do with the folder, under the pill.
-    @objc private func showSandboxAccessFromMenu() {
-        guard let access = focusedSandboxAccess else { return }
-        accessPopover?.close()
-        accessPopover = sandboxStatus.showAccess(access)
-    }
-
-    /// The laptop's menu, for a folder whose agents run on this Mac: where they
-    /// run (a choice), then which Claude account its chats use — this Mac's
-    /// or one of its own, each with who it was last seen signed in as — Add
-    /// Account…, and Sign In for the one picked.
-    private func macMenu(_ workspace: WorkspaceController) -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        menu.addItem(.sectionHeader(title: "Agents Run"))
-        let mac = NSMenuItem("On This Mac", symbol: "laptopcomputer")
-        mac.state = .on
-        mac.toolTip = "As you, in each chat's folder, with the account below. Sees what you can; asks before changes."
-        menu.addItem(mac)
-        let sandbox = NSMenuItem("In a Sandbox") { [weak workspace] in workspace?.setRunner(.sandbox) }
-        sandbox.image = NSImage(systemSymbolName: "cube", accessibilityDescription: nil)
-        sandbox.isEnabled = !workspace.isChats
-        sandbox.toolTip = workspace.isChats ? "The Chats window's chats always run on this Mac."
-            : "In this folder's sbx sandbox, which sees only its mounts."
-        menu.addItem(sandbox)
-
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: "Claude Account"))
-        let current = workspace.claudeAccount
-        func accountItem(_ name: String?) -> NSMenuItem {
-            let who = ClaudeAccounts.seen(name) ?? (name == nil ? "your ~/.claude" : "not signed in yet")
-            let item = NSMenuItem("\(name ?? "This Mac’s") — \(who)") { [weak workspace] in
-                workspace?.setClaudeAccount(name)
+        guard let workspace else { return menu }
+        let title = workspace.accountTitle(place).text
+        menu.addItem(.sectionHeader(title: "\(title) · \(place.runner.placeTitle)"))
+        if !place.isMac, let box = sectionSandbox {
+            let phase = workspace.containerPhases[box.agent]
+            let stopped = phase == .stopped, made = stopped || phase == .running
+            let busy = workspace.sandboxBusy.contains(box.name)
+            func add(_ title: String, _ action: Selector, symbol: String, enabled: Bool = true) {
+                let item = NSMenuItem(title, action: action, target: self, symbol: symbol)
+                item.isEnabled = enabled && !busy
+                menu.addItem(item)
             }
-            item.image = NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: nil)
-            item.state = name == current ? .on : .off
-            item.toolTip = "Chats started from now on use it (each chat's chooser says who it's signed in as)."
-            return item
+            add("Inspect…", #selector(inspectSandboxFromMenu), symbol: "info.circle", enabled: made)
+            add("Folder Access…", #selector(showSandboxAccessFromMenu), symbol: "lock.open")
+            add("Keep What Was Added as a Kit…", #selector(inspectSandboxFromMenu), symbol: "shippingbox", enabled: made)
+            menu.addItem(.separator())
+            add(stopped ? "Start" : "Stop", #selector(stopFromToolbar), symbol: stopped ? "play.fill" : "stop.fill", enabled: made)
+            add("Restart", #selector(restartSandboxFromMenu), symbol: "arrow.clockwise", enabled: phase == .running)
+            add("Rebuild…", #selector(rebuildFromToolbar), symbol: "hammer", enabled: made)
+            menu.addItem(.separator())
+            // A folder with a Claude account of its own in its sandbox takes an API key there (`sandboxNote`).
+            if workspace.claudeAccount == nil {
+                let claude = workspace.containerName(for: .claude)
+                let signIn = NSMenuItem("Sign In Again for All Sandboxes…", symbol: "person.crop.circle") { [weak self] in
+                    self?.signInToClaude(account: nil, sandbox: claude)
+                }
+                signIn.isEnabled = workspace.containerPhases[.claude] == .running
+                signIn.toolTip = "sbx keeps one Claude sign-in for all your sandboxes: this changes it in every one of them."
+                menu.addItem(signIn)
+            }
+        } else if place.isMac {
+            menu.addItem(NSMenuItem(ClaudeAccounts.email(place.account, home: workspace.home) == nil ? "Sign In…" : "Sign In Again…",
+                                    symbol: "person.crop.circle") { [weak self] in
+                self?.signInToClaude(account: place.account)
+            })
+            menu.addItem(.separator())
         }
-        menu.addItem(accountItem(nil))
-        var names = ClaudeAccounts.names(home: workspace.home)
-        if let current, !names.contains(current) { names.append(current) }
-        for name in names { menu.addItem(accountItem(name)) }
-        menu.addItem(NSMenuItem("Add Account…") { [weak self, weak workspace] in
-            guard let workspace, let name = Self.askAccountName(in: self?.window) else { return }
-            workspace.setClaudeAccount(name)
-            self?.signIn(name, home: workspace.home)
-        })
-        menu.addItem(NSMenuItem("Sign In to \(current.map { "“\($0)”" } ?? "This Mac’s")…") { [weak self, weak workspace] in
-            guard let workspace else { return }
-            self?.signIn(workspace.claudeAccount, home: workspace.home)
-        })
+        let remove = NSMenuItem("Remove from This Folder…", symbol: "minus.circle") { [weak self] in self?.removeSection(place) }
+        remove.isEnabled = workspace.places.count > 1
+        menu.addItem(remove)
         return menu
     }
 
-    /// A name for a new Claude account (a plain folder name), or nil.
-    private static func askAccountName(in window: NSWindow?) -> String? {
-        let alert = NSAlert()
-        alert.messageText = "New Claude Account"
-        alert.informativeText = "A name for it, like “personal” or “work”: letters, digits, “.”, “_” and “-”. "
-            + "It gets a Claude folder of its own (~/.sandshell/claude-accounts/<name>), and you sign in to it next."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.placeholderString = "personal"
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Add")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
-        return ClaudeAccounts.isValid(name) ? name : nil
+    /// Remove a section, asking first when it has sessions to close.
+    private func removeSection(_ place: AgentPlace) {
+        guard let workspace else { return }
+        let count = workspace.sessions(in: place).count
+        let question = Self.removeQuestion(workspace.accountTitle(place).text, place: place, sessions: count)
+        Task { @MainActor [weak self] in
+            if count > 0 {
+                guard let self, await Alerts.confirm(question.title, question.info, confirm: "Remove", in: self.window) else { return }
+            }
+            workspace.removeSection(place)
+        }
     }
 
-    /// A terminal on this Mac where `account` signs in (/login), Claude Code
-    /// using that account's folder.
-    private func signIn(_ account: String?, home: URL) {
-        guard let theme else { return }
+    nonisolated static func removeQuestion(_ account: String, place: AgentPlace, sessions: Int) -> (title: String, info: String) {
+        // (Search looks in this Mac's own conversations, not a named account's: xmas-sandshell-glwm.)
+        let kept = place.account == nil ? "find them again with Search Sessions (⇧⌘F)." : "add the account again and Reopen Closed Session (⇧⌘T) brings them back."
+        return ("Remove “\(account) · \(place.runner.placeTitle)” from this folder?",
+                "\(sessions == 1 ? "Its session closes" : "Its \(sessions) sessions close"). "
+                    + (place.isMac ? "The account stays signed in, and their conversations are kept: "
+                        : "The sandbox stays as it is, and their conversations are kept: ") + kept)
+    }
+
+    /// What the sandbox section's sandbox can do with the picked session's
+    /// folder (else this folder).
+    private var sandboxAccess: SandboxAccess? {
+        guard let workspace, let box = sectionSandbox else { return nil }
+        var folder = workspace.rootURL
+        if case .session(let id) = workspace.selection, let session = workspace.session(id: id), !workspace.runsOnMac(session) {
+            folder = URL(filePath: session.workdir, directoryHint: .isDirectory)
+        }
+        return workspace.sandboxAccess(for: folder, agent: box.agent)
+    }
+    /// An account's Folder Access…: under its heading.
+    @objc private func showSandboxAccessFromMenu() {
+        // (Asked for from the rail while another account's chats show: the sidebar itself.)
+        guard let access = sandboxAccess, let anchor = sidebar?.sectionButton(.sandbox) ?? sidebar?.view else { return }
+        accessPopover?.close()
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.show(.hosting(SandboxAccessPopover(access: access)), relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
+        accessPopover = popover
+    }
+
+    /// Add Account…: which Claude account, and where it runs. A new account
+    /// is signed in to next.
+    func addSection() {
+        guard let workspace, let host = window?.contentViewController else { return }
+        weak var sheet: NSViewController?
+        let view = AddSectionView(
+            choices: AddSectionChoices(workspace), profile: workspace.rootProfile,
+            path: workspace.rootURL.path(percentEncoded: false).tildeAbbreviated,
+            onAdd: { [weak self] place in
+                sheet?.dismiss(nil)
+                guard let self, let workspace = self.workspace else { return }
+                workspace.addSection(place)
+                if place.account != nil, ClaudeAccounts.email(place.account, home: workspace.home, afresh: true) == nil {
+                    self.signInToClaude(account: place.account)
+                }
+            },
+            onCancel: { sheet?.dismiss(nil) })
+        let controller = NSHostingController(rootView: view)
+        sheet = controller
+        host.presentAsSheet(controller)
+    }
+
+    /// A terminal where Claude signs in: `account` on this Mac (nil: the Mac's
+    /// own), or from inside `sandbox` (sbx keeps that one for every sandbox).
+    func signInToClaude(account: String?, sandbox: String? = nil) {
+        guard let theme, let workspace else { return }
+        let key = sandbox.map { "sandbox/" + $0 } ?? "mac/" + (account ?? "")
+        if let open = signInTerminals[key] { return open.focus() }
+        let home = workspace.home
         let terminal = HostTerminalWindowController(
-            title: "Sign In — \(account ?? "This Mac’s Claude")",
-            scriptBody: ClaudeAccounts.signInScript(account: account, home: home),
-            workingDirectory: home.path(percentEncoded: false), theme: theme)
-        terminal.onClose = { [weak self] in self?.signInTerminal = nil }
-        signInTerminal = terminal
+            title: sandbox == nil ? "Sign In — \(account ?? "This Mac’s Claude")" : "Sign In — All Sandboxes",
+            scriptBody: sandbox.map { ClaudeAccounts.signInScript(sandbox: $0, home: home) }
+                ?? ClaudeAccounts.signInScript(account: account, home: home),
+            workingDirectory: home.path(percentEncoded: false), theme: theme, look: workspace.$rootProfile)
+        terminal.onClose = { [weak self] in
+            self?.signInTerminals[key] = nil
+            // Who it is now, in the sidebar.
+            if sandbox == nil { _ = ClaudeAccounts.email(account, home: home, afresh: true) }
+            self?.sidebar?.refreshSections()
+        }
+        signInTerminals[key] = terminal
         terminal.focus()
-    }
-
-    /// The focused session's sandbox (its container name and agent).
-    private var focusedSandbox: (name: String, agent: AgentKind)? {
-        guard let workspace, let id = detail?.focused?.shownSession, let session = workspace.session(id: id) else { return nil }
-        return (workspace.containerName(for: session.containerAgentKind), session.containerAgentKind)
     }
 
     /// Start again the sessions this window's panes show in `agent`'s sandbox.
     private func restartSessions(inSandboxOf agent: AgentKind) {
         guard let workspace, let detail else { return }
         for pane in detail.panes {
-            guard let id = pane.shownSession, workspace.session(id: id)?.containerAgentKind == agent else { continue }
+            guard let id = pane.shownSession, let session = workspace.session(id: id), !workspace.runsOnMac(session),
+                  session.containerAgentKind == agent else { continue }
             pane.headerRestartClicked()
         }
     }

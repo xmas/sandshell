@@ -52,7 +52,6 @@ final class BackgroundTaskMonitor {
     /// Stops at the first await that ends after `stop()`: the window (and what
     /// `isAlive`/`isVisible` ask) may be gone by then.
     private func tick() async {
-        let home = controller.home
         // Closed sessions: their tasks ended with them (and their parsers go).
         let open = Set(controller.orderedSessions.map(\.id))
         for id in watches.keys where !open.contains(id) {
@@ -73,7 +72,7 @@ final class BackgroundTaskMonitor {
             var watch = watches[id] ?? Watch(since: .now.addingTimeInterval(-5))
             if watch.url == nil, let tid = session.transcriptID {
                 watch.url = TranscriptReader.transcriptURL(agent: .claude, workdir: session.conversationWorkdir,
-                                                           home: home, id: tid)
+                                                           home: controller.conversationHome(of: session), id: tid)
             }
             guard let url = watch.url else { watches[id] = watch; continue }
 

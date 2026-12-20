@@ -113,6 +113,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             // A turn's plan is its own: none yet as one starts, gone when it ends.
             if (oldValue == .running) != (phase == .running), turnPlan != nil { turnPlan = nil }
             if phase != .starting { isCatchingUp = false; SbxClient.launchSettled(ownSessionID) }
+            if phase == .ready, oldValue != .ready { onSettled?() }
             if oldValue == .running, phase == .ready, let next = afterTurn {
                 afterTurn = nil
                 Task { next() }
@@ -147,10 +148,37 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// What it's waiting for, in the sidebar row's words; nil when not waiting.
     var waitingFor: String? {
         permission.map { WaitingFor.permission($0.title) } ?? question.map(WaitingFor.question)
+            ?? signInHelp.map { _ in "you to sign in" }
     }
     /// What it asks, whole: the permission's request, the question's text (the sidebar card's box).
     var waitingAsk: String? {
-        permission.map { WaitingFor.ask(permission: $0.title) } ?? question.map(\.message)
+        permission.map { WaitingFor.ask(permission: $0.title) } ?? question.map(\.message) ?? signInHelp?.title
+    }
+    /// Claude refused the sign-in on the last turn: what to say and do about it
+    /// (a card over the composer), until the next message goes.
+    @Published private(set) var signInHelp: ClaudeSignIn.Help? { didSet { reportWaiting() } }
+    /// The Claude account this chat's folder is set to (nil: this Mac's).
+    var claudeAccount: String?
+    private var signIn: ClaudeSignIn {
+        runsOnMac ? .mac(account: claudeAccount) : .sandbox(name: containerName, account: claudeAccount)
+    }
+
+    /// After a turn: did it end with Claude refusing the sign-in?
+    private func noticeSignInRefusal() {
+        guard agent == .claude, case .agentText(_, let said)? = items.last, ClaudeSignIn.isRefusal(said) else { return }
+        signInHelp = signIn.help(refusal: said)
+        Log.info(.sbx, "chat: Claude refused the sign-in (\(runsOnMac ? "on this Mac" : "in “\(containerName)”")): \(said)")
+    }
+
+    /// The last message, sent once more (after signing in). One that had files
+    /// with it isn't: only their names are kept. Its text is returned, to finish by hand.
+    func sendLastAgain() -> String? {
+        guard case .user(_, let text, let attachments)? = items.last(where: { if case .user = $0 { true } else { false } })
+        else { return nil }
+        signInHelp = nil
+        guard attachments.isEmpty else { return text }
+        sendWhenReady(text: text, attachments: [])
+        return nil
     }
     private var wasWaitingFor: String?, wasWaitingAsk: String?
     private func reportWaiting() {
@@ -247,6 +275,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     var onSessionID: ((String) -> Void)?
     /// Turn started (true) / finished (false), for the sidebar + header status.
     var onWorkingChange: ((Bool) -> Void)?
+    /// The conversation is up (its history in), or a turn ended.
+    var onSettled: (() -> Void)?
     /// Each prompt the user sends (the sidebar names sessions after them).
     var onPrompt: ((String) -> Void)?
     /// The agent stopped for good (not signed in, exited): why.
@@ -670,15 +700,17 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// messages, so ask for them and for those raw messages, which it then
     /// forwards as `_claude/sdkMessage` notifications. And Sandshell's plugin,
     /// which the sandshell-claude kit builds in (its skills: Canvas) — loaded
-    /// for the chat alone, not put in your ~/.claude.
-    static let claudeSessionMeta: JSONValue = claudeSessionMeta(pluginPath: sandshellPluginPath)
+    /// for the chat alone, not put in your ~/.claude. And the plugins other
+    /// kits bring (`SbxCommand.kitPlugins`): Claude passes over one its
+    /// sandbox doesn't have.
+    static let claudeSessionMeta: JSONValue = claudeSessionMeta(plugins: [sandshellPluginPath] + SbxCommand.kitPlugins)
 
-    /// The same, with the plugin at `pluginPath` (on the Mac: the bundled kit's).
-    static func claudeSessionMeta(pluginPath: String) -> JSONValue {
+    /// The same, with the plugins at these paths (on the Mac: the bundled kit's).
+    static func claudeSessionMeta(plugins: [String]) -> JSONValue {
         [
             "claudeCode": [
                 "options": ["promptSuggestions": true,
-                            "plugins": [["type": "local", "path": .string(pluginPath)]]],
+                            "plugins": .array(plugins.map { ["type": "local", "path": .string($0)] })],
                 "emitRawSDKMessages": [["type": "prompt_suggestion"]],
             ],
         ]
@@ -690,7 +722,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// This chat's `_meta`: a design session's also tells the agent where its
     /// board is (appended to Claude Code's system prompt).
     var claudeMeta: JSONValue {
-        let base = runsOnMac ? Self.claudeSessionMeta(pluginPath: MacAgent.claudePluginPath ?? Self.sandshellPluginPath)
+        let base = runsOnMac ? Self.claudeSessionMeta(plugins: [MacAgent.claudePluginPath ?? Self.sandshellPluginPath])
             : Self.claudeSessionMeta
         guard let designBoard, case .object(var meta) = base else { return base }
         meta["systemPrompt"] = ["append": .string(Self.designInstructions(board: designBoard))]
@@ -729,6 +761,25 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         return nil
     }
 
+    /// Every board this chat drew on, by name: ones it wrote files in, and ones
+    /// its last reply links to.
+    var drawnBoardNames: [String] { Self.drawnBoardNames(in: items) }
+
+    nonisolated static func drawnBoardNames(in items: [ChatItem]) -> [String] {
+        let lastPrompt = items.lastIndex { if case .user = $0 { true } else { false } } ?? 0
+        var names: [String] = []
+        for (i, item) in items.enumerated() {
+            switch item {
+            case .fileChanges(_, let paths, let restored) where !restored: names += paths.compactMap(CanvasBoard.boardName(inPath:))
+            case .tool(let call) where call.status != "failed": names += call.diffs.compactMap { CanvasBoard.boardName(inPath: $0.path) }
+            case .agentText(_, let text) where i > lastPrompt: names += CanvasBoard.linkedBoardNames(in: text)
+            default: break
+            }
+        }
+        var seen = Set<String>()
+        return names.filter { seen.insert($0).inserted }
+    }
+
     static func boardNotice(board: String) -> String {
         """
         [Sandshell: this session now has a Canvas board at \(board), shown beside this chat and reloading \
@@ -752,7 +803,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     }
 
     /// Where the sandshell-claude kit puts Sandshell's Claude Code plugin.
-    static let sandshellPluginPath = "/opt/sandshell/plugin"
+    nonisolated static let sandshellPluginPath = "/opt/sandshell/plugin"
 
     /// The suggestion in a forwarded SDK message, if that's what it is.
     static func promptSuggestion(inSDKMessage params: JSONValue) -> String? {
@@ -840,7 +891,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         SbxClient.launchSettled(ownSessionID)
         // Nothing it does from here on is news to anyone (a send or a start
         // still finishing would otherwise report "finished" or "stopped").
-        onSessionID = nil; onWorkingChange = nil; onPrompt = nil
+        onSessionID = nil; onWorkingChange = nil; onSettled = nil; onPrompt = nil
         onClosed = nil; onUnexpectedExit = nil; onOtherAppIdle = nil; onNeedsInput = nil; onWaitingChange = nil
         queue = PromptQueue()
         stopFollowing()
@@ -888,6 +939,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         }
         inExternalRun = false
         suggestedPrompt = nil
+        signInHelp = nil
         sawOwnTurn = true   // however short the turn, the follower skips past it
         let messageID = UUID()
         keepPictures(of: attachments, for: messageID)
@@ -967,6 +1019,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             }
             guard !isClosed, connection === conn else { return }
             if case .running = phase { phase = .ready }
+            noticeSignInRefusal()
         }
     }
 
@@ -1112,14 +1165,13 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     func debugApply(_ update: JSONValue) { apply(update) }
     /// Tests: a turn starts (`.running`) or ends (`.ready`) without the agent.
     func debugSetPhase(_ phase: Phase) { self.phase = phase }
+    func debugNoticeSignInRefusal() { noticeSignInRefusal() }
     /// A message of yours as sending makes it (its pictures kept), without an agent.
     func debugAddMessage(_ text: String, attachments: [ChatAttachment]) {
         let id = UUID()
         keepPictures(of: attachments, for: id)
         items.append(.user(id: id, text: text, attachments: attachments.map(\.displayName)))
     }
-    /// Tests: Claude Code reports these MCP servers.
-    func debugSetMCPServers(_ servers: [MCPServer]?) { mcpServers = servers }
     /// Tests: Claude Code suggests a next message (as `_claude/sdkMessage` brings it).
     func debugSuggest(_ text: String?) { suggestedPrompt = text }
     /// Tests: talk to `connection` as session `sessionID` (nil and nil: as a

@@ -71,6 +71,16 @@ struct OpenWindowsTests {
         }
     }
 
+    /// A list kept by the build that had a window per place restores too.
+    @Test func aListWithPlacesStillRestores() throws {
+        let folder = try scratch.folder("project")
+        scratch.defaults.set([folder.path], forKey: "openWindowRoots")
+        scratch.defaults.set(["roots": [folder.path], "indexes": [2], "runners": ["mac"]], forKey: "openWindowIndexes")
+        scratch.run {
+            #expect(OpenWindows.windows.map(\.instanceIndex) == [2])
+        }
+    }
+
     @Test func aWindowAfterAClosedOneKeepsItsIndexAcrossRelaunch() throws {
         let folder = try scratch.folder("project")
         scratch.run {

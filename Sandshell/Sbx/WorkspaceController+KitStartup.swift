@@ -15,9 +15,6 @@ extension WorkspaceController {
     /// nothing has been read yet.
     func kitStartupStatus(for agent: AgentKind) -> KitStartupStatus? { kitStartup[agent] }
 
-    /// The workspace's kit refs as `sbx` names them in the startup log.
-    var kitNames: [String] { resolvedKits().map(KitStartupParser.kitName(forRef:)) }
-
     /// Start (or restart) following the startup log for an agent's container.
     /// Polls every few seconds until the dispatcher logs completion or aborts.
     func refreshKitStartup(for agent: AgentKind) {
@@ -97,7 +94,7 @@ extension WorkspaceController {
         """
         let wc = HostTerminalWindowController(
             title: "Kit Startup Log — \(name)", scriptBody: body,
-            workingDirectory: workspace.rootURL.path, theme: theme)
+            workingDirectory: workspace.rootURL.path, theme: theme, look: $rootProfile)
         wc.onClose = { [weak self] in self?.kitLogWindows[agent] = nil }
         kitLogWindows[agent] = wc
         wc.focus()

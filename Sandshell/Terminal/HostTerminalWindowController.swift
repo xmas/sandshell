@@ -12,12 +12,13 @@ final class HostTerminalWindowController: NSWindowController, NSWindowDelegate {
     private let theme: ThemeController
     private var themeObserver: AnyCancellable?
     private var cursorObserver: AnyCancellable?
+    private var lookObserver: AnyCancellable?
     private var zoomObserver: (any NSObjectProtocol)?
     /// Called when the window closes so the owner can drop its reference.
     var onClose: (() -> Void)?
 
-    /// Host login shell in the workspace root — the footer "Terminal" button.
-    convenience init(root: URL, theme: ThemeController) {
+    /// Host login shell in `root` — the footer "Terminal" button. `look`: as below.
+    convenience init(root: URL, theme: ThemeController, look: AnyPublisher<RootProfile, Never>?) {
         let path = root.path(percentEncoded: false)
         let body = """
         #!/bin/bash
@@ -25,13 +26,16 @@ final class HostTerminalWindowController: NSWindowController, NSWindowDelegate {
         exec "${SHELL:-/bin/zsh}" -l
         """
         self.init(title: "Terminal — \(root.lastPathComponent)",
-                  scriptBody: body, workingDirectory: path, theme: theme)
+                  scriptBody: body, workingDirectory: path, theme: theme, look: look)
     }
 
     /// Run an arbitrary bash `scriptBody` in a native libghostty window. Used both
     /// for the host login shell and for debug helpers (e.g. the daemon-health
     /// check) that want a real terminal rather than external Terminal.app.
-    init(title: String, scriptBody: String, workingDirectory: String, theme: ThemeController) {
+    /// `look` is the folder it belongs to (its window's `$rootProfile`): the
+    /// title bar takes that window's sidebar color, and follows it. Nil: no folder's.
+    init(title: String, scriptBody: String, workingDirectory: String, theme: ThemeController,
+         look: AnyPublisher<RootProfile, Never>? = nil) {
         self.theme = theme
         Log.info(.app, "opening host terminal: \(title)")
 
@@ -57,8 +61,14 @@ final class HostTerminalWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         v.delegate = self
 
+        // The title bar's appearance follows the folder's color; the terminal
+        // reads its own from its view, and keeps the theme's.
+        v.appearance = Self.appearance(theme)
+        lookObserver = look?.map(\.sidebarHex).removeDuplicates().sink { [weak window] in window?.colorTitleBar(.hex($0)) }
+
         themeObserver = theme.$colors.dropFirst().sink { [weak self] _ in
             guard let self else { return }
+            self.window?.contentView?.appearance = Self.appearance(self.theme)
             self.term.setTheme(Self.currentTheme(self.theme))
             self.term.setColorScheme(self.theme.terminalIsDark ? .dark : .light)
         }
@@ -99,6 +109,10 @@ final class HostTerminalWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private static func appearance(_ theme: ThemeController) -> NSAppearance? {
+        NSAppearance(named: theme.terminalIsDark ? .darkAqua : .aqua)
+    }
+
     private static func currentTheme(_ theme: ThemeController) -> TerminalTheme {
         let (light, dark) = theme.terminalPalettes()
         return TerminalTheme(light: light.ghosttyConfiguration(), dark: dark.ghosttyConfiguration())
@@ -117,6 +131,16 @@ final class HostTerminalWindowController: NSWindowController, NSWindowDelegate {
         zoomObserver = nil
         try? FileManager.default.removeItem(at: scriptURL)
         onClose?()
+    }
+}
+
+extension NSWindow {
+    /// The title bar in `color`, its title and buttons in what reads on it.
+    func colorTitleBar(_ color: NSColor) {
+        titlebarAppearsTransparent = true   // the window's background shows through it
+        titlebarSeparatorStyle = .none
+        backgroundColor = color
+        appearance = NSAppearance(named: color.prefersLightInk ? .darkAqua : .aqua)
     }
 }
 

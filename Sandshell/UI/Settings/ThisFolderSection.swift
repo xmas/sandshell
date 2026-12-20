@@ -28,15 +28,15 @@ struct ThisFolderSection: View {
                 }
             }
             if !controller.isChats {
-            Picker(selection: Binding(get: { controller.runner }, set: { controller.setRunner($0) })) {
+            Picker(selection: Binding(get: { controller.opensIn }, set: { controller.setOpensIn($0) })) {
                 Text("In a sandbox").tag(AgentRunner.sandbox)
                 Text("On this Mac").tag(AgentRunner.mac)
             } label: {
-                Text("Agents run")
-                Text(controller.runner == .mac
-                     ? "Chats run on this Mac as you, in this folder, with your own ~/.claude: no Docker or sandbox. "
-                        + "They can open and change anything you can. Needs Node.js. Claude chats only, for now."
-                     : "Chats run in this folder’s sbx sandbox, which sees only its mounts.")
+                Text("New chats start")
+                Text((controller.opensIn == .mac
+                      ? "As you, with no sandbox: they can open and change anything you can. Needs Node.js. Claude chats only, for now. "
+                      : "In this folder’s sbx sandbox, which sees only its mounts. ")
+                     + "With a chat selected, a new one starts where it runs. Add Account, at the foot of the sidebar, adds another account or place.")
             }
             .accessibilityIdentifier("general-agents-run")
             }

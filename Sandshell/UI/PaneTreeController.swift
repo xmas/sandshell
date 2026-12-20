@@ -8,9 +8,11 @@ extension NSPasteboard.PasteboardType {
 
 /// The window's detail area as a tree of split panes. Each leaf is a
 /// `TerminalStackController` showing one session from the shared
-/// `SessionSurfaces` (or nothing yet); splits are native NSSplitViews
-/// (draggable dividers), nested either way. Files is never a pane — it's the
-/// window's trailing sidebar. The focused pane follows the sidebar selection;
+/// `SessionSurfaces` (or nothing yet), or one of its apps (a canvas, a
+/// browser); splits are native NSSplitViews (draggable dividers), nested
+/// either way. Each pane is a card on the desk (`DeskView`), which shows
+/// between and around them; the one an agent is using has a light behind it.
+/// Files is never a pane — it's the window's trailing sidebar. The focused pane follows the sidebar selection;
 /// the layout (structure, sessions, divider fractions) is saved per window.
 @MainActor
 final class PaneTreeController: NSViewController, NSSplitViewDelegate {
@@ -42,6 +44,8 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     /// The sidebar is hidden: the top-left strip makes room for the traffic
     /// lights and carries the sidebar's toggle.
     var sidebarHidden = false { didSet { if sidebarHidden != oldValue { updateWindowCorners() } } }
+    /// The slim rail shows in its place (`RailHostController`).
+    var railShown = false { didSet { if railShown != oldValue { updateWindowCorners() } } }
     /// Files shows: the top-right strip's toggle is pressed.
     var filesShown = false { didSet { if filesShown != oldValue { updateWindowCorners() } } }
 
@@ -66,8 +70,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     /// The layout's defaults key for window `instanceIndex` on `root`: each
     /// window on a folder keeps its own (index 0 the legacy per-folder key).
     nonisolated static func layoutKey(root: URL, instanceIndex: Int) -> String {
-        let path = root.standardizedFileURL.path
-        return "paneLayout:" + (instanceIndex == 0 ? path : "\(path)#\(instanceIndex)")
+        "paneLayout:" + MainWindowController.windowName(root.standardizedFileURL.path, instanceIndex: instanceIndex)
     }
 
     init(controller: WorkspaceController, instanceIndex: Int = 0, restoresLayout: Bool = true) {
@@ -88,8 +91,14 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         container.onDrop = { [weak self] info in self?.performDrop(info) ?? false }
         container.registerForDraggedTypes([.sandshellSession])
         dropOverlay.isHidden = true
-        container.onLayout = { [weak self] in self?.updatePairsSoon() }
-        seamHost.autoresizingMask = [.width, .height]
+        container.onLayout = { [weak self] in
+            self?.placeCards()
+            self?.updateDeskSoon()
+        }
+        deskView.frame = container.bounds
+        deskView.autoresizingMask = [.width, .height]
+        deskView.ground.colors = controller.desk
+        if deskHost == nil { container.addSubview(deskView) }
         view = container
 
         surfaces.paneShowing = { [weak self] id in self?.panes.first { $0.shownSession == id } }
@@ -102,6 +111,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         surfaces.onChatAgentExit = { [weak self] id in
             self?.panes.first { $0.shownSession == id }?.chatAgentExited(id)
         }
+        surfaces.onChatSettled = { [weak self] id in self?.adoptDrawnBoards(of: id) }
         root = (restoresLayout ? restoreLayout() : nil) ?? Node(.leaf(makePane()))
         // Focus the pane holding the selected session, if the layout has it.
         if case .session(let id)? = controller.selection, let holder = panes.first(where: { $0.shownSession == id }) {
@@ -111,19 +121,29 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             // The sidebar selects what the restored pane shows (not something off screen).
             if let id = focused.shownSession { controller.selection = .session(id) }
         }
+        // Which app was the large one isn't saved; where it was is.
+        if arrangement?.layout == .focus, let id = panes.first(where: { $0.shownSession != nil })?.shownSession {
+            largeApp = apps(of: id).first
+        }
         rebuild()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         controller.$selection.sink { [weak self] sel in self?.selectionChanged(sel) }.store(in: &cancellables)
-        // A board put away (here or in another window), a color picked: panes follow.
+        // A canvas ticked, closed or put away (here or in another window), a color picked: panes follow.
         controller.$revision.dropFirst().sink { [weak self] _ in
-            self?.closeHiddenBoards()
-            self?.updatePairs()
+            self?.syncCanvases()
+            self?.updateDesk()
         }.store(in: &cancellables)
-        controller.$drawingSessions.dropFirst().removeDuplicates().sink { [weak self] _ in self?.updatePairs() }
+        syncCanvases()
+        // The light follows the work: a canvas being drawn, a browser being used.
+        controller.$drawingCanvases.dropFirst().removeDuplicates().sink { [weak self] _ in self?.updateDesk() }
             .store(in: &cancellables)
+        controller.$browsers.dropFirst().removeDuplicates().sink { [weak self] _ in self?.updateDesk() }
+            .store(in: &cancellables)
+        controller.theme.$colors.dropFirst().sink { [weak self] _ in self?.updateDesk() }.store(in: &cancellables)
+        controller.$rootProfile.dropFirst().sink { [weak self] _ in self?.updateDesk() }.store(in: &cancellables)
         // Clicking anywhere in a pane focuses it.
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, let window = self.view.window, event.window === window else { return event }
@@ -154,10 +174,20 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         }
         pane.onClosePane = { [weak self, weak pane] in if let pane { self?.closeFromUser(pane) } }
         pane.onToggleBoard = { [weak self] id in self?.toggleBoard(ofSession: id) }
-        pane.onShowArtboard = { [weak self] folder, artboard in self?.showArtboard(folder, artboard) }
+        pane.onShowArtboard = { [weak self, weak pane] folder, artboard in
+            self?.showArtboard(folder, artboard, from: pane?.shownSession)
+        }
         pane.onToggleSidebar = { [weak self] in self?.onToggleSidebar?() }
         pane.onToggleFiles = { [weak self] in self?.onToggleFiles?() }
-        pane.onShowBoard = { [weak self] id in self?.openBoard(ofSession: id) }
+        pane.onToggleApps = { [weak self] id in self?.toggleApps(of: id) }
+        pane.onCanvasPage = { [weak self, weak pane] old in
+            if let self, let pane { self.canvasMoved(pane, from: old) }
+        }
+        pane.layoutItems = { [weak self, weak pane] in
+            guard let self, let pane else { return [] }
+            if let owner = pane.boardOwner { return self.layoutMenuItems(ofSession: owner, app: pane) }
+            return pane.shownSession.map { self.layoutMenuItems(ofSession: $0) } ?? []
+        }
         pane.newSessionMenu = { [weak self] in self?.newSessionMenu?() }
         pane.onSplit = { [weak self, weak pane] edge in
             if let self, let pane { self.split(pane, edge: edge, showing: nil) }
@@ -174,7 +204,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             // A board's file (the agent says where it put the board): the board,
             // beside the chat.
             if let board = CanvasBoard.folder(containing: url, root: self.controller.rootURL) {
-                return self.openBoard(board, beside: pane)
+                return self.showArtboard(board, nil, from: pane.shownSession)
             }
             if url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
                 return NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -186,11 +216,14 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         return pane
     }
 
-    /// Focus `pane`: it gets the focus ring, and the sidebar/toolbar follow it.
+    /// Focus `pane`: the sidebar and the window's title follow it.
     func focus(_ pane: TerminalStackController) {
+        defer { updateDesk() }
         focused = pane
         for p in panes { p.isFocused = p === pane }
-        if let id = pane.shownSession {
+        // A canvas is its chat's: the sidebar stays on the chat (its rows are there).
+        // (One just deleted, whose panes are still closing, is nobody's.)
+        if let id = (pane.shownSession ?? pane.boardOwner).flatMap({ controller.session(id: $0)?.id }) {
             if controller.selection != .session(id) { controller.selection = .session(id) }
         } else if controller.selection != nil {
             controller.selection = nil
@@ -270,28 +303,37 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         }
     }
 
-    /// Sidebar selection → the focused pane, unless another pane already shows it.
+    /// Sidebar selection → the focused pane, unless another pane already shows
+    /// it. From a canvas, the pane of the chat it's beside: the canvases are
+    /// swapped for the new chat's (`syncCanvases`).
     private func selectionChanged(_ selection: SidebarSelection?) {
         guard focused != nil else { return }
         guard case .session(let id)? = selection else {
             return   // deselecting keeps panes' content
         }
+        if focused.boardOwner == id { return }   // one of its canvases has the focus
         if let other = panes.first(where: { $0.shownSession == id }) {
             if other !== focused { focus(other) }
             return
         }
+        if let owner = focused.boardOwner, let chat = panes.first(where: { $0.shownSession == owner }) {
+            focused = chat
+            for p in panes { p.isFocused = p === chat }
+        }
         focused.show(id)
         focused.reemitChrome()
-        showBoardBeside(id)
-        updatePairs()
+        syncCanvases()
+        updateDesk()
         scheduleSave()
     }
 
-    /// A board's notes to its design session, queued behind any running turn,
-    /// shown or not (one not started yet takes them when it does); else to a
-    /// chat showing here.
+    /// A board's notes to the chat it's beside (else the one that drew it),
+    /// queued behind any running turn, shown or not (one not started yet takes
+    /// them when it does); else to a chat showing here.
     func sendNotes(_ text: String, attachments: [ChatAttachment], board: URL) -> Bool {
-        guard let id = controller.designSession(forBoard: board) else {
+        let beside = (focused.map { [$0] } ?? []) + panes
+        guard let id = beside.first(where: { $0.shownBoard?.standardizedFileURL == board.standardizedFileURL && $0.boardOwner != nil })?
+            .boardOwner ?? controller.designSession(forBoard: board) else {
             return chatPane(forBoard: board)?.sendToChat(text, attachments: attachments) ?? false
         }
         if let chat = surfaces.chats[id] {
@@ -303,23 +345,11 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         return true
     }
 
-    /// The pane whose chat a board's notes go to: the board's own design
-    /// session, else the focused chat, else any chat showing.
+    /// The pane whose chat a board's notes go to: the board's own chat, else
+    /// the focused chat, else any chat showing.
     func chatPane(forBoard folder: URL) -> TerminalStackController? {
-        let chats = panes.filter(\.showsChat)
-        return chats.first { pane in
-            pane.shownSession.flatMap(controller.session(id:)).flatMap(controller.boardFolder(of:))?
-                .standardizedFileURL == folder.standardizedFileURL
-        } ?? chats.first { $0 === focused } ?? chats.first
-    }
-
-    /// A design session's board, in a pane beside it (unless one shows it).
-    private func showBoardBeside(_ id: UUID) {
-        guard let session = controller.session(id: id), !session.boardHidden, let folder = controller.boardFolder(of: session),
-              !panes.contains(where: { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }),
-              let chatPane = focused else { return }
-        openBoard(folder, beside: chatPane)
-        focus(chatPane)
+        let chats = panes.filter(\.showsChat), owner = controller.designSession(forBoard: folder)
+        return chats.first { owner != nil && $0.shownSession == owner } ?? chats.first { $0 === focused } ?? chats.first
     }
 
     // MARK: Splitting
@@ -359,6 +389,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             newPane.show(nil)
         }
         focus(newPane)
+        syncCanvases()
         // Keys that were in the panes go with the ring: to the session it
         // shows (an empty pane has nothing to take them yet).
         if keys != nil { giveKeyboard(to: newPane) }
@@ -367,20 +398,14 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
 
     /// Close a pane (its session keeps running and can be shown again).
     func close(_ pane: TerminalStackController) {
-        guard panes.count > 1, let leaf = node(for: pane), let parent = leaf.parent,
-              case .split(let axis, var kids) = parent.kind else { return }
+        guard panes.count > 1, let leaf = node(for: pane), let parent = leaf.parent else { return }
         let keys = keysInPanes()   // (before the pane's view, which may hold them, goes)
         pane.paneClosed()
-        kids.removeAll { $0 === leaf }
-        if kids.count == 1 {
-            let only = kids[0]
-            parent.kind = only.kind
-            parent.fractions = only.fractions
-            for c in parent.children { c.parent = parent }
-        } else {
-            parent.kind = .split(axis, kids)
-            parent.fractions = []
-        }
+        // A canvas's width goes to what it was beside: the chat and the other
+        // canvases keep theirs. Any other pane's is shared out again.
+        let sharesOut = pane.boardOwner == nil && parent.children.count > 2
+        takeOut(leaf)
+        if sharesOut { parent.fractions = [] }
         pane.view.removeFromSuperview()
         pane.removeFromParent()
         rebuild(restoringKeys: false)
@@ -420,28 +445,36 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     /// caller hands them on itself. Returns where they were (`keysInPanes`).
     @discardableResult
     private func rebuild(restoringKeys: Bool = true) -> NSResponder? {
+        if holdsRebuilds {
+            // The tree's links only: the views follow once, after the last change.
+            rebuildHeld = true
+            applyingFractions = true
+            link(root)
+            return nil
+        }
         let keys = keysInPanes()
         // Building splits fires divider-tagged resizes from AppKit's own layout;
         // ignore them until our positions are applied.
         applyingFractions = true
-        view.subviews.filter { $0 !== dropOverlay && $0 !== seamHost }.forEach { $0.removeFromSuperview() }
+        view.subviews.filter { $0 !== dropOverlay && $0 !== deskView }.forEach { $0.removeFromSuperview() }
         let top = build(root)
         top.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(top, positioned: .below, relativeTo: dropOverlay.superview === view ? dropOverlay : nil)
         if dropOverlay.superview !== view { view.addSubview(dropOverlay) }
-        // The seams sit over the panes, under a drop's highlight.
-        seamHost.frame = view.bounds
-        view.addSubview(seamHost, positioned: .below, relativeTo: dropOverlay)
+        view.addSubview(top, positioned: .below, relativeTo: dropOverlay)
+        // The cards: in from the desk's edges. (A split's dividers are the desk between them.)
+        let cardsTop = top.topAnchor.constraint(equalTo: view.topAnchor, constant: cardsTopInset)
+        self.cardsTop = cardsTop
+        let cardsTrailing = top.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -cardsTrailingInset)
+        self.cardsTrailing = cardsTrailing
         NSLayoutConstraint.activate([
-            // To the window's top: the panes' strips are its title bar.
-            top.topAnchor.constraint(equalTo: view.topAnchor),
-            top.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            top.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            top.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            cardsTop,
+            top.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DeskView.gap),
+            top.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: DeskView.gap),
+            cardsTrailing,
         ])
         let many = panes.count > 1
         for p in panes {
-            p.showsFocusRing = many
+            p.hasNeighbors = many
             p.isFocused = p === focused
         }
         updateWindowCorners()
@@ -449,15 +482,24 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         // Divider positions need the splits' real sizes: apply them after
         // this layout pass (positions computed from zero would clamp to the minimum).
         view.layoutSubtreeIfNeeded()
+        // On screen already: at once, so the cards never show at AppKit's own sizes.
+        if view.window != nil { applyFractions(root) }
         Task { [weak self] in
             guard let self else { return }
             self.view.layoutSubtreeIfNeeded()
             self.applyFractions(self.root)
             self.applyingFractions = false
             self.panes.forEach { $0.redrawSurface() }
-            self.updatePairs()
+            self.updateDesk()
         }
         return keys
+    }
+
+    /// Several changes in a row (`syncCanvases`): the views are built once.
+    private var holdsRebuilds = false
+    private var rebuildHeld = false
+    private func link(_ node: Node) {
+        for kid in node.children { kid.parent = node; link(kid) }
     }
 
     /// The panes at the window's top corners: the top-left one's strip makes
@@ -465,6 +507,8 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     /// the Files toggle.
     private func updateWindowCorners() {
         guard let root else { return }
+        cardsTop?.constant = cardsTopInset
+        cardsTrailing?.constant = -cardsTrailingInset
         func corner(_ node: Node, trailing: Bool) -> TerminalStackController? {
             switch node.kind {
             case .leaf(let pane): return pane
@@ -476,9 +520,22 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         }
         let leading = corner(root, trailing: false), trailing = corner(root, trailing: true)
         for p in panes {
-            p.setWindowCorners(leading: p === leading && sidebarHidden, trailing: p === trailing, filesShown: filesShown)
+            p.setWindowCorners(leading: p === leading && sidebarHidden, besideRail: railShown, trailing: p === trailing && showsFilesToggle, filesShown: filesShown)
         }
     }
+
+    /// Files' row is under the open chat in the sidebar: with no sidebar, or
+    /// no chat open, the top-right strip has its toggle.
+    private var showsFilesToggle: Bool { sidebarHidden || !panes.contains { $0.shownSession != nil } }
+
+    /// The top card's distance from the window's top. With nothing beside the
+    /// desk (no sidebar, no rail) the traffic lights are on that card: its
+    /// title bar comes up to them.
+    private var cardsTopInset: CGFloat { sidebarHidden && !railShown ? 3 : DeskView.gap }
+    private var cardsTop: NSLayoutConstraint?
+    /// Beside Files, the split's 1 pt divider is part of the gap.
+    private var cardsTrailingInset: CGFloat { filesShown && deskHost != nil ? DeskView.gap - 1 : DeskView.gap }
+    private var cardsTrailing: NSLayoutConstraint?
 
     /// Set while we position dividers ourselves (don't record those as user moves).
     private var applyingFractions = false
@@ -513,7 +570,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             : Array(repeating: 1 / CGFloat(kids.count), count: kids.count)
         var position: CGFloat = 0
         for i in 0..<(kids.count - 1) {
-            position += available * shares[i]
+            position = (position + available * shares[i]).rounded()   // (whole points: crisp edges, even gaps)
             split.setPosition(position, ofDividerAt: i)
             position += split.dividerThickness
         }
@@ -523,6 +580,8 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     private func splitView(for node: Node) -> PaneSplitView? {
         func find(_ v: NSView) -> PaneSplitView? {
             if let s = v as? PaneSplitView, s.node === node { return s }
+            // (Only through the splits: a pane's own views hold none.)
+            guard v === view || v is PaneSplitView else { return nil }
             for sub in v.subviews { if let s = find(sub) { return s } }
             return nil
         }
@@ -549,12 +608,19 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         let minimum: CGFloat = splitView.isVertical ? 280 : 160
         let next = splitView.arrangedSubviews[index + 1].frame
         let end = splitView.isVertical ? next.maxX : next.maxY
-        return min(proposed, end - minimum)
+        return min(proposed, end - minimum - splitView.dividerThickness)
+    }
+
+    /// Grabbed anywhere in the gap, and a little into the cards beside it.
+    func splitView(_ splitView: NSSplitView, effectiveRect proposed: NSRect, forDrawnRect drawn: NSRect,
+                   ofDividerAt index: Int) -> NSRect {
+        drawn.insetBy(dx: splitView.isVertical ? -DeskView.grabMargin : 0, dy: splitView.isVertical ? 0 : -DeskView.grabMargin)
     }
 
     /// Remember divider positions as fractions (survive window resizes, relaunch).
     func splitViewDidResizeSubviews(_ notification: Notification) {
-        updatePairsSoon()   // a seam moves with its divider
+        placeCards()   // their soft edges move with them
+        updateDeskSoon()
         // Only real divider drags (AppKit tags them with the divider index) —
         // not the resizes from building splits or our own positioning.
         guard !applyingFractions, notification.userInfo?["NSSplitViewDividerIndex"] != nil,
@@ -605,6 +671,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             panes.filter { $0 !== pane && $0.shownSession == id }.forEach { $0.show(nil) }
             pane.show(id)
             focus(pane)
+            syncCanvases()
             scheduleSave()
         }
         return true
@@ -622,11 +689,14 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             self.saveTask = nil
             @MainActor func encode(_ n: Node) -> Saved {
                 switch n.kind {
-                case .leaf(let p): Saved(session: p.shownSession, board: p.shownBoard.map(self.relativeBoardPath))
+                case .leaf(let p): Saved(session: p.shownSession, board: p.shownBoard.map(self.relativeBoardPath),
+                                         page: p.shownPage, owner: p.boardOwner, browser: p.shownBrowser)
                 case .split(let a, let kids): Saved(axis: a, children: kids.map(encode), fractions: n.fractions)
                 }
             }
-            if let data = try? JSONEncoder().encode(encode(self.root)) {
+            var saved = encode(self.root)
+            saved.arrangement = self.arrangement
+            if let data = try? JSONEncoder().encode(saved) {
                 UserDefaults.standard.set(data, forKey: self.layoutKey)
             }
         }
@@ -643,7 +713,8 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     private func restoreLayout() -> Node? {
         // An earlier build's Files panes are gone (Files is the sidebar now).
         guard let data = UserDefaults.standard.data(forKey: layoutKey),
-              let saved = (try? JSONDecoder().decode(Saved.self, from: data))?.withoutFiles() else { return nil }
+              let read = try? JSONDecoder().decode(Saved.self, from: data), let saved = read.withoutFiles() else { return nil }
+        arrangement = read.arrangement
         var seen: Set<UUID> = []
         @MainActor func decode(_ s: Saved) -> Node? {
             if let axis = s.axis, let kids = s.children?.compactMap(decode), !kids.isEmpty {
@@ -657,10 +728,15 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             // Restore only sessions that still exist, each in one pane.
             if let id = s.session, controller.session(id: id) != nil, seen.insert(id).inserted {
                 pane.show(id)
+            } else if let browser = s.browser {
+                // (Closed meanwhile, or put away: the pane goes, `syncCanvases`.)
+                if let owner = s.owner, saved.shows(owner) { pane.showBrowser(browser, for: owner) }
             } else if let board = s.board {
                 let folder = controller.rootURL.appending(path: board, directoryHint: .isDirectory)
                 if FileManager.default.fileExists(atPath: folder.appending(path: CanvasBoard.fileName).path(percentEncoded: false)) {
-                    pane.showBoard(folder)
+                    // (A layout from before canvases had owners: the board's own chat, if it's here too.)
+                    let owner = s.owner ?? controller.designSession(forBoard: folder)
+                    pane.showBoard(folder, page: s.page, for: owner.flatMap { saved.shows($0) ? $0 : nil })
                 }
             }
             return Node(.leaf(pane))
@@ -679,231 +755,519 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         return path.hasPrefix(base) ? String(path.dropFirst(base.count)) : path
     }
 
-    /// Show a board beside `pane` (to its right), or focus the pane showing it.
-    func openBoard(_ folder: URL, beside pane: TerminalStackController) {
-        if let holder = panes.first(where: { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }) {
-            return focus(holder)
+    /// The panes follow each chat on screen's open canvases: one that closed,
+    /// or whose chat isn't showing any more, goes; one that isn't up yet opens
+    /// beside its chat, in a pane a canvas just left if there is one (another
+    /// chat's canvases take the last chat's places, so nothing moves), else
+    /// where `placeApp` puts it. A canvas opened on its own, with no chat, stays.
+    private func syncCanvases() {
+        guard isViewLoaded, root != nil else { return }
+        guard !syncingCanvases else { return syncAgain = true }
+        syncingCanvases = true
+        // (Where the keys are, before any pane goes.)
+        let keys = keysInPanes()
+        holdsRebuilds = true
+        defer {
+            syncingCanvases = false
+            holdsRebuilds = false
+            if rebuildHeld {
+                rebuildHeld = false
+                rebuild(restoringKeys: false)
+                restoreKeys(keys)
+            }
         }
-        split(pane, edge: .trailing, showing: nil)
-        openBoard(folder)
+        var changed: Set<UUID> = []
+        repeat {
+            syncAgain = false
+            let chats = panes.compactMap(\.shownSession)
+            var spare = panes.filter { $0.boardOwner != nil }
+            var missing: [(chat: UUID, canvas: CanvasRef)] = []
+            for id in chats {
+                for canvas in controller.shownCanvases(of: id) {
+                    if let i = spare.firstIndex(where: { $0.boardOwner == id && $0.shownCanvas(in: controller)?.matches(canvas) == true }) {
+                        spare.remove(at: i)
+                    } else {
+                        missing.append((id, canvas))
+                    }
+                }
+            }
+            for (id, canvas) in missing {
+                let fill: (TerminalStackController) -> Void
+                if let browser = canvas.browser { fill = { $0.showBrowser(browser, for: id) } } else {
+                    guard let folder = controller.boardFolder(canvas.board) else { continue }
+                    fill = { $0.showBoard(folder, page: canvas.page, for: id) }
+                }
+                // Its own pane left over, or one of a chat no longer showing: never another shown chat's.
+                let free = spare.firstIndex { $0.boardOwner == id } ?? spare.firstIndex { pane in !chats.contains { $0 == pane.boardOwner } }
+                if let free {
+                    fill(spare.remove(at: free))
+                } else if let chat = panes.first(where: { $0.shownSession == id }) {
+                    placeApp(besideChat: chat, fill: fill)
+                    changed.insert(id)
+                }
+                scheduleSave()
+            }
+            for pane in spare {
+                let owner = pane.boardOwner
+                let next = panes.first { $0.shownSession == owner }   // the ring goes to its chat
+                if pane === focused, let next { focus(next) }
+                if let shown = owner.flatMap({ chats.contains($0) ? $0 : nil }) ?? chats.first { changed.insert(shown) }
+                if panes.count > 1 { close(pane) } else { pane.show(owner.flatMap { controller.session(id: $0) == nil ? nil : $0 }) }
+            }
+        } while syncAgain
+        // In the arrangement that was picked, whatever came or went.
+        if arrangement != nil {
+            for chat in panes where chat.shownSession.map(changed.contains) == true { arrange(chat) }
+        }
+        updateDeskSoon()
     }
 
-    /// A session's board, from its sidebar row or title strip: focused if it's
-    /// open, else beside the session, made the first time.
+    private var syncingCanvases = false
+    /// The open canvases changed while the panes were following them.
+    private var syncAgain = false
+
+    /// Where a chat's next app goes: the first beside the chat (which keeps
+    /// about a third), the second under that, then along the bottom row.
+    nonisolated enum AppSpot: Equatable { case besideChat, under, inRow }
+    nonisolated static func spot(forApp count: Int) -> AppSpot { count == 0 ? .besideChat : count == 1 ? .under : .inRow }
+
+    /// The shares of a chat and its apps, and of the first app and the ones under it.
+    private static let chatShares: [CGFloat] = [0.36, 0.64]
+    private static let stackShares: [CGFloat] = [0.55, 0.45]
+
+    /// A pane for a chat's next app. The focus and the keys stay where they are.
+    private func placeApp(besideChat chat: TerminalStackController, fill: (TerminalStackController) -> Void) {
+        let apps = panes.filter { $0.boardOwner == chat.shownSession }
+        guard let anchor = node(for: apps.last ?? chat) else { return }
+        let added = makePane(), new = Node(.leaf(added))
+        func split(_ leaf: Node, _ axis: Axis, _ shares: [CGFloat]) {
+            guard let pane = leaf.pane else { return }
+            leaf.kind = .split(axis, [Node(.leaf(pane)), new])   // (in place: keeps its parent link)
+            for kid in leaf.children { kid.parent = leaf }
+            leaf.fractions = shares
+        }
+        switch Self.spot(forApp: apps.count) {
+        case .besideChat: split(anchor, .horizontal, Self.chatShares)
+        case .under: split(anchor, .vertical, Self.stackShares)
+        case .inRow:
+            // The row the last one is in, unless that's the chat's own.
+            if let row = anchor.parent, case .split(.horizontal, var kids) = row.kind, !kids.contains(where: { $0.pane === chat }),
+               let i = kids.firstIndex(where: { $0 === anchor }) {
+                kids.insert(new, at: i + 1)
+                new.parent = row
+                row.kind = .split(.horizontal, kids)
+                row.fractions = []   // shared out again
+            } else {
+                split(anchor, .horizontal, [])
+            }
+        }
+        fill(added)
+        rebuild()
+    }
+
+    // MARK: Layouts
+
+    /// How a chat and its apps are arranged, once picked (nil: each new app
+    /// goes where `spot` puts it). It holds as apps come and go.
+    private(set) var arrangement: DeskArrangement?
+    /// The app that's the large one, in a layout with one.
+    private weak var largeApp: TerminalStackController?
+
+    /// A chat's apps, in the order a layout places them: the large one first.
+    private func apps(of id: UUID) -> [TerminalStackController] {
+        var apps = panes.filter { $0.boardOwner == id }
+        if arrangement?.layout == .focus, apps.count > 1 {
+            // (A layout just restored: the large one is on the side away from the chat.)
+            let large = apps.firstIndex { $0 === largeApp } ?? (arrangement?.chatTrailing == true ? 0 : apps.count - 1)
+            apps.insert(apps.remove(at: large), at: 0)
+        }
+        return apps
+    }
+
+    /// Arrange a chat and its apps this way, from now on. `large`: the app to give the most room.
+    func arrange(ofSession id: UUID, as new: DeskArrangement, large: TerminalStackController? = nil) {
+        guard let chat = panes.first(where: { $0.shownSession == id }) else { return }
+        var apps = apps(of: id)
+        if let large, let i = apps.firstIndex(where: { $0 === large }) { apps.insert(apps.remove(at: i), at: 0) }
+        arrangement = new
+        arrange(chat, with: apps)
+    }
+
+    private func arrange(_ chat: TerminalStackController, with ordered: [TerminalStackController]? = nil) {
+        guard let arrangement, let id = chat.shownSession else { return }
+        let cards = [chat] + (ordered ?? apps(of: id))
+        guard let shape = arrangement.shape(apps: cards.count - 1) else { return }
+        largeApp = arrangement.layout == .focus ? cards[1] : nil
+        // The apps come out of the tree; the chat's place becomes all of them.
+        for app in cards.dropFirst() { node(for: app).map(takeOut) }
+        guard let place = node(for: chat) else { return }
+        func built(_ shape: DeskShape) -> Node {
+            switch shape {
+            case .card(let i): return Node(.leaf(cards[i]))
+            case .split(let axis, let kids, let shares):
+                let node = Node(.split(axis, kids.map(built)))
+                node.fractions = shares
+                return node
+            }
+        }
+        let made = built(shape)
+        place.kind = made.kind
+        place.fractions = made.fractions
+        rebuild()   // (sets the parents)
+        scheduleSave()
+    }
+
+    /// Two cards trade places.
+    private func swap(_ a: TerminalStackController, _ b: TerminalStackController) {
+        guard let one = node(for: a), let two = node(for: b) else { return }
+        (one.kind, two.kind) = (.leaf(b), .leaf(a))
+        if largeApp === a { largeApp = b } else if largeApp === b { largeApp = a }
+        rebuild()
+        scheduleSave()
+    }
+
+    /// A leaf leaves the tree: its neighbor gets its share, and a split left
+    /// with one child is that child.
+    private func takeOut(_ leaf: Node) {
+        guard let parent = leaf.parent, case .split(let axis, var kids) = parent.kind,
+              let i = kids.firstIndex(where: { $0 === leaf }) else { return }
+        var shares = parent.fractions.count == kids.count ? parent.fractions : Array(repeating: 1 / CGFloat(kids.count), count: kids.count)
+        kids.remove(at: i)
+        let share = shares.remove(at: i)
+        if kids.count == 1 {
+            parent.kind = kids[0].kind
+            parent.fractions = kids[0].fractions
+            for kid in parent.children { kid.parent = parent }
+        } else {
+            shares[max(i - 1, 0)] += share
+            parent.kind = .split(axis, kids)
+            parent.fractions = shares
+        }
+    }
+
+    /// The layouts for a chat and its apps, from the map on an app's title bar
+    /// or row (`app`: which one), or the chat's ⋯. Empty with no apps up.
+    func layoutMenuItems(ofSession id: UUID, app: TerminalStackController? = nil) -> [NSMenuItem] {
+        let apps = apps(of: id), layouts = DeskLayout.available(apps: apps.count)
+        guard !layouts.isEmpty else { return [] }
+        let now = arrangement ?? DeskArrangement(layout: .stack)
+        // "Large" is this app's, or the one that has it.
+        let large = app ?? apps[0]
+        // Each one's map, with the card this is filled in (no app: the chat).
+        let card = app.flatMap { app in apps.firstIndex { $0 === app } }.map { $0 + 1 } ?? 0
+        func map(_ arrangement: DeskArrangement) -> NSImage? {
+            let filled = arrangement.layout == .focus && app != nil ? 1 : card
+            return arrangement.shape(apps: apps.count).map { DeskMap.image(of: $0.frames, filled: filled) }
+        }
+        var items = layouts.map { layout in
+            let new = DeskArrangement(layout: layout, chatTrailing: now.chatTrailing)
+            let item = NSMenuItem(layout.title(apps: apps.count, large: large.cardName)) { [weak self, weak large] in
+                self?.arrange(ofSession: id, as: new, large: layout == .focus ? large : nil)
+            }
+            item.state = layout == now.layout && (layout != .focus || large === apps[0]) ? .on : .off
+            return item.showingImage(map(new))
+        }
+        items.append(.separator())
+        let side = NSMenuItem("Chat on the Right") { [weak self] in
+            self?.arrange(ofSession: id, as: DeskArrangement(layout: now.layout, chatTrailing: !now.chatTrailing))
+        }
+        side.state = now.chatTrailing ? .on : .off
+        if now.hasSides { items.append(side.showingImage(map(DeskArrangement(layout: now.layout, chatTrailing: true)))) }
+        if let app {
+            items += apps.filter { $0 !== app }.map { other in
+                NSMenuItem("Swap with “\(other.cardName)”", symbol: "arrow.left.arrow.right") { [weak self, weak app, weak other] in
+                    if let app, let other { self?.swap(app, other) }
+                }.showingImage()
+            }
+        }
+        if items.last?.isSeparatorItem == true { items.removeLast() }
+        return items
+    }
+
+    /// The same, for an app's row in the sidebar.
+    func layoutMenuItems(for canvas: CanvasRef, of id: UUID) -> [NSMenuItem] {
+        layoutMenuItems(ofSession: id, app: pane(showing: canvas, of: id))
+    }
+
+    private func pane(showing canvas: CanvasRef, of id: UUID) -> TerminalStackController? {
+        panes.first { $0.boardOwner == id && $0.shownCanvas(in: controller)?.matches(canvas) == true }
+    }
+
+    /// A canvas went to another page itself (⌥⌘], a link in it, its page
+    /// gone): its chat has that one open now.
+    private func canvasMoved(_ pane: TerminalStackController, from old: CanvasRef) {
+        if let id = pane.boardOwner, let now = pane.shownCanvas(in: controller), now != old {
+            controller.replaceCanvas(old, with: now, in: id)
+        }
+        scheduleSave()
+    }
+
+    /// A chat's canvas, from its row under it: the only one beside it
+    /// (`alone`), or with the ones open. The chat comes up if it isn't showing.
+    func showCanvas(_ canvas: CanvasRef, of id: UUID, alone: Bool) {
+        controller.openCanvas(canvas, in: id, alone: alone)
+        if !panes.contains(where: { $0.shownSession == id }) { controller.selection = .session(id) }
+    }
+
+    /// An app's row or tile clicked: it comes up beside its chat, or takes the
+    /// focus if it's there. `alone` (⌥): the others go.
+    func pickApp(_ canvas: CanvasRef, of id: UUID, alone: Bool) {
+        if !alone, focusApp(canvas, of: id) { return }
+        showCanvas(canvas, of: id, alone: alone)
+    }
+
+    /// A chat's canvases, from its title strip or row: the ones it had open,
+    /// made the first time.
     func openBoard(ofSession id: UUID) {
-        guard let session = controller.session(id: id) else { return }
-        controller.setBoardHidden(id, false)
-        let existing = controller.boardFolder(of: session)
         // A chat that drew on a board of its own choosing (the canvas skill
-        // names one) gets that board, not a new empty one; also when the one
-        // it has is still empty (where that's shown, the drawn one is instead).
+        // names one) gets that board, not a new empty one.
         if let name = surfaces.chats[id]?.session.lastBoardName,
-           let drawn = ChatWebTranscript.board(named: name, root: controller.rootURL),
-           drawn.standardizedFileURL != existing?.standardizedFileURL,
-           existing.map(Self.isEmptyBoard) ?? true,
-           controller.adoptBoard(drawn, for: id) {
-            let path = controller.sandboxWorkdir(drawn.path(percentEncoded: false), agent: session.containerAgentKind)
-            surfaces.chats[id]?.session.noteBoard(path)
-            if let old = existing,
-               let holder = panes.first(where: { $0.shownBoard?.standardizedFileURL == old.standardizedFileURL }) {
-                holder.showBoard(drawn)
-                return focus(holder)
-            }
-            guard let pane = panes.first(where: { $0.shownSession == id }) else {
-                controller.selection = .session(id)
-                return
-            }
-            return openBoard(drawn, beside: pane)
+           let drawn = ChatWebTranscript.board(named: name, root: controller.rootURL) {
+            adopt(drawn, for: id)
         }
-        guard let folder = existing ?? controller.addBoard(to: id) else { return }
-        if existing == nil {
-            // A chat that's already running was told nothing at launch.
-            let path = controller.sandboxWorkdir(folder.path(percentEncoded: false), agent: session.containerAgentKind)
-            surfaces.chats[id]?.session.noteBoard(path)
+        guard let session = controller.session(id: id) else { return }
+        if controller.boardFolder(of: session) == nil {
+            guard let made = controller.addBoard(to: id) else { return }
+            tell(id, about: made)
         }
-        guard let pane = panes.first(where: { $0.shownSession == id }) else {
-            controller.selection = .session(id)   // shows it, with its board beside it
-            return
+        // (One whose board is gone, or none: its latest canvas.)
+        let canOpen = controller.session(id: id)?.openCanvases.contains { controller.boardFolder($0.board) != nil } ?? false
+        if !canOpen, let board = controller.session(id: id)?.boards.last(where: { controller.boardFolder($0) != nil }) {
+            // Beside a browser that's there; else on its own.
+            controller.openCanvas(CanvasRef(board: board), in: id, alone: !controller.shownCanvases(of: id).contains { $0.browser != nil })
         }
-        openBoard(folder, beside: pane)
+        controller.setBoardHidden(id, false)
+        if !panes.contains(where: { $0.shownSession == id }) { controller.selection = .session(id) }
     }
 
-    /// A board with nothing on it yet (or one that can't be read).
-    private static func isEmptyBoard(_ folder: URL) -> Bool {
-        guard case .success(let board) = CanvasBoard.load(folder: folder) else { return true }
-        return board.artboards.isEmpty
+    /// New Canvas: a blank one beside the chat and its others — the one it
+    /// closed with nothing on it yet, else a new one.
+    func newCanvas(for id: UUID) {
+        let closed = controller.blankBoard(of: id).flatMap { blank in
+            controller.shownCanvases(of: id).contains { $0.board == controller.relativeBoard(blank) } ? nil : blank
+        }
+        guard let blank = closed ?? controller.addBoard(to: id, besidesBlank: true) else { return }
+        tell(id, about: blank)
+        pickApp(CanvasRef(board: controller.relativeBoard(blank)), of: id, alone: false)
     }
 
-    /// View ▸ Open Board: beside a session, which it would otherwise replace.
+    /// A chat that's already running was told nothing at launch.
+    private func tell(_ id: UUID, about board: URL) {
+        guard let session = controller.session(id: id) else { return }
+        let path = board.path(percentEncoded: false)
+        surfaces.chats[id]?.session.noteBoard(
+            controller.runsOnMac(session) ? path : controller.sandboxWorkdir(path, agent: session.containerAgentKind))
+    }
+
+    /// Make a board a chat drew on, or links to, one of its own: its canvases
+    /// are rows under it, and show as a pair with it. Never another chat's.
+    /// Not `telling`: the agent drew it itself, and nothing opens for it.
+    private func adopt(_ board: URL, for id: UUID, telling: Bool = true) {
+        guard let session = controller.session(id: id), !session.boards.contains(controller.relativeBoard(board)),
+              controller.adoptBoard(board, for: id, quietly: !telling) else { return }
+        if telling { tell(id, about: board) }
+    }
+
+    /// The boards a chat's turn drew on are its own. None opens by itself: its row appears.
+    func adoptDrawnBoards(of id: UUID) {
+        for name in surfaces.chats[id]?.session.drawnBoardNames ?? [] {
+            if let board = ChatWebTranscript.board(named: name, root: controller.rootURL) { adopt(board, for: id, telling: false) }
+        }
+    }
+
+    /// View ▸ Open Canvas: beside the chat you're in (a guest there until the
+    /// chat draws on it); with no chat, on its own.
     func presentBoard(_ folder: URL) {
-        if focused.shownSession != nil { openBoard(folder, beside: focused) } else { openBoard(folder) }
+        if let id = focused.shownSession ?? focused.boardOwner { showBoard(folder, nil, in: id) } else { openBoard(folder) }
     }
 
-    /// Show a board: focus the pane already showing it, else in the focused
-    /// pane. A design's board shown is no longer put away.
+    /// Show a board on its own: the pane already showing it, else the focused one.
     func openBoard(_ folder: URL) {
-        if let id = controller.designSession(forBoard: folder) { controller.setBoardHidden(id, false) }
         if let holder = panes.first(where: { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }) {
             return focus(holder)
         }
         focused.showBoard(folder)
         focused.reemitChrome()
-        updatePairs()
+        syncCanvases()
+        updateDesk()
         scheduleSave()
     }
 
-    // MARK: Design pairs
+    // MARK: The desk
 
-    /// A design session's chat beside its own board: one band over both
-    /// strips, a knob on their seam (`DesignSeamView`).
-    struct DesignPair {
-        let session: UUID
-        let chat: TerminalStackController
-        let board: TerminalStackController
-        let color: NSColor
-    }
-
-    private let seamHost = SeamHostView()
-    private var seams: [UUID: DesignSeamView] = [:]
-
-    #if DEBUG
-    /// Self-test: each pair's seam, by session: whether it shows drawing.
-    var debugSeams: [UUID: Bool] { seams.mapValues(\.isDrawing) }
-    #endif
-
-    /// The design pairs on screen: a design session's pane and its board's,
-    /// side by side with their tops level (so their strips make one line).
-    func designPairs() -> [DesignPair] {
-        guard isViewLoaded, root != nil else { return [] }
-        return panes.compactMap { chat in
-            guard let id = chat.shownSession, let session = controller.session(id: id), let tint = session.designTint,
-                  let folder = controller.boardFolder(of: session),
-                  let board = panes.first(where: { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }),
-                  Self.seam(between: frame(of: chat), and: frame(of: board)) != nil else { return nil }
-            return DesignPair(session: id, chat: chat, board: board, color: tint.color)
+    /// The window's desk, behind its whole split (nil: one of these panes' own).
+    weak var deskHost: DeskSplitView? {
+        didSet {
+            deskView.removeFromSuperview()
+            updateWindowCorners()
+            updateDesk()
         }
     }
+    private let deskView = DeskView()
+    private var ground: DeskGround { deskHost?.ground ?? deskView.ground }
+
+    /// The cards where they are now: their soft edges follow at once as the
+    /// window or a divider moves.
+    func placeCards() {
+        guard isViewLoaded, root != nil else { return }
+        let desk: NSView = deskHost ?? deskView
+        ground.show(panes.filter { $0.view.window != nil || deskHost == nil }.map {
+            .init(id: ObjectIdentifier($0), frame: desk.convert($0.view.bounds, from: $0.view), inUse: $0.user != nil)
+        })
+    }
+    /// The cards moved, or the desk's color changed: Files, on the same desk,
+    /// and the sidebar's little maps follow.
+    var onDeskChange: (() -> Void)?
 
     private func frame(of pane: TerminalStackController) -> NSRect { pane.view.convert(pane.view.bounds, to: view) }
 
-    /// Where two panes meet side by side (x, and the span they share, top
-    /// down), or nil when they don't: not touching across a divider, or
-    /// their tops not level.
-    nonisolated static func seam(between a: NSRect, and b: NSRect) -> (x: CGFloat, top: CGFloat, bottom: CGFloat)? {
-        let (left, right) = a.minX <= b.minX ? (a, b) : (b, a)
-        let gap = right.minX - left.maxX
-        let top = min(a.maxY, b.maxY), bottom = max(a.minY, b.minY)
-        guard gap >= -0.5, gap <= 4, abs(a.maxY - b.maxY) < 1, top - bottom > 60 else { return nil }
-        return ((left.maxX + right.minX) / 2, top, bottom)
+    /// Where a chat's app is on the desk, as a share of it (0–1, from the
+    /// top left); nil: it isn't up.
+    func position(of canvas: CanvasRef, in id: UUID) -> CGRect? {
+        pane(showing: canvas, of: id).flatMap { position(ofCard: $0.view) }
     }
 
-    private var pairsUpdateQueued = false
+    /// Where a card is on the desk, Files' part of it included.
+    func position(ofCard card: NSView) -> CGRect? {
+        guard isViewLoaded, root != nil, card.window === view.window else { return nil }
+        var all = view.bounds
+        if filesShown, let deskHost { all.size.width = deskHost.bounds.maxX - deskHost.convert(all, from: view).minX }
+        guard all.width > 0, all.height > 0 else { return nil }
+        let f = view.convert(card.bounds, from: card)
+        return CGRect(x: f.minX / all.width, y: 1 - f.maxY / all.height, width: f.width / all.width, height: f.height / all.height)
+    }
 
-    /// `updatePairs` once the layout pass under way is done (frames settled,
+    /// Bring a chat's app that's on the desk into focus; false: it isn't up.
+    @discardableResult
+    func focusApp(_ canvas: CanvasRef, of id: UUID) -> Bool {
+        guard let pane = pane(showing: canvas, of: id) else { return false }
+        focus(pane)
+        return true
+    }
+
+    private var deskUpdateQueued = false
+
+    /// `updateDesk` once the layout pass under way is done (frames settled,
     /// and no view changes from inside it).
-    private func updatePairsSoon() {
-        guard !pairsUpdateQueued else { return }
-        pairsUpdateQueued = true
+    private func updateDeskSoon() {
+        guard !deskUpdateQueued else { return }
+        deskUpdateQueued = true
         DispatchQueue.main.async { [weak self] in
-            self?.pairsUpdateQueued = false
-            self?.updatePairs()
+            self?.deskUpdateQueued = false
+            self?.updateDesk()
         }
     }
 
-    /// Mark the pairs' panes, and put a seam where each pair meets.
-    func updatePairs() {
-        guard isViewLoaded, root != nil else { return }
-        let pairs = designPairs()
-        let paired = Set(pairs.flatMap { [ObjectIdentifier($0.chat), ObjectIdentifier($0.board)] })
-        for p in panes { p.isInDesignPair = paired.contains(ObjectIdentifier(p)) }
-        var sides: [ObjectIdentifier: PaneStripView.SeamSide] = [:]
-        for pair in pairs {
-            let chatFirst = frame(of: pair.chat).minX < frame(of: pair.board).minX
-            sides[ObjectIdentifier(pair.chat)] = chatFirst ? .trailing : .leading
-            sides[ObjectIdentifier(pair.board)] = chatFirst ? .leading : .trailing
-        }
-        for p in panes { p.seamSide = sides[ObjectIdentifier(p)] }
-        seamHost.frame = view.bounds
-        var kept = Set<UUID>()
-        for pair in pairs {
-            guard let at = Self.seam(between: frame(of: pair.chat), and: frame(of: pair.board)) else { continue }
-            kept.insert(pair.session)
-            let seam = seams[pair.session] ?? {
-                let v = DesignSeamView()
-                seamHost.addSubview(v)
-                seams[pair.session] = v
-                return v
-            }()
-            seam.frame = NSRect(x: (at.x - DesignSeamView.width / 2).rounded(), y: at.bottom,
-                                width: DesignSeamView.width, height: at.top - at.bottom)
-            seam.base = controller.theme.colors.stripPairShade(of: controller.theme.colors.stripFill)
-            seam.color = pair.color
-            seam.isDrawing = controller.drawingSessions.contains(pair.session)
-            seam.needsLayout = true
-        }
-        for (id, seam) in seams where !kept.contains(id) {
-            seam.removeFromSuperview()
-            seams[id] = nil
-        }
+    /// Whether panes would be left if this chat's, and its canvases', closed.
+    private func othersWouldStay(_ pane: TerminalStackController) -> Bool {
+        guard let id = pane.shownSession else { return false }
+        return panes.contains { $0 !== pane && $0.boardOwner != id }
     }
 
-    /// The composer's Design chip: the first time, a board of its own beside
-    /// the chat (the chat is told); after that, show the board, or put it away.
+    /// The panes as cards: the desk under them, the light behind the one an
+    /// agent is using, and each one's title bar.
+    func updateDesk() {
+        guard isViewLoaded, root != nil, focused != nil else { return }
+        let desk = controller.desk
+        ground.colors = desk
+        // With several chats up, the one you're in (or whose app you're in) stands out.
+        let chats = panes.filter { $0.shownSession != nil }, current = focused.shownSession ?? focused.boardOwner
+        for pane in panes {
+            pane.desk = desk
+            pane.othersWouldStay = othersWouldStay(pane)
+            pane.stepsBack = chats.count > 1 && pane.shownSession != nil && pane.shownSession != current
+            pane.updateUser()
+            // An app's little map (with no chat up, there's nothing to arrange).
+            pane.deskPosition = chats.contains { $0.shownSession == pane.boardOwner } ? position(ofCard: pane.view) : nil
+        }
+        if showsFilesToggle != filesToggleShown {
+            filesToggleShown = showsFilesToggle
+            updateWindowCorners()
+        }
+        placeCards()
+        onDeskChange?()
+    }
+    private var filesToggleShown: Bool?
+
+    #if DEBUG
+    /// Self-test: how strong the light behind a pane is (0: none).
+    func debugLight(_ pane: TerminalStackController) -> Float { ground.light(behind: ObjectIdentifier(pane)) }
+    /// Tests: each pane's frame on the desk.
+    func debugFrame(_ pane: TerminalStackController) -> NSRect { frame(of: pane) }
+    #endif
+
+    /// The strip's Design button: the first time, a board of its own beside
+    /// the chat (the chat is told); after that, its open canvases come and go
+    /// together.
     func toggleBoard(ofSession id: UUID) {
         guard let session = controller.session(id: id) else { return }
-        let shown = controller.boardFolder(of: session).map(isShowingBoard) ?? false
-        if session.isDesign, !session.boardHidden, shown {
-            controller.setBoardHidden(id, true)   // its panes close (`closeHiddenBoards`)
+        if session.isDesign, !session.boardHidden, panes.contains(where: { $0.boardOwner == id && $0.shownBoard != nil }) {
+            controller.setBoardHidden(id, true)   // their panes close (`syncCanvases`)
         } else {
             openBoard(ofSession: id)
         }
     }
 
-    private func isShowingBoard(_ folder: URL) -> Bool {
-        panes.contains { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }
-    }
-
-    /// Boards put away aren't shown: their panes close (the last pane shows
-    /// its chat instead).
-    private func closeHiddenBoards() {
-        for pane in panes {
-            guard let folder = pane.shownBoard, let id = controller.designSession(forBoard: folder),
-                  controller.session(id: id)?.boardHidden == true else { continue }
-            if panes.count > 1 { close(pane) } else { pane.show(id) }
+    /// Hide Apps / Show Apps: a chat's canvases and browsers go, or the same
+    /// ones come back.
+    func toggleApps(of id: UUID) {
+        guard controller.shownCanvases(of: id).isEmpty else { return controller.setBoardHidden(id, true) }
+        controller.setBoardHidden(id, false)
+        if !controller.shownCanvases(of: id).isEmpty {
+            if !panes.contains(where: { $0.shownSession == id }) { controller.selection = .session(id) }
+        } else if controller.session(id: id)?.isDesign == true {
+            openBoard(ofSession: id)
+        } else if let browser = controller.browsers[id]?.last {
+            showCanvas(browser.ref, of: id, alone: false)
         }
     }
 
-    /// Close from the strip's ✕ or ⌥⌘W. A design pair closes as one (with no
-    /// other pane to keep, its board is put away); a design's board closed on
-    /// its own is put away, so selecting its chat doesn't bring it back.
+    /// Close from the strip's ✕ or ⌥⌘W. A canvas closes alone (its row is
+    /// unticked). A chat's canvases go with it; with no other pane to keep,
+    /// they're put away and it stays.
     func closeFromUser(_ pane: TerminalStackController) {
-        if let pair = designPairs().first(where: { $0.chat === pane || $0.board === pane }) {
-            if panes.count > 2 {
-                close(pair.board)
-                close(pair.chat)
-            } else {
-                controller.setBoardHidden(pair.session, true)
-            }
-            return
+        if let id = pane.boardOwner, let canvas = pane.shownCanvas(in: controller) {
+            return controller.closeCanvas(canvas, in: id)   // its pane closes (`syncCanvases`)
         }
-        if let folder = pane.shownBoard, let id = controller.designSession(forBoard: folder) {
-            controller.setBoardHidden(id, true)
-            if !panes.contains(where: { $0 === pane }) { return }   // `closeHiddenBoards` closed it
+        if let id = pane.shownSession, panes.contains(where: { $0.boardOwner == id }) {
+            guard othersWouldStay(pane) else { return controller.setBoardHidden(id, true) }
+            close(pane)
+            return syncCanvases()
         }
         close(pane)
     }
 
-    /// A frame in a chat's artboard strip: its board, beside its chat, on that artboard.
-    func showArtboard(_ folder: URL, _ artboard: String?) {
-        if let id = controller.designSession(forBoard: folder) {
-            controller.setBoardHidden(id, false)
-            if let chat = panes.first(where: { $0.shownSession == id }) { openBoard(folder, beside: chat) } else { presentBoard(folder) }
-        } else {
+    /// A frame in a chat's artboard strip, or a canvas:// link in its replies:
+    /// the board beside the chat `chat`, on that artboard.
+    func showArtboard(_ folder: URL, _ artboard: String?, from chat: UUID? = nil) {
+        guard let id = chat ?? controller.designSession(forBoard: folder) else {
             presentBoard(folder)
+            if let artboard { panes.first { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }?.revealArtboard(artboard) }
+            return
         }
-        if let artboard, let holder = panes.first(where: { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL }) {
-            holder.revealArtboard(artboard)
+        adopt(folder, for: id)
+        showBoard(folder, artboard, in: id)
+    }
+
+    /// A board beside a chat, in place of a canvas open there (the same
+    /// board's, else the last): it never adds a column.
+    private func showBoard(_ folder: URL, _ artboard: String?, in id: UUID) {
+        let board = controller.relativeBoard(folder)
+        let page: String? = artboard.flatMap { artboard in
+            if case .success(let loaded) = CanvasBoard.load(folder: folder) { loaded.place(artboard)?.page } else { nil }
         }
+        let canvas = CanvasRef(board: board, page: page), open = controller.shownCanvases(of: id)
+        if !open.contains(where: { $0.matches(canvas) }) {
+            if let there = open.first(where: { $0.board == board }) ?? open.last(where: { $0.browser == nil }) {
+                controller.replaceCanvas(there, with: canvas, in: id)
+            } else {
+                controller.openCanvas(canvas, in: id, alone: open.isEmpty)
+            }
+        }
+        if !panes.contains(where: { $0.shownSession == id }) { controller.selection = .session(id) }
+        syncCanvases()
+        let holder = panes.first { $0.boardOwner == id && $0.shownCanvas(in: controller)?.matches(canvas) == true }
+        if let artboard { holder?.revealArtboard(artboard) } else if let holder { focus(holder) }
     }
 
     // MARK: Window API (forwarded to the focused pane)
@@ -926,6 +1290,11 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         (panes.first { $0.shownSession == id } ?? focused)?.dropFiles(urls, on: id)
     }
 
+    /// Files dragged over the window that would land in session `id`: its pane shows it.
+    func showFileDrop(_ shown: Bool, on id: UUID) {
+        (panes.first { $0.shownSession == id } ?? focused)?.showFileDrop(shown, for: id)
+    }
+
     /// "Change this" from a diff line in Files, to the session's agent.
     func askAgent(_ text: String, on id: UUID) {
         (panes.first { $0.shownSession == id } ?? focused)?.askAgent(text, on: id)
@@ -946,14 +1315,107 @@ extension PaneTreeController: NSToolbarItemValidation {
     var chatToggleTitle: String { toolbarPane?.chatToggleTitle ?? "Show as Chat" }
 }
 
-/// NSSplitView that knows its layout node.
+/// A way to arrange a chat and its apps on the desk.
+nonisolated enum DeskLayout: String, Codable, CaseIterable {
+    /// Beside the chat: the first app, the others in a row under it.
+    case stack
+    case columns
+    /// The apps in a row, the chat under them.
+    case chatBelow
+    /// The chat, the apps in a row under it.
+    case chatAbove
+    case grid
+    /// One app takes most of it, the rest in a column by the chat.
+    case focus
+
+    /// The ones that differ with so many apps up.
+    static func available(apps: Int) -> [DeskLayout] {
+        apps < 1 ? [] : apps < 3 ? [.stack, .columns, .chatBelow, .chatAbove, .focus] : allCases
+    }
+
+    func title(apps: Int, large: String) -> String {
+        switch self {
+        case .stack: apps == 1 ? "Beside the Chat" : "Stacked Beside the Chat"
+        case .columns: "Equal Columns"
+        case .chatBelow: "Above the Chat"
+        case .chatAbove: "Below the Chat"
+        case .grid: "Grid"
+        case .focus: "Large “\(large)”"
+        }
+    }
+}
+
+/// Cards as splits: 0 is the chat, 1… its apps. Shares empty: equal.
+nonisolated indirect enum DeskShape: Equatable {
+    case card(Int)
+    case split(PaneTreeController.Axis, [DeskShape], [CGFloat])
+
+    static func row(_ cards: [Int]) -> DeskShape {
+        cards.count == 1 ? .card(cards[0]) : .split(.horizontal, cards.map(DeskShape.card), [])
+    }
+
+    /// Each card's part of the desk (0–1, from the top left), the chat's first.
+    var frames: [CGRect] {
+        var found: [Int: CGRect] = [:]
+        func place(_ shape: DeskShape, in r: CGRect) {
+            switch shape {
+            case .card(let i): found[i] = r
+            case .split(let axis, let kids, let shares):
+                var at: CGFloat = 0
+                for (i, kid) in kids.enumerated() {
+                    let share = shares.isEmpty ? 1 / CGFloat(kids.count) : shares[i]
+                    place(kid, in: axis == .horizontal
+                        ? CGRect(x: r.minX + at * r.width, y: r.minY, width: share * r.width, height: r.height)
+                        : CGRect(x: r.minX, y: r.minY + at * r.height, width: r.width, height: share * r.height))
+                    at += share
+                }
+            }
+        }
+        place(self, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return found.sorted { $0.key < $1.key }.map(\.value)
+    }
+}
+
+nonisolated struct DeskArrangement: Codable, Equatable {
+    var layout: DeskLayout
+    var chatTrailing = false
+    /// Over or under its apps, the chat has no side.
+    var hasSides: Bool { layout != .chatBelow && layout != .chatAbove }
+
+    /// The chat and `apps` of them; nil: no apps. (A grid takes three.)
+    func shape(apps: Int) -> DeskShape? {
+        guard apps > 0 else { return nil }
+        let others = Array(1...apps)
+        func beside(_ chat: DeskShape, _ rest: DeskShape, _ share: CGFloat) -> DeskShape {
+            chatTrailing ? .split(.horizontal, [rest, chat], [1 - share, share]) : .split(.horizontal, [chat, rest], [share, 1 - share])
+        }
+        switch DeskLayout.available(apps: apps).contains(layout) ? layout : .stack {
+        case .stack:
+            return beside(.card(0), apps == 1 ? .card(1) : .split(.vertical, [.card(1), .row(Array(2...apps))], [0.55, 0.45]), 0.36)
+        case .columns: return .row(chatTrailing ? others + [0] : [0] + others)
+        case .chatBelow: return .split(.vertical, [.row(others), .card(0)], [0.62, 0.38])
+        case .chatAbove: return .split(.vertical, [.card(0), .row(others)], [0.38, 0.62])
+        case .grid:
+            let top = Array(1..<(apps + 2) / 2)
+            return .split(.vertical, [.row(chatTrailing ? top + [0] : [0] + top), .row(Array(((apps + 2) / 2)...apps))], [])
+        case .focus:
+            return beside(apps == 1 ? .card(0) : .split(.vertical, [.card(0)] + (2...apps).map(DeskShape.card), []), .card(1), 0.28)
+        }
+    }
+}
+
+/// NSSplitView that knows its layout node. Its dividers are the desk between
+/// the cards: nothing drawn, wide enough to drag anywhere.
 final class PaneSplitView: NSSplitView {
     weak var node: PaneTreeController.Node?
+    override var dividerThickness: CGFloat { DeskView.gap }
+    override var dividerColor: NSColor { .clear }
+    override func drawDivider(in rect: NSRect) {}
 }
 
 /// The detail area's root view: accepts sessions dragged from the sidebar.
 final class PaneDropContainer: NSView {
-    /// After each layout (the window resized): the seams follow.
+    /// After each layout (the window resized): the desk follows.
     var onLayout: (() -> Void)?
     override func layout() {
         super.layout()
@@ -1022,21 +1484,36 @@ struct SavedPaneLayout: Codable, Equatable {
     var session: UUID?
     /// A Canvas board's folder, relative to the workspace root.
     var board: String?
+    /// Its page, and the chat it's beside (nil: opened on its own, or saved
+    /// before canvases were a chat's).
+    var page: String?
+    var owner: UUID?
+    /// That chat's browser, and not a board.
+    var browser: UUID?
     /// A Files leaf an earlier build saved (Files was a pane then). Only read,
     /// to drop it: `withoutFiles`.
     var files: LegacyFilesLeaf?
+    /// How a chat and its apps are arranged (the whole layout's; nil: never picked).
+    var arrangement: DeskArrangement?
 
     struct LegacyFilesLeaf: Codable, Equatable {}
 
     init(axis: PaneTreeController.Axis? = nil, children: [SavedPaneLayout]? = nil, fractions: [CGFloat]? = nil,
-         session: UUID? = nil, board: String? = nil, files: LegacyFilesLeaf? = nil) {
+         session: UUID? = nil, board: String? = nil, page: String? = nil, owner: UUID? = nil, browser: UUID? = nil,
+         files: LegacyFilesLeaf? = nil) {
         self.axis = axis
         self.children = children
         self.fractions = fractions
         self.session = session
         self.board = board
+        self.page = page
+        self.owner = owner
+        self.browser = browser
         self.files = files
     }
+
+    /// Whether a pane in it shows this session.
+    func shows(_ id: UUID) -> Bool { session == id || children?.contains { $0.shows(id) } == true }
 
     /// The layout with its Files leaves gone: a split left with one child is
     /// that child, the survivors keep their shares (rescaled to fill). Nil when
@@ -1053,72 +1530,5 @@ struct SavedPaneLayout: Codable, Equatable {
             if total > 0 { shares = survivors.map { $0 / total } }
         }
         return SavedPaneLayout(axis: axis, children: kept.map(\.1), fractions: shares)
-    }
-}
-
-/// Holds the design seams over the panes; clicks go through to them.
-final class SeamHostView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-/// Where a design session's chat meets its canvas. In the title band it
-/// bridges the divider in the strips' shade, so the two strips read as one
-/// title (no knob: the canvas's half has Hide Canvas); below, while its agent
-/// draws, a light runs down the seam (held still with Reduce Motion).
-final class DesignSeamView: NSView {
-    static let width: CGFloat = 30
-
-    var color: NSColor = .systemTeal { didSet { if color != oldValue { restyle() } } }
-    /// The strips' shade: the bridge's, so the band runs on unbroken.
-    var base: NSColor = .windowBackgroundColor { didSet { if base != oldValue { restyle() } } }
-    var isDrawing = false { didSet { if isDrawing != oldValue { restyle() } } }
-
-    private let bridge = CALayer()
-    private let flow = CAGradientLayer()
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.addSublayer(bridge)
-        flow.startPoint = CGPoint(x: 0.5, y: 1)   // top down
-        flow.endPoint = CGPoint(x: 0.5, y: 0)
-        layer?.insertSublayer(flow, at: 0)
-        setAccessibilityElement(false)
-        restyle()
-    }
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func layout() {
-        super.layout()
-        // Over the divider only (a few points): the strips keep their edges clear anyway.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        bridge.frame = NSRect(x: (bounds.width / 2 - 2).rounded(), y: bounds.height - PaneStripView.height,
-                              width: 4, height: PaneStripView.height)
-        flow.frame = NSRect(x: bounds.width / 2 - 1, y: 0, width: 2, height: max(bounds.height - PaneStripView.height, 0))
-        CATransaction.commit()
-    }
-
-    private func restyle() {
-        bridge.backgroundColor = base.cgColor
-        flow.colors = [NSColor.clear.cgColor, color.cgColor, NSColor.clear.cgColor]
-        flow.removeAllAnimations()
-        flow.isHidden = !isDrawing
-        guard isDrawing else { return }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            flow.locations = [0, 0.5, 1]
-            flow.opacity = 0.5
-            return
-        }
-        flow.opacity = 1
-        let run = CABasicAnimation(keyPath: "locations")
-        run.fromValue = [-0.3, -0.15, 0]
-        run.toValue = [1, 1.15, 1.3]
-        run.duration = 1.8
-        run.repeatCount = .infinity
-        flow.add(run, forKey: "flow")
     }
 }
