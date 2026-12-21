@@ -224,7 +224,8 @@ details[open] > summary::after { transform: rotate(90deg); }
 .plan li.completed { color: var(--muted); text-decoration: line-through; }
 .plan li.completed::before { content: "✓"; color: var(--ok); text-decoration: none; }
 .plan li.in_progress::before { content: "◐"; color: var(--working); }
-.notice { text-align: center; color: var(--muted); font-size: var(--t-small); }
+.notice { color: var(--muted); font-size: var(--t-small); }
+.notice p { margin: 0; max-width: 66%; white-space: pre-line; }
 .notice.error { color: var(--danger); }
 .image img, .tool img { max-width: 100%; border-radius: 10px; display: block; border: 1px solid var(--line); }
 .changes { font-size: var(--t-small); color: var(--muted); }

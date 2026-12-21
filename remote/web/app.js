@@ -556,10 +556,15 @@ function buildItem(item) {
       div.append(box);
       break;
     }
-    case "notice":
-      div.textContent = item.text || "";
+    case "notice": {
+      // Read like the agent's text, from the left, but narrower: an answered
+      // question's lines ("• Release: Wait"), a stop, a switch that failed.
+      const p = document.createElement("p");
+      p.textContent = item.text || "";
+      div.append(p);
       if (item.isError) div.classList.add("error");
       break;
+    }
     case "image": {
       const img = document.createElement("img");
       img.loading = "lazy";
