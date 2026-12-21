@@ -2,6 +2,16 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.72
+- **No more crash on Esc.** Pressing Esc in a chat that wasn't working could quit Sandshell.
+- **Sandboxes get asked about the browser, reliably.** A sandbox made before the browser is offered a rebuild when its window opens; the chats it restored could swallow the question.
+- **Your Claude account by name.** The sidebar shows the email your sandboxes are signed in as, not "Claude · sbx's sign-in".
+- **Pictures open large.** Click a picture in a chat to see it as big as the window; Esc or ✕ closes it.
+- **The chat stays at its end** while pictures load, instead of stopping short.
+- **A roomier build log** while a sandbox is made or rebuilt.
+- **Choose Folder… is always in the Open palette**, for any folder on your Mac.
+- **Notices read from the left**, an answered question's choices each on a line.
+
 ## v0.2.71
 - **Older sandboxes get the browser.** A sandbox made before 0.2.70 had no browser, so an agent asked to test a page drew it on a canvas instead. Opening its window now asks to rebuild it with Sandshell's new kit; Not Now keeps it as it is. And when you ask to test or check a page, agents reach for the browser, not a canvas.
 - **A simpler sidebar with one account.** The account tiles only appear once a folder has two accounts. With one, the folder's name has the account's email under it and where it runs (Sandbox or This Mac); click it for its menu. Add Account, Terminal on This Mac and Status Debug are back in the sidebar's footer.

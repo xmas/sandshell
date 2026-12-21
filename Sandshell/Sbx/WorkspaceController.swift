@@ -589,7 +589,7 @@ final class WorkspaceController: ObservableObject {
         // from while it rebuilt) would put back what it replaced.
         let targets = Set(containers.keys).union(building).compactMap { agent -> (AgentKind, String, Int?)? in
             let name = containerName(for: agent)
-            return Self.bringUps[name] == nil ? (agent, name, Self.bringUpsStarted[name]) : nil
+            return Self.bringUps[name] == nil ? (agent, name, Self.bringUps.startedCount(name)) : nil
         }
         guard !targets.isEmpty else { return }
         // sbx didn't answer this time: that isn't "gone".
@@ -597,7 +597,7 @@ final class WorkspaceController: ObservableObject {
         guard let list = try? await SbxClient.shared.list(within: Self.containerPollEvery - 1) else { return }
         for (agent, name, started) in targets {
             // No bring-up ran meanwhile, so a building phase is left over.
-            guard Self.bringUps[name] == nil, Self.bringUpsStarted[name] == started else { continue }
+            guard Self.bringUps[name] == nil, Self.bringUps.startedCount(name) == started else { continue }
             let sb = list.first { $0.name == name }
             // Set only what changed: each set tells every observer (a chat's
             // inspector ran git and sbx policy again on every 5 s pass).
@@ -1364,22 +1364,13 @@ final class WorkspaceController: ObservableObject {
         }
     }
 
-    /// An in-flight bring-up, and the window (controller) that started it.
-    private struct BringUp {
-        let task: Task<Void, Error>
-        let owner: ObjectIdentifier
-    }
-
     /// In-flight bring-ups by container name, across every window: sbx names are
     /// global, and the windows on one folder share its sandboxes. Opening a
     /// workspace (startup `openPrimaryContainer`) and launching its selected session
     /// (`ensureContainerReady`) — or two windows on one folder — bring the same
     /// container up at once; without this each saw "no sandbox" and ran its own
     /// `sbx create`, or each rebuilt it (one removing what the other was making).
-    private static var bringUps: [String: BringUp] = [:]
-    /// How many bring-ups each container name has had (a status poll that
-    /// spans one drops its answer).
-    private static var bringUpsStarted: [String: Int] = [:]
+    private static let bringUps = BringUps()
 
     /// Bring a container up, joining one already in flight for it when that
     /// one's result will do. A forced rebuild, or a check against a config
@@ -1397,16 +1388,10 @@ final class WorkspaceController: ObservableObject {
     private func serializedBringUp(for agent: AgentKind, joinInflight: Bool,
                                    _ work: @escaping @MainActor () async throws -> Void) async throws {
         let name = containerName(for: agent)
-        // Again after each wait: another waiter may have started its own meanwhile.
-        while let inflight = Self.bringUps[name] {
-            if joinInflight { return try await join(inflight, for: agent) }
-            _ = try? await inflight.task.value
-        }
-        let task = Task { @MainActor in try await work() }
-        Self.bringUps[name] = BringUp(task: task, owner: ObjectIdentifier(self))
-        Self.bringUpsStarted[name, default: 0] += 1
-        defer { if Self.bringUps[name]?.task == task { Self.bringUps[name] = nil } }
-        try await task.value
+        if joinInflight, let inflight = Self.bringUps[name] { return try await join(inflight, for: agent) }
+        // No suspension between these two: nothing else starts one in between.
+        await Self.bringUps.waitUntilIdle(name)
+        try await Self.bringUps.run(name, owner: ObjectIdentifier(self), work)
     }
 
     /// Wait for an in-flight bring-up. One another window started set that
@@ -1414,7 +1399,7 @@ final class WorkspaceController: ObservableObject {
     /// other window is bringing it up: that window's session launch often
     /// attaches right after its rebuild, and an attach says nothing here (this
     /// window would keep showing "Rebuilding…" for good).
-    private func join(_ inflight: BringUp, for agent: AgentKind) async throws {
+    private func join(_ inflight: BringUps.Entry, for agent: AgentKind) async throws {
         guard inflight.owner != ObjectIdentifier(self) else { return try await inflight.task.value }
         do {
             try await inflight.task.value
@@ -1427,9 +1412,9 @@ final class WorkspaceController: ObservableObject {
             while let next = Self.bringUps[name] {
                 // This window's own sets the container here itself.
                 if next.owner == ObjectIdentifier(self) { return try await next.task.value }
-                _ = try? await next.task.value
+                await Self.bringUps.waitOut(next, name)
             }
-            let started = Self.bringUpsStarted[name]
+            let started = Self.bringUps.startedCount(name)
             let sandbox: Sandbox?
             do {
                 sandbox = try await SbxClient.shared.status(name: name)
@@ -1442,7 +1427,7 @@ final class WorkspaceController: ObservableObject {
                 throw error
             }
             // One started while sbx answered: take the container after it.
-            guard Self.bringUps[name] == nil, Self.bringUpsStarted[name] == started else { continue }
+            guard Self.bringUps[name] == nil, Self.bringUps.startedCount(name) == started else { continue }
             containers[agent] = sandbox
             containerPhases[agent] = sandbox.map { $0.isRunning ? .running : .stopped } ?? .absent
             guard sandbox != nil else { return }
