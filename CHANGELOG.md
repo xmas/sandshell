@@ -2,6 +2,10 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.71
+- **Older sandboxes get the browser.** A sandbox made before 0.2.70 had no browser, so an agent asked to test a page drew it on a canvas instead. Opening its window now asks to rebuild it with Sandshell's new kit; Not Now keeps it as it is. And when you ask to test or check a page, agents reach for the browser, not a canvas.
+- **A simpler sidebar with one account.** The account tiles only appear once a folder has two accounts. With one, the folder's name has the account's email under it and where it runs (Sandbox or This Mac); click it for its menu. Add Account, Terminal on This Mac and Status Debug are back in the sidebar's footer.
+
 ## v0.2.70 — "On the Desk"
 - **A chat and its apps are cards on a desk.** A window's chat, canvases, browsers and Files sit side by side as cards, with the sidebar's color fading out behind them. The app your agent is using has a soft light behind it and a tinted title bar that says who's using it. Drag anywhere in the gap between cards to resize them.
 - **Arrange them your way.** The little map on an app's title bar, or on its row in the sidebar, has the layouts: beside, above or below the chat, equal columns, a grid, or one app large — each shown as a small picture.
