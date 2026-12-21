@@ -38,3 +38,29 @@ struct ChatExportNameTests {
         }
     }
 }
+
+/// ⎋ in a chat with no turn running (in its transcript, say) goes on up the
+/// responder chain: it crashed calling NSResponder's cancelOperation, which
+/// is only declared.
+@MainActor
+struct ChatEscapeTests {
+    final class Catcher: NSView {
+        var cancelled = 0
+        override func cancelOperation(_ sender: Any?) { cancelled += 1 }
+    }
+
+    @Test func escapeWithNoTurnGoesUpTheChain() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "chat-escape-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.path(percentEncoded: false)
+        let chat = ChatSessionView(session: ChatSession(title: "Claude", containerName: "test-sandbox", workdir: path, home: path))
+        let above = Catcher()
+        above.addSubview(chat)
+        chat.cancelOperation(nil)
+        #expect(above.cancelled == 1)
+        // With nothing above it: nothing happens (no crash).
+        chat.removeFromSuperview()
+        chat.cancelOperation(nil)
+    }
+}

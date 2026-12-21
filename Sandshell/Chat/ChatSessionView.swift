@@ -965,9 +965,12 @@ final class ChatSessionView: NSView {
         }
     }
 
-    /// ⎋ stops a running turn (standard Cocoa cancel).
+    /// ⎋ stops a running turn (standard Cocoa cancel); otherwise it goes on
+    /// up the responder chain. Not `super.cancelOperation`: NSResponder only
+    /// declares it, and calling it crashed (⎋ in the transcript, no turn running).
     override func cancelOperation(_ sender: Any?) {
-        if case .running = session.phase { session.cancel() } else { super.cancelOperation(sender) }
+        if case .running = session.phase { return session.cancel() }
+        nextResponder?.doCommand(by: #selector(cancelOperation(_:)))
     }
 
     /// Where a `!` or `&` line runs, under the composer while you type it.
