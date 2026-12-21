@@ -4,7 +4,10 @@ A running log of what changed, newest first. Yes, we actually write these.
 
 ## v0.2.72
 - **No more crash on Esc.** Pressing Esc in a chat that wasn't working could quit Sandshell.
-- **Sandboxes get asked about the browser, reliably.** A sandbox made before the browser is offered a rebuild when its window opens; the chats it restored could swallow the question.
+- **Sandboxes keep up with Sandshell.** A sandbox made by an earlier Sandshell is offered a rebuild when its window opens, so its agents get this version's skills and tools (the browser, now); the chats it restored could swallow the question.
+- **Keep what you installed when a sandbox is rebuilt.** Before any rebuild Sandshell asks about, it looks for what was installed in the sandbox and offers Keep as Kit & Rebuild, so the new one installs it again.
+- **Agents ask for the browser above their chat**, not only in the browser beside it: the question was easy to miss, and agents gave up.
+- **A canvas opened from a link fits what it names**, instead of a speck in the middle.
 - **Your Claude account by name.** The sidebar shows the email your sandboxes are signed in as, not "Claude · sbx's sign-in".
 - **Pictures open large.** Click a picture in a chat to see it as big as the window; Esc or ✕ closes it.
 - **The chat stays at its end** while pictures load, instead of stopping short.

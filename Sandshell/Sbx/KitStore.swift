@@ -168,11 +168,12 @@ enum KitStore {
     }
 
     /// Bumped when Sandshell's kits change what a sandbox must have built in
-    /// (an adapter version, the entry points, a tool or skill): a sandbox made
-    /// with an older generation is offered a rebuild when its window opens
-    /// (`WorkspaceController.configSignature`), or rebuilt without asking if
-    /// it's older than `sandshellKitRequiredGeneration`. Say what's new in
-    /// `sandshellKitChange`.
+    /// (an adapter version, the entry points, a tool or skill), and saying
+    /// what's new in `sandshellKitChange`. Every new Sandshell version counts
+    /// too (`sandshellKitVersion`: its skills and tools may have changed with
+    /// no bump): a sandbox made by an older one is offered a rebuild when its
+    /// window opens (`WorkspaceController.configSignature`), or rebuilt
+    /// without asking if it's older than `sandshellKitRequiredGeneration`.
     /// 5: the browser (`sandshell-browser` and the plugin's browser skill);
     /// without it a chat asked to test a page made a canvas board instead.
     static let sandshellKitGeneration = 5
@@ -185,14 +186,37 @@ enum KitStore {
     /// What `sandshellKitGeneration` brought, for the rebuild question.
     static let sandshellKitChange = "the browser agents can drive beside a chat"
 
+    /// The Sandshell version whose bundled kits a sandbox made now gets
+    /// (`CFBundleShortVersionString`; a release bumps it, a debug build shares
+    /// the last release's).
+    static let sandshellKitVersion: String =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+
+    /// What a create signature records after `<kit>@` for one of Sandshell's
+    /// own kits: `<generation>+<version>`.
+    static var sandshellKitStamp: String { "\(sandshellKitGeneration)+\(sandshellKitVersion)" }
+
     /// The generation each of Sandshell's own `kits` had when the sandbox
     /// whose create signature is `applied` was made (`\n<kit>@<generation>`
     /// lines, `WorkspaceController.configSignature`); 0 for one it doesn't
     /// record (made before generations, or with no signature saved).
     static func appliedGeneration(of kit: String, in applied: String) -> Int {
-        let marker = "\n\(kit)@"
-        guard let range = applied.range(of: marker) else { return 0 }
-        return Int(applied[range.upperBound...].prefix { $0.isNumber }) ?? 0
+        guard let stamp = appliedStamp(of: kit, in: applied) else { return 0 }
+        return Int(stamp.prefix { $0.isNumber }) ?? 0
+    }
+
+    /// The Sandshell version whose kit the sandbox with create signature
+    /// `applied` was made with; nil before versions were recorded (0.2.72).
+    static func appliedVersion(of kit: String, in applied: String) -> String? {
+        guard let stamp = appliedStamp(of: kit, in: applied), let plus = stamp.firstIndex(of: "+") else { return nil }
+        let version = stamp[stamp.index(after: plus)...]
+        return version.isEmpty ? nil : String(version)
+    }
+
+    /// The text after `\n<kit>@` up to the line's end.
+    private static func appliedStamp(of kit: String, in applied: String) -> Substring? {
+        guard let range = applied.range(of: "\n\(kit)@") else { return nil }
+        return applied[range.upperBound...].prefix { $0 != "\n" }
     }
 
     /// Whether any of `kits` (Sandshell's own) was older than `generation`
@@ -201,17 +225,33 @@ enum KitStore {
         kits.contains { appliedGeneration(of: $0, in: applied) < generation }
     }
 
+    /// Whether any of `kits` (Sandshell's own) came from an older generation
+    /// or another Sandshell version than this one's.
+    static func hasOwnKitBehind(_ kits: [String], in applied: String) -> Bool {
+        kits.contains { appliedStamp(of: $0, in: applied).map(String.init) != sandshellKitStamp }
+    }
+
     /// `applied` with each of `kits` (Sandshell's own) at the current
-    /// generation: equal to a sandbox's new signature when only the kits'
-    /// generation changed (not its mounts, other kits or image).
+    /// generation and version: equal to a sandbox's new signature when only
+    /// Sandshell's kits changed (not its mounts, other kits or image).
     static func atCurrentGeneration(_ applied: String, kits: [String]) -> String {
         kits.reduce(applied) { text, kit in
             let marker = "\n\(kit)@"
             guard let range = text.range(of: marker) else { return text }
-            let digits = text[range.upperBound...].prefix { $0.isNumber }
-            return text.replacingCharacters(in: range.upperBound..<digits.endIndex,
-                                            with: String(sandshellKitGeneration))
+            let stamp = text[range.upperBound...].prefix { $0 != "\n" }
+            return text.replacingCharacters(in: range.upperBound..<stamp.endIndex, with: sandshellKitStamp)
         }
+    }
+
+    /// What the rebuild question says about a sandbox whose own kits are
+    /// behind (create signature `applied`).
+    static func kitUpdateNote(kits: [String], applied: String) -> String {
+        if hasOwnKit(kits, olderThan: sandshellKitGeneration, in: applied) {
+            return "This sandbox was made with an older version of Sandshell's kit, without \(sandshellKitChange)."
+        }
+        let made = kits.lazy.compactMap { appliedVersion(of: $0, in: applied) }.first
+        return "This sandbox has the kit of \(made.map { "Sandshell \($0)" } ?? "an earlier Sandshell"); "
+            + "\(sandshellKitVersion)'s may have newer skills and tools."
     }
 
     static func isSandshellKit(_ ref: String) -> Bool {

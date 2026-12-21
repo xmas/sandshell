@@ -315,9 +315,10 @@ struct KitStoreSandshellKitTests {
 
 /// A sandbox's create signature as `WorkspaceController.configSignature` writes
 /// it, with Sandshell's own kit at `generation` (nil: no line for it).
-private func signature(claudeKitAt generation: Int?, mounts: String = "/Users/dev/app:rw") -> String {
+private func signature(claudeKitAt generation: Int?, version: String? = KitStore.sandshellKitVersion,
+                       mounts: String = "/Users/dev/app:rw") -> String {
     mounts + "\n--kits--\n" + "docker.io/sbx/github-ssh:latest"
-        + (generation.map { "\nsandshell-claude@\($0)" } ?? "")
+        + (generation.map { "\nsandshell-claude@\($0)" + (version.map { "+\($0)" } ?? "") } ?? "")
         + "\n--image--\n"
 }
 
@@ -362,6 +363,40 @@ struct KitStoreGenerationTests {
         let applied = signature(claudeKitAt: KitStore.sandshellKitGeneration - 1, mounts: "/Users/dev/old:ro")
         #expect(KitStore.atCurrentGeneration(applied, kits: ["sandshell-claude"])
                 != signature(claudeKitAt: KitStore.sandshellKitGeneration))
+    }
+
+    @Test("The Sandshell version a sandbox's kit came from is read from its signature", arguments: [
+        (signature(claudeKitAt: 5, version: "0.2.71"), "0.2.71" as String?),
+        (signature(claudeKitAt: 5, version: nil), nil),
+        (signature(claudeKitAt: nil), nil),
+    ])
+    func appliedVersion(applied: String, expected: String?) {
+        #expect(KitStore.appliedVersion(of: "sandshell-claude", in: applied) == expected)
+        #expect(KitStore.appliedGeneration(of: "sandshell-claude", in: applied) == (applied.contains("@5") ? 5 : 0))
+    }
+
+    @Test("A sandbox made by another Sandshell version is behind, at the same generation", arguments: [
+        ("0.0.1" as String?, true),
+        (nil, true),
+        (KitStore.sandshellKitVersion, false),
+    ])
+    func behindByVersion(version: String?, behind: Bool) {
+        let applied = signature(claudeKitAt: KitStore.sandshellKitGeneration, version: version)
+        #expect(KitStore.hasOwnKitBehind(["sandshell-claude"], in: applied) == behind)
+        #expect(!KitStore.hasOwnKit(["sandshell-claude"], olderThan: KitStore.sandshellKitGeneration, in: applied))
+        // Only a kit update: asked about, not a mounts change.
+        #expect(KitStore.atCurrentGeneration(applied, kits: ["sandshell-claude"])
+                == signature(claudeKitAt: KitStore.sandshellKitGeneration))
+    }
+
+    @Test("The rebuild question says what's new: the generation's change, else the version")
+    func kitUpdateNote() {
+        let oldGeneration = signature(claudeKitAt: KitStore.sandshellKitGeneration - 1, version: nil)
+        #expect(KitStore.kitUpdateNote(kits: ["sandshell-claude"], applied: oldGeneration).contains(KitStore.sandshellKitChange))
+        let oldVersion = signature(claudeKitAt: KitStore.sandshellKitGeneration, version: "0.0.1")
+        let note = KitStore.kitUpdateNote(kits: ["sandshell-claude"], applied: oldVersion)
+        #expect(note.contains("Sandshell 0.0.1"))
+        #expect(note.contains(KitStore.sandshellKitVersion))
     }
 
     @Test("A signature without the kit's line is left as it is")

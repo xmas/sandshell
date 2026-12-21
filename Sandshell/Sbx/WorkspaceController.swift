@@ -762,7 +762,7 @@ final class WorkspaceController: ObservableObject {
         let own = KitStore.kits(kits, for: agent).filter(KitStore.isSandshellKit)
         return mountSignature(mounts) + "\n--kits--\n"
             + KitStore.kits(kits, for: agent).filter { !KitStore.isSandshellKit($0) }.joined(separator: "\n")
-            + own.map { "\n\($0)@\(KitStore.sandshellKitGeneration)" }.joined()
+            + own.map { "\n\($0)@\(KitStore.sandshellKitStamp)" }.joined()
             + "\n--image--\n" + (agent.isBuiltin ? imageSignature : "")
             + (workspace.cloneRepo ? "\n--clone--" : "")
     }
@@ -1590,31 +1590,45 @@ final class WorkspaceController: ObservableObject {
                 let applied = state.appliedMountSignatures[name] ?? ""
                 let ownKits = KitStore.kits(kits, for: agent).filter(KitStore.isSandshellKit)
                 let staleOwnKit = KitStore.hasOwnKit(ownKits, olderThan: KitStore.sandshellKitRequiredGeneration, in: applied)
-                let kitUpdateOnly = KitStore.hasOwnKit(ownKits, olderThan: KitStore.sandshellKitGeneration, in: applied)
+                let kitUpdateOnly = KitStore.hasOwnKitBehind(ownKits, in: applied)
                     && KitStore.atCurrentGeneration(applied, kits: ownKits) == signature
                 if staleOwnKit, cannotRecreate == nil {
                     Log.info(.workspace, "'\(name)' predates Sandshell's current \(agent.rawValue) kit: rebuilding it")
                 } else if kitUpdateOnly {
                     Log.info(.workspace, "'\(name)' has an older \(agent.rawValue) kit than Sandshell's (\(onMismatch))")
                 }
-                switch staleOwnKit && cannotRecreate == nil ? .rebuild : onMismatch {
-                case .attach:
+                func keepAsIs() {
                     containers[agent] = existing
                     containerPhases[agent] = existing.isRunning ? .running : .stopped
                     refreshKitStartupIfNeeded(for: agent)
                     refreshKitDrift(for: agent)
-                    return
-                case .prompt:
-                    guard cannotRecreate == nil, await confirmRebuild(name: name, killsRunning: existing.isRunning,
-                                                                          reason: kitUpdateOnly ? .kitUpdate : .mounts) else {
-                        containers[agent] = existing
-                        containerPhases[agent] = existing.isRunning ? .running : .stopped
-                        refreshKitStartupIfNeeded(for: agent)
-                        refreshKitDrift(for: agent)
-                        return
+                }
+                let required = staleOwnKit && cannotRecreate == nil
+                switch required ? .rebuild : onMismatch {
+                case .attach:
+                    return keepAsIs()
+                case .prompt, .rebuild:
+                    // Asked (or required): what was installed in it since it
+                    // was made goes with it, unless it's kept as a kit first.
+                    guard required || onMismatch == .prompt else { break }
+                    guard cannotRecreate == nil else { return keepAsIs() }
+                    let added = await lookForAdditions(in: name)
+                    let reason: RebuildReason = required ? .required
+                        : kitUpdateOnly ? .kitUpdate(KitStore.kitUpdateNote(kits: ownKits, applied: applied)) : .mounts
+                    switch await confirmRebuild(name: name, killsRunning: existing.isRunning, reason: reason, added: added) {
+                    case .no:
+                        return keepAsIs()
+                    case .rebuild:
+                        break
+                    case .keepAndRebuild(let changes):
+                        do { try captureChangesAsKit(changes, for: agent) } catch {
+                            Log.error(.workspace, "couldn't keep what was added in '\(name)' as a kit: \(error.localizedDescription)")
+                            keepAsIs()
+                            throw error
+                        }
+                        kits = self.kits(for: agent, from: resolvedKits())
+                        signature = configSignature(mounts: mounts, kits: kits, agent: agent)
                     }
-                case .rebuild:
-                    break   // fall through to rebuild
                 }
             }
             if let error: any Error = cannotRecreate ?? checkKitFormats(for: agent).map({ $0 as any Error }) {
@@ -1805,32 +1819,84 @@ final class WorkspaceController: ObservableObject {
 
     /// Why a sandbox is offered a rebuild: its mounts (or kits) changed, or
     /// only Sandshell's own kit is newer than the one it was made with.
-    enum RebuildReason { case mounts, kitUpdate }
+    enum RebuildReason: Equatable {
+        case mounts
+        /// Only Sandshell's own kits are behind; what the question says about them.
+        case kitUpdate(String)
+        /// Its own kit is too old for its chats: rebuilt whatever the answer.
+        case required
+    }
 
-    /// Modal confirmation before a rebuild that would kill running sessions.
-    private func confirmRebuild(name: String, killsRunning: Bool, reason: RebuildReason) async -> Bool {
+    enum RebuildAnswer: Equatable {
+        case no, rebuild
+        case keepAndRebuild(SandboxChanges)
+    }
+
+    /// What was installed in `name` since it was made, before a rebuild that
+    /// asks (it starts a stopped sandbox to look); nil in automated runs.
+    private func lookForAdditions(in name: String) async -> Result<SandboxChanges, Error>? {
+        guard !AutomatedRun.isActive, !isClosed else { return nil }
+        do { return .success(try await SbxClient.shared.readChanges(inSandbox: name)) } catch {
+            Log.info(.workspace, "couldn't check what was added in '\(name)': \(error.localizedDescription)")
+            return .failure(error)
+        }
+    }
+
+    /// The question before a rebuild that would kill running sessions or lose
+    /// what was installed in the sandbox (`added`: offered as a kit first).
+    private func confirmRebuild(name: String, killsRunning: Bool, reason: RebuildReason,
+                                added: Result<SandboxChanges, Error>?) async -> RebuildAnswer {
         // The window it was for closed meanwhile: no question with nothing to
         // show it for (and no rebuild under another window's sessions).
-        if isClosed {
+        if isClosed, reason != .required {
             Log.info(.workspace, "not rebuilding “\(name)”: its window closed")
-            return false
+            return .no
         }
         if AutomatedRun.isActive {
-            let ok = AutomatedRun.isScratch(workspace.rootURL)
-            Log.info(.workspace, "automated run: \(ok ? "rebuilding" : "not rebuilding") “\(name)” (\(reason == .kitUpdate ? "kit updated" : "mounts changed"))")
-            return ok
+            let ok = reason == .required || AutomatedRun.isScratch(workspace.rootURL)
+            Log.info(.workspace, "automated run: \(ok ? "rebuilding" : "not rebuilding") “\(name)” (\(reason))")
+            return ok ? .rebuild : .no
         }
+        let changes: SandboxChanges? = if case .success(let found) = added, !found.isEmpty { found } else { nil }
+        // Required, with nothing to keep: no question to answer.
+        if reason == .required, changes == nil { return .rebuild }
+        let ending = killsRunning ? " It stops and recreates the sandbox, ending any running sessions in it." : ""
+        var title = "Rebuild “\(name)”?"
+        var info: String
         switch reason {
         case .mounts:
-            return Alerts.confirm("Rebuild “\(name)”?", killsRunning
+            info = killsRunning
                 ? "The workspace mounts changed. Rebuilding stops and recreates the container, ending any running sessions in it."
-                : "The workspace mounts changed. Rebuilding recreates the container with the new mounts.",
-                                  confirm: "Rebuild", destructive: killsRunning)
-        case .kitUpdate:
-            let ending = killsRunning ? " It stops and recreates the sandbox, ending any running sessions in it." : ""
-            return Alerts.confirm("Rebuild “\(name)” with Sandshell's new kit?",
-                                  "This sandbox was made with an older version of Sandshell's kit, without \(KitStore.sandshellKitChange). Rebuilding adds it; your folder and conversations stay as they are, anything installed inside the sandbox doesn't.\(ending)\n\nNot now: it keeps working as it is, and you're asked again the next time this window opens.",
-                                  confirm: "Rebuild", cancel: "Not Now", destructive: killsRunning)
+                : "The workspace mounts changed. Rebuilding recreates the container with the new mounts."
+        case .kitUpdate(let note):
+            title = "Rebuild “\(name)” with Sandshell's new kit?"
+            info = "\(note) Rebuilding brings it up to date; your folder and conversations stay as they are.\(ending)"
+        case .required:
+            title = "Rebuilding “\(name)” with Sandshell's new kit"
+            info = "This sandbox's kit is too old for its chats to start, so it's made again; your folder and conversations stay as they are.\(ending)"
+        }
+        switch added {
+        case .success(let found) where !found.isEmpty:
+            info += "\n\nAdded in it since it was made: \(found.summary). Keep them as a kit, so the new sandbox (and any later rebuild) installs them again?"
+            if !found.notes.isEmpty { info += "\n\nNot capturable: \(found.notes.prefix(4).joined(separator: "; "))" }
+        case .success:
+            info += "\n\nNothing was installed in it since it was made."
+        case .failure(let error):
+            info += "\n\nCouldn't check what was added in it (\(error.localizedDescription)); anything installed inside it is lost."
+        case nil:
+            info += " Anything installed inside the sandbox is lost."
+        }
+        if case .kitUpdate = reason {
+            info += "\n\nNot now: it keeps working as it is, and you're asked again the next time this window opens."
+        }
+        var buttons = changes == nil ? ["Rebuild"] : ["Keep as Kit & Rebuild", "Rebuild Without"]
+        if reason != .required { buttons.append(reason == .mounts ? "Cancel" : "Not Now") }
+        let answer = await Alerts.choose(title, info, buttons: buttons, in: nil)
+        guard buttons.indices.contains(answer) else { return reason == .required ? .rebuild : .no }
+        switch buttons[answer] {
+        case "Keep as Kit & Rebuild": return changes.map(RebuildAnswer.keepAndRebuild) ?? .rebuild
+        case "Rebuild", "Rebuild Without": return .rebuild
+        default: return .no
         }
     }
 
