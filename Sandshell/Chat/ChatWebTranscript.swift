@@ -312,6 +312,12 @@ final class ChatWebTranscript: NSView {
         case "showArtboard":
             guard let strip = artboardStrip else { break }
             onShowArtboard?(strip.board, body["id"] as? String)
+        case "showImage":
+            // A picture clicked in the chat: over the whole window.
+            guard let item = body["item"] as? String, let index = body["index"] as? Int,
+                  let data = source.image(item: item, index: index), let image = NSImage(data: data),
+                  let window = webView.window else { break }
+            PictureOverlay.show(image, in: window)
         case "showCanvas":
             // A canvas:// link in a reply: the workspace's board by its folder's name.
             guard let root = boardRoot, let name = body["board"] as? String, let folder = Self.board(named: name, root: root)
@@ -441,5 +447,94 @@ final class ChatWebTranscript: NSView {
         }
 
         func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    }
+}
+
+/// A picture from a chat, over the whole window (clicked in the transcript):
+/// as large as the window allows, on a dark ground. Esc, the ✕ or a click
+/// beside it closes it, and the window's focus goes back where it was.
+final class PictureOverlay: NSView {
+    private let imageView = NSImageView()
+    private weak var previousResponder: NSResponder?
+
+    static func show(_ image: NSImage, in window: NSWindow) {
+        guard let content = window.contentView else { return }
+        for open in content.subviews.compactMap({ $0 as? PictureOverlay }) { open.close() }
+        let overlay = PictureOverlay(image: image)
+        overlay.previousResponder = window.firstResponder
+        overlay.frame = content.bounds
+        overlay.autoresizingMask = [.width, .height]
+        content.addSubview(overlay, positioned: .above, relativeTo: nil)
+        window.makeFirstResponder(overlay)
+    }
+
+    private init(image: NSImage) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.88).cgColor
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Picture")
+
+        imageView.image = image
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.setAccessibilityLabel("Picture from the chat")
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(imageView)
+
+        let close = NSButton.symbol("xmark", label: "Close", pointSize: 15, weight: .bold, tint: .white,
+                                    size: NSSize(width: 36, height: 36), target: self, action: #selector(closeClicked),
+                                    id: "picture-close")
+        close.toolTip = "Close (Esc)"
+        close.wantsLayer = true
+        close.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        close.layer?.cornerRadius = 18
+        close.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(close)
+
+        NSLayoutConstraint.activate([
+            imageView.topAnchor.constraint(equalTo: topAnchor, constant: 64),
+            imageView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -32),
+            imageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 32),
+            imageView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -32),
+            close.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            close.widthAnchor.constraint(equalToConstant: 36),
+            close.heightAnchor.constraint(equalToConstant: 36),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    /// Esc.
+    override func cancelOperation(_ sender: Any?) { close() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { close() } else { super.keyDown(with: event) }
+    }
+
+    /// A click beside the picture closes it; one on it doesn't.
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if !Self.fitted(imageView.image?.size ?? .zero, in: imageView.frame).contains(point) { close() }
+    }
+
+    /// The rect an image of `size` takes, fitted into `box` (up or down, centered).
+    static func fitted(_ size: NSSize, in box: NSRect) -> NSRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        let scale = min(box.width / size.width, box.height / size.height)
+        let fitted = NSSize(width: size.width * scale, height: size.height * scale)
+        return NSRect(x: box.midX - fitted.width / 2, y: box.midY - fitted.height / 2,
+                      width: fitted.width, height: fitted.height)
+    }
+
+    @objc private func closeClicked() { close() }
+
+    func close() {
+        let window = self.window
+        removeFromSuperview()
+        if let previousResponder, let window { window.makeFirstResponder(previousResponder) }
     }
 }

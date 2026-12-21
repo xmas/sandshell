@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Sandshell
@@ -145,5 +146,18 @@ struct ChatFeedTests {
         chat.debugSetPhase(phase)
         let items: [ChatItem] = hasItems ? [.agentText(id: "m1", text: "hi")] : []
         #expect(chat.isReplaying(items) == replaying)
+    }
+}
+
+/// A picture clicked in a chat, over the window (`PictureOverlay`): fitted to
+/// the space it has, which is what a click on it (not beside it) means.
+struct PictureOverlayFitTests {
+    @Test("A picture fits its space, up or down, centered", arguments: [
+        (NSSize(width: 2000, height: 1000), NSRect(x: 0, y: 0, width: 1000, height: 1000), NSRect(x: 0, y: 250, width: 1000, height: 500)),
+        (NSSize(width: 100, height: 200), NSRect(x: 10, y: 10, width: 400, height: 400), NSRect(x: 110, y: 10, width: 200, height: 400)),
+        (NSSize.zero, NSRect(x: 0, y: 0, width: 100, height: 100), NSRect.zero),
+    ])
+    func fits(size: NSSize, box: NSRect, expected: NSRect) {
+        #expect(PictureOverlay.fitted(size, in: box) == expected)
     }
 }

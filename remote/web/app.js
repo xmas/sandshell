@@ -307,7 +307,7 @@ function resetTranscript() {
 function applyPatch(p) {
   // Text added to items the page has: one it doesn't have means it's lost its place.
   if ((p.appends || []).some((a) => !state.items.has(a.id))) { resync(); return false; }
-  const stick = nearBottom();
+  const stick = pinned || nearBottom();
   for (const a of p.appends || []) {
     const item = { ...state.items.get(a.id) };
     item.text = (item.text || "") + a.text;
@@ -1625,6 +1625,42 @@ function artboardFrame(a) {
 
 // The Mac's own window (WKWebView): a message to it. Not `post`, the HTTP one:
 // a second top-level function of one name replaces the first everywhere.
+// ---------- A picture, large ----------
+
+// Clicked in the chat: in Sandshell's window the Mac shows it over the whole
+// window (an image it has: the page's address names it); anywhere else, or one
+// not sent yet, the page shows it over itself. Esc, ✕ or a click beside it closes.
+function openPicture(img) {
+  const src = img.currentSrc || img.src;
+  const named = /\/api\/sessions\/[^/]+\/images\/([^/]+)\/(\d+)$/.exec(new URL(src, location.href).pathname);
+  if (transcriptOnly && named) { tellMac("showImage", { item: decodeURIComponent(named[1]), index: +named[2] }); return; }
+  closePicture();
+  const box = document.createElement("div");
+  box.className = "lightbox";
+  box.setAttribute("role", "dialog");
+  box.setAttribute("aria-modal", "true");
+  box.setAttribute("aria-label", img.alt || "Picture");
+  const large = new Image();
+  large.src = src;
+  large.alt = img.alt || "";
+  const close = actionButton("lightbox-close", "✕", "Close (Esc)");
+  close.addEventListener("click", closePicture);
+  box.addEventListener("click", (e) => { if (e.target === box) closePicture(); });
+  box.append(large, close);
+  document.body.append(box);
+  ui.picture = box;
+  close.focus();
+}
+
+function closePicture() {
+  ui.picture?.remove();
+  ui.picture = null;
+}
+
+addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && ui.picture) { e.preventDefault(); e.stopPropagation(); closePicture(); }
+}, true);
+
 function tellMac(name, fields) {
   return native.postMessage({ name, body: JSON.stringify(fields ?? {}) });
 }
@@ -1772,6 +1808,12 @@ function copied(b) {
 }
 
 function onTranscriptClick(e) {
+  const picture = e.target.closest("img");
+  if (picture && el.transcript.contains(picture) && !picture.closest("a, button, .artboard-strip")) {
+    e.preventDefault();
+    openPicture(picture);
+    return;
+  }
   const target = e.target.closest("a, button");
   if (!target || !el.transcript.contains(target)) return;
   const node = target.closest(".item");
@@ -1899,10 +1941,26 @@ function setUpTranscript() {
 // changes size, and when what's in it grows after it's drawn — a pasted
 // image loading, a long message unfolding, a reply streaming in. Scrolling
 // up lets go; scrolling back to the end takes hold again.
+// Only a scroll of the reader's lets go: one the page's own height caused (a
+// message swapped for the Mac's, an image arriving mid-layout) moves the end,
+// and taking that for scrolling up left the end a variable way off.
 let pinned = true;
-el.transcript.addEventListener("scroll", () => { pinned = nearBottom(); }, { passive: true });
+let lastHeight = 0;
+let lastInput = 0;
+for (const type of ["wheel", "touchmove", "mousedown", "keydown"]) {
+  addEventListener(type, () => { lastInput = Date.now(); }, { passive: true, capture: true });
+}
+el.transcript.addEventListener("scroll", () => {
+  const t = el.transcript;
+  const grew = t.scrollHeight !== lastHeight;
+  lastHeight = t.scrollHeight;
+  if (nearBottom()) pinned = true;
+  else if (!grew || Date.now() - lastInput < 500) pinned = false;
+}, { passive: true });
 function keepAtEnd() { if (pinned) el.transcript.scrollTop = el.transcript.scrollHeight; }
 new ResizeObserver(keepAtEnd).observe(el.transcript);
+// A picture loading anywhere in it (your message's, before the Mac has it, too).
+el.transcript.addEventListener("load", keepAtEnd, true);
 
 (async () => {
   if (transcriptOnly) setUpTranscript();
