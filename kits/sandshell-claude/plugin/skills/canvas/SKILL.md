@@ -1,6 +1,6 @@
 ---
 name: canvas
-description: Make or change designs on a Sandshell Canvas board — screens, mockups, UI variations, landing pages, components, as pages of design options the user sees live in Sandshell. Use when the user asks for a design, mockup, screen, wireframe, prototype, variations to compare, or "put it on the canvas", or sends a Canvas note.
+description: Make or change designs on a Sandshell Canvas board — screens, mockups, UI variations, landing pages, components, as pages of design options the user sees live in Sandshell. Use when the user asks for a design, mockup, screen, wireframe, prototype, variations to compare, or "put it on the canvas", or sends a Canvas note. Not for testing or checking a real site or app (loading it, clicking through it, seeing what it draws): that's the browser skill, `sandshell-browser`.
 ---
 
 # Sandshell Canvas
@@ -14,6 +14,10 @@ reloads each screen as you write its file. A board is a folder in the workspace:
   welcome.html
   welcome-b.html
 ```
+
+A canvas is for designs. To test or check a site or app — load it, click
+through it, see what it draws, read its console — use `sandshell-browser`
+(the browser skill) instead, even when it's the same page.
 
 Use a short kebab-case board name (`onboarding`, `pricing-page`). Make the
 folder and files with your ordinary file tools; the user opens the board with

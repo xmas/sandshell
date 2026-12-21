@@ -1,6 +1,6 @@
 ---
 name: browser
-description: Use a real web browser on the user's Mac, shown beside the chat, with `sandshell-browser` — open any site or your dev server, read and screenshot it, click, type, scroll, drag, upload, run JavaScript, and read its console and requests. Use to check a web page or app you're building, test a flow, look something up on a site that needs a browser, or when the user says "open it in the browser", "click through it", "see how it looks" or "log in and …".
+description: Use a real web browser on the user's Mac, shown beside the chat, with `sandshell-browser` — open any site or your dev server, read and screenshot it, click, type, scroll, drag, upload, run JavaScript, and read its console and requests. Use to check a web page or app you're building, test a flow, look something up on a site that needs a browser, or when the user says "open it in the browser", "test it in our browser", "the internal browser", "click through it", "see how it looks" or "log in and …". Use this, not a canvas board, to test a real page.
 ---
 
 # The browser

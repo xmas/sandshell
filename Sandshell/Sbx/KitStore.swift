@@ -168,9 +168,51 @@ enum KitStore {
     }
 
     /// Bumped when Sandshell's kits change what a sandbox must have built in
-    /// (an adapter version, the entry points): sandboxes made with an older
-    /// generation are rebuilt (`WorkspaceController.configSignature`).
-    static let sandshellKitGeneration = 4
+    /// (an adapter version, the entry points, a tool or skill): a sandbox made
+    /// with an older generation is offered a rebuild when its window opens
+    /// (`WorkspaceController.configSignature`), or rebuilt without asking if
+    /// it's older than `sandshellKitRequiredGeneration`. Say what's new in
+    /// `sandshellKitChange`.
+    /// 5: the browser (`sandshell-browser` and the plugin's browser skill);
+    /// without it a chat asked to test a page made a canvas board instead.
+    static let sandshellKitGeneration = 5
+
+    /// The oldest generation a sandbox's chats can run on: one made before it
+    /// is rebuilt without asking (4: the adapter built into the kit, sbx 0.51).
+    /// Raise it only when a sandbox can't start a chat without the new kit.
+    static let sandshellKitRequiredGeneration = 4
+
+    /// What `sandshellKitGeneration` brought, for the rebuild question.
+    static let sandshellKitChange = "the browser agents can drive beside a chat"
+
+    /// The generation each of Sandshell's own `kits` had when the sandbox
+    /// whose create signature is `applied` was made (`\n<kit>@<generation>`
+    /// lines, `WorkspaceController.configSignature`); 0 for one it doesn't
+    /// record (made before generations, or with no signature saved).
+    static func appliedGeneration(of kit: String, in applied: String) -> Int {
+        let marker = "\n\(kit)@"
+        guard let range = applied.range(of: marker) else { return 0 }
+        return Int(applied[range.upperBound...].prefix { $0.isNumber }) ?? 0
+    }
+
+    /// Whether any of `kits` (Sandshell's own) was older than `generation`
+    /// when the sandbox with create signature `applied` was made.
+    static func hasOwnKit(_ kits: [String], olderThan generation: Int, in applied: String) -> Bool {
+        kits.contains { appliedGeneration(of: $0, in: applied) < generation }
+    }
+
+    /// `applied` with each of `kits` (Sandshell's own) at the current
+    /// generation: equal to a sandbox's new signature when only the kits'
+    /// generation changed (not its mounts, other kits or image).
+    static func atCurrentGeneration(_ applied: String, kits: [String]) -> String {
+        kits.reduce(applied) { text, kit in
+            let marker = "\n\(kit)@"
+            guard let range = text.range(of: marker) else { return text }
+            let digits = text[range.upperBound...].prefix { $0.isNumber }
+            return text.replacingCharacters(in: range.upperBound..<digits.endIndex,
+                                            with: String(sandshellKitGeneration))
+        }
+    }
 
     static func isSandshellKit(_ ref: String) -> Bool {
         sandshellKits.contains { kit in
