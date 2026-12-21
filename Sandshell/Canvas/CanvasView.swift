@@ -111,6 +111,10 @@ final class CanvasView: NSView {
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(visibleAreaChanged),
                                                name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        scrollView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(canvasResized),
+                                               name: NSView.frameDidChangeNotification, object: scrollView)
+        scrollView.onUserMove = { [weak self] in self?.userMoved() }
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.alignment = .center
         messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -536,6 +540,27 @@ final class CanvasView: NSView {
     /// An artboard to bring into view once the board is laid out.
     private var pendingReveal: String?
 
+    /// What the view last fitted itself to (the whole page, or a screen): it
+    /// fits again when the canvas changes size, until you zoom or pan. A
+    /// canvas opened from a link fits as its pane opens, often while that's
+    /// still a sliver, and stayed a speck in the middle.
+    private enum Fit: Equatable { case whole, artboard(String) }
+    private var fitted: Fit?
+    private var fittedSize: NSSize = .zero
+
+    @objc private func canvasResized() {
+        let size = scrollView.contentSize
+        guard let fitted, size.width > 0, size.height > 0,
+              abs(size.width - fittedSize.width) > 1 || abs(size.height - fittedSize.height) > 1 else { return }
+        switch fitted {
+        case .whole: zoomToFit()
+        case .artboard(let id): reveal(id)
+        }
+    }
+
+    /// You zoomed or panned: it stays where you put it.
+    private func userMoved() { fitted = nil }
+
     /// Bring one artboard into view, centered, as large as fits (never past
     /// 100 %); on another page, that page first.
     func reveal(_ id: String) {
@@ -557,6 +582,8 @@ final class CanvasView: NSView {
         let visible = scrollView.contentView.bounds.size
         scrollView.contentView.scroll(to: NSPoint(x: frame.midX - visible.width / 2, y: frame.midY - visible.height / 2))
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        fitted = .artboard(id)
+        fittedSize = scrollView.contentSize
     }
 
     // MARK: Stepping through
@@ -835,6 +862,8 @@ final class CanvasView: NSView {
 
     /// Everything on screen at once (never larger than 100 %), centered.
     func zoomToFit() {
+        fitted = .whole
+        fittedSize = scrollView.contentSize
         guard document.frame.width > 0, scrollView.contentSize.width > 0 else { return }
         let fit = min(scrollView.contentSize.width / document.frame.width,
                       scrollView.contentSize.height / document.frame.height, 1)
@@ -846,6 +875,7 @@ final class CanvasView: NSView {
     }
 
     func zoom(by factor: CGFloat) {
+        userMoved()
         let center = NSPoint(x: scrollView.contentView.bounds.midX, y: scrollView.contentView.bounds.midY)
         scrollView.setMagnification(scrollView.magnification * factor, centeredAt: center)
     }
@@ -1029,7 +1059,21 @@ final class CanvasView: NSView {
 /// momentum included. It moves the view itself, rather than leave a board to a
 /// scroll view's page physics, which fit a surface that pans past its edges badly.
 private final class CanvasScrollView: NSScrollView {
+    /// You panned or zoomed (a scroll, a pinch, a drag on the board).
+    var onUserMove: (() -> Void)?
+
+    override func magnify(with event: NSEvent) {
+        onUserMove?()
+        super.magnify(with: event)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        onUserMove?()
+        super.smartMagnify(with: event)
+    }
+
     override func scrollWheel(with event: NSEvent) {
+        onUserMove?()
         let line: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
         let clip = contentView
         let origin = Self.panned(clip.bounds.origin, dx: event.scrollingDeltaX * line, dy: event.scrollingDeltaY * line,
@@ -1077,6 +1121,7 @@ private final class CanvasDocumentView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let start = dragStart, let scrollView = enclosingScrollView else { return }
+        (scrollView as? CanvasScrollView)?.onUserMove?()
         let clip = scrollView.contentView
         let scale = max(scrollView.magnification, 0.01)
         // The window's y goes up, this view's down.

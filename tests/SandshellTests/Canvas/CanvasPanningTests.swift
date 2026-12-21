@@ -99,6 +99,27 @@ struct CanvasPanningTests {
         #expect(abs(canvas.debugVisibleOrigin.x - far.x) < 0.5 && abs(canvas.debugVisibleOrigin.y - far.y) < 0.5,
                 "Stops with the board still in view")
     }
+
+    /// Opened from a chat's link while its pane was still a sliver: fitted
+    /// then, it was a speck once the pane opened. It fits again as it grows,
+    /// until you zoom or pan.
+    @Test func fitsAgainWhenItGrowsUntilYouZoom() async throws {
+        let (canvas, window, folder) = try await canvas()
+        defer { canvas.show(nil); window.orderOut(nil); window.close(); try? FileManager.default.removeItem(at: folder) }
+        canvas.setFrameSize(NSSize(width: 60, height: 60))
+        canvas.layoutSubtreeIfNeeded()
+        canvas.zoomToFit()
+        let sliver = canvas.debugMagnification
+        canvas.setFrameSize(NSSize(width: 800, height: 600))
+        canvas.layoutSubtreeIfNeeded()
+        let grown = canvas.debugMagnification
+        #expect(grown > sliver * 5, "Fitted to the pane it has now (\(sliver) → \(grown))")
+        canvas.zoom(by: 2)
+        let zoomed = canvas.debugMagnification
+        canvas.setFrameSize(NSSize(width: 700, height: 500))
+        canvas.layoutSubtreeIfNeeded()
+        #expect(canvas.debugMagnification == zoomed, "Where you put it")
+    }
 }
 
 /// Notes on artboards (`CanvasNote`, `CanvasView`): what the agent gets.
