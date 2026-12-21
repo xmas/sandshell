@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Sandshell
@@ -182,5 +183,41 @@ struct BuildLogTypesetterTests {
         #expect(pieces.count == 3)
         #expect(pieces[1] == .layers(count: 3, latest: "3a1ff53c2c55 downloaded  360.5 MB", indent: 6))
         #expect(pieces[2] == .text("✓ image — ready", indent: 2, full: nil))
+    }
+}
+@testable import Sandshell
+
+/// `BuildLogView`'s size under the pane's "Rebuilding…" status: it takes the
+/// size it's given (at the pane's priority), not its buttons' height.
+@MainActor
+struct BuildLogViewSizeTests {
+    @Test("The log is as tall as it's asked to be, alone or in the status stack", arguments: [false, true])
+    func takesItsHeight(inStack: Bool) {
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 1400, height: 1900))
+        let log = BuildLogView()
+        if inStack {
+            let stack = NSStackView(views: [log])
+            stack.orientation = .vertical
+            stack.alignment = .centerX
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            ])
+        } else {
+            container.addSubview(log)
+            NSLayoutConstraint.activate([
+                log.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                log.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            ])
+        }
+        // As TerminalStackController asks: 880×440, below windowSizeStayPut.
+        for size in [log.widthAnchor.constraint(equalToConstant: 880), log.heightAnchor.constraint(equalToConstant: 440)] {
+            size.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
+            size.isActive = true
+        }
+        container.layoutSubtreeIfNeeded()
+        #expect(log.frame.size == NSSize(width: 880, height: 440))
     }
 }

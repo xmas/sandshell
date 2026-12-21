@@ -52,6 +52,10 @@ final class BuildLogView: NSView, NSTextViewDelegate {
 
         divider.boxType = .separator
         divider.translatesAutoresizingMaskIntoConstraints = false
+        // A separator is 1 pt tall at its own will (it's made lying down): left
+        // to hug that, it held the whole log to its buttons' height.
+        divider.setContentHuggingPriority(.defaultLow, for: .vertical)
+        divider.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         addSubview(divider)
 
         textView.isEditable = false
