@@ -40,6 +40,13 @@ final class ChatSessionView: NSView {
     private let signInTitle = NSTextField(labelWithString: "")
     private let signInDetail = NSTextField(wrappingLabelWithString: "")
     private let signInButton = NSButton(title: "Sign In…", target: nil, action: nil)
+    /// Its agent wants a browser in a folder that hasn't allowed agents one:
+    /// asked here too, not only in the browser beside the chat (out of sight
+    /// when another chat, or another window, is in front).
+    private let browserCard = NSStackView()
+    private let browserTitle = NSTextField(labelWithString: "")
+    /// The answer to the browser question (Allow Full Control: true).
+    var onBrowserAnswer: ((Bool) -> Void)?
     /// How the start's going, when it's slow or failed (`ChatStartDetailsView`).
     private lazy var startDetails: NSView = {
         let host = NSHostingView(rootView: ChatStartDetailsView(session: session) {
@@ -242,6 +249,7 @@ final class ChatSessionView: NSView {
         permissionBar.isHidden = true
         permissionBar.setAccessibilityIdentifier("chat-permission")
         buildSignInCard()
+        buildBrowserCard()
 
         let draftID = session.ownSessionID
         composer.draftID = draftID
@@ -307,7 +315,7 @@ final class ChatSessionView: NSView {
         updatePieces()
 
         // Permission bar + composer stack: a hidden bar collapses (no blank band).
-        let bottom = NSStackView(views: [permissionBar, signInCard, startDetails, planView, queuedView, composer])
+        let bottom = NSStackView(views: [permissionBar, browserCard, signInCard, startDetails, planView, queuedView, composer])
         bottomStack = bottom
         bottom.orientation = .vertical
         bottom.alignment = .width
@@ -895,6 +903,53 @@ final class ChatSessionView: NSView {
     }
 
     @objc private func signInClicked() { onSignIn?() }
+
+    // MARK: A browser, asked for
+
+    private func buildBrowserCard() {
+        browserTitle.font = .role(.bodyEmphasis)
+        let detail = NSTextField(wrappingLabelWithString: "It wants to open a page beside this chat. Agents here could go to any website, "
+            + "click, type and run scripts, and act as you on sites you sign in to in that browser. It has its own cookies, "
+            + "can’t reach this Mac’s other servers or your network, and you can take over at any time.")
+        detail.font = .role(.body)
+        detail.textColor = .secondaryLabelColor
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let notNow = NSButton(title: "Not Now", target: self, action: #selector(browserNotNow))
+        let allow = NSButton(title: "Allow Full Control", target: self, action: #selector(browserAllow))
+        notNow.setAccessibilityIdentifier("chat-browser-not-now")
+        allow.setAccessibilityIdentifier("chat-browser-allow")
+        for b in [notNow, allow] { b.bezelStyle = .rounded; b.controlSize = .small }
+        let buttons = NSStackView(views: [notNow, allow])
+        buttons.spacing = 8
+        browserCard.orientation = .vertical
+        browserCard.alignment = .leading
+        browserCard.spacing = 6
+        browserCard.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        browserCard.wantsLayer = true
+        browserCard.layer?.cornerRadius = 10
+        browserCard.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.15).cgColor
+        for v in [browserTitle, detail, buttons] { browserCard.addArrangedSubview(v) }
+        browserCard.isHidden = true
+        browserCard.setAccessibilityIdentifier("chat-browser-question")
+    }
+
+    /// Ask (the folder's name), or take the question down (nil: answered, or given up on).
+    func showBrowserQuestion(folder: String?) {
+        browserCard.isHidden = folder == nil
+        guard let folder else { return }
+        browserTitle.stringValue = "\(session.agent.displayName) wants to use a browser. Let agents use browsers in “\(folder)”?"
+    }
+
+    /// Whether the browser question is up (tests).
+    var isAskingForBrowser: Bool { !browserCard.isHidden }
+
+    @objc private func browserAllow() { onBrowserAnswer?(true) }
+    @objc private func browserNotNow() { onBrowserAnswer?(false) }
+
+    /// Follow `asking` (the folder's name while this chat's browser asks).
+    func watchBrowserQuestion(_ asking: AnyPublisher<String?, Never>) {
+        asking.removeDuplicates().sink { [weak self] in self?.showBrowserQuestion(folder: $0) }.store(in: &bag)
+    }
 
     @objc private func sendAgainClicked() {
         // It had files with it, which aren't kept: its text goes back in the field.

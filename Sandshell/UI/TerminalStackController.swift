@@ -2048,6 +2048,11 @@ final class TerminalStackController: NSViewController {
                 (view?.window?.windowController as? MainWindowController)?
                     .signInToClaude(account: accountName, sandbox: onMac ? nil : containerName)
             }
+            // Its agent asking for a browser: asked above the composer too.
+            view.onBrowserAnswer = { [controller] allow in BrowserHub.hub(for: controller.rootURL).answer(allow) }
+            let folderName = controller.rootURL.lastPathComponent
+            view.watchBrowserQuestion(controller.$browsers
+                .map { $0[id]?.contains(where: \.isAsking) == true ? folderName : nil }.eraseToAnyPublisher())
             view.placeText = { [weak controller, weak chat] in
                 guard let controller else { return nil }
                 // Another agent's sign-in isn't its section's Claude account.

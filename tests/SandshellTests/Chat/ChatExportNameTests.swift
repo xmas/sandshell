@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Testing
 @testable import Sandshell
 
@@ -62,5 +63,36 @@ struct ChatEscapeTests {
         // With nothing above it: nothing happens (no crash).
         chat.removeFromSuperview()
         chat.cancelOperation(nil)
+    }
+}
+
+/// An agent asking for a browser in a folder that hasn't allowed one: the
+/// question shows above the chat's composer, not only in the browser beside it.
+@MainActor
+struct ChatBrowserQuestionTests {
+    @Test func theCardFollowsTheQuestionAndAnswers() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "chat-browser-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.path(percentEncoded: false)
+        let chat = ChatSessionView(session: ChatSession(title: "Claude", containerName: "test-sandbox", workdir: path, home: path))
+        let asking = CurrentValueSubject<String?, Never>(nil)
+        chat.watchBrowserQuestion(asking.eraseToAnyPublisher())
+        #expect(!chat.isAskingForBrowser)
+        asking.send("Code")
+        #expect(chat.isAskingForBrowser)
+        var answers: [Bool] = []
+        chat.onBrowserAnswer = { answers.append($0) }
+        let allow = try #require(Self.button("chat-browser-allow", in: chat))
+        allow.performClick(nil)
+        #expect(answers == [true])
+        asking.send(nil)
+        #expect(!chat.isAskingForBrowser)
+    }
+
+    static func button(_ id: String, in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.accessibilityIdentifier() == id { return button }
+        for sub in view.subviews { if let found = button(id, in: sub) { return found } }
+        return nil
     }
 }
