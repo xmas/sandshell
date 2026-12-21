@@ -117,6 +117,12 @@ final class WorkspaceController: ObservableObject {
     private var containerSyncTask: Task<Void, Never>?
     private var containerSyncQueued = false
     private var clockCancellable: AnyCancellable?
+    private var sandboxAccountCancellable: AnyCancellable?
+    /// Sandboxes asked who they're signed in as, while running (`learnSandboxAccount`).
+    private var askedSandboxAccounts: Set<String> = []
+    /// Each sandbox's account as its Claude Code says (`ClaudeAccounts.remember`
+    /// keeps it): the sidebar's heading updates when one is learned.
+    @Committed private(set) var sandboxAccounts: [String: String] = [:]
     private var statusFeedCancellable: AnyCancellable?
     private var statusFeedMTime: Date?
 
@@ -1190,7 +1196,11 @@ final class WorkspaceController: ObservableObject {
                 Log.info(.workspace, "no sandbox '\(name)' yet: made when a session needs it")
                 return
             }
-            try await self.bringUpContainer(for: agent, onMismatch: onMismatch)
+            // One that asks (the window opening) waits out a bring-up under way
+            // and then looks again: joining it took that one's answer, and the
+            // chats a window restores attach as they are, so a sandbox behind
+            // Sandshell's kit was never offered its rebuild.
+            try await self.bringUpContainer(for: agent, onMismatch: onMismatch, recheck: onMismatch == .prompt)
         }
     }
 
@@ -1201,6 +1211,42 @@ final class WorkspaceController: ObservableObject {
         startContainerPolling()
         startSubagentPolling()
         startClock()
+        // Who the Claude sandbox is signed in as, once it's running.
+        if sandboxAccountCancellable == nil {
+            // Asked again each time it starts (a rebuild, or a sign-in since).
+            sandboxAccountCancellable = $containerPhases.map { $0[.claude] == .running }.removeDuplicates()
+                .sink { [weak self] running in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if running { await self.learnSandboxAccount() } else { self.askedSandboxAccounts.removeAll() }
+                    }
+                }
+        }
+    }
+
+    /// Ask Claude Code in the running Claude sandbox who it's signed in as
+    /// (`claude auth status`): sbx's sign-in, which a chat in it can't name
+    /// (behind sbx's proxy it has only a placeholder token), or the folder's
+    /// own account (`CLAUDE_CONFIG_DIR`). Each time it's seen running; never
+    /// starts one (`sbx exec` would).
+    func learnSandboxAccount() async {
+        let name = containerName(for: .claude)
+        guard !isChats, containerPhases[.claude] == .running, askedSandboxAccounts.insert(name).inserted else { return }
+        let ownAccount = config.claudeAccount != nil
+        // The config its chats launch with (the Mac's ~/.claude, mounted, or the folder's account's).
+        let configDir = claudeHome(of: .sandbox).appending(path: ".claude").path(percentEncoded: false)
+        let script = "CLAUDE_CONFIG_DIR=\(SbxCommand.shellQuote(configDir)) claude auth status 2>/dev/null"
+        guard let output = await SbxClient.shared.exec(inSandbox: name, script: script),
+              let email = ClaudeAccounts.email(fromAuthStatus: output) else {
+            Log.info(.workspace, "'\(name)': Claude Code didn't say who it's signed in as")
+            return
+        }
+        ClaudeAccounts.remember(email, for: ClaudeAccounts.sandboxKey(name))
+        // sbx's one sign-in, unless this sandbox has its own key or account.
+        if !ownAccount, await !SbxClient.shared.anthropicSecretScopes(sandbox: name).own {
+            ClaudeAccounts.remember(email, for: ClaudeAccounts.sharedSandboxKey)
+        }
+        sandboxAccounts[name] = email
     }
 
     /// Every few seconds: the subagents each Claude session's transcript has

@@ -234,6 +234,7 @@ final class MainWindowController: NSWindowController {
         }
         sandboxObserver = controller.$containerPhases.map { _ in () }
             .merge(with: controller.$sandboxBusy.map { _ in () })
+            .merge(with: controller.$sandboxAccounts.map { _ in () })
             .sink { [weak self] in
                 Task { @MainActor [weak self] in self?.sidebar?.refreshSections() }
             }

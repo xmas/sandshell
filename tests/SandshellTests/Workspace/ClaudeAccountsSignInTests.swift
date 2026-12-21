@@ -157,3 +157,37 @@ struct ClaudeSignInTests {
     }
     #endif
 }
+
+/// Who a sandbox's Claude Code says it's signed in as (`claude auth status`,
+/// asked through `sbx exec`): the sidebar names sbx's sign-in by it.
+struct ClaudeAuthStatusTests {
+    @Test("A signed-in account's email is read from claude auth status")
+    func readsTheEmail() {
+        let output = """
+        {
+          "loggedIn": true,
+          "authMethod": "claude.ai",
+          "email": "me@home.net",
+          "orgName": "me@home.net's Organization",
+          "subscriptionType": "max"
+        }
+        """
+        #expect(ClaudeAccounts.email(fromAuthStatus: output) == "me@home.net")
+    }
+
+    @Test("Nothing when it isn't signed in, says no email, or isn't JSON", arguments: [
+        #"{"loggedIn": false, "email": "me@home.net"}"#,
+        #"{"loggedIn": true, "authMethod": "api_key"}"#,
+        #"{"loggedIn": true, "email": ""}"#,
+        "Not logged in. Run claude auth login.",
+        "",
+    ])
+    func nothingToName(output: String) {
+        #expect(ClaudeAccounts.email(fromAuthStatus: output) == nil)
+    }
+
+    @Test("A line before the JSON (a warning) doesn't hide it")
+    func skipsWhatComesBefore() {
+        #expect(ClaudeAccounts.email(fromAuthStatus: "warning: something\n{\"loggedIn\": true, \"email\": \"a@b.co\"}") == "a@b.co")
+    }
+}

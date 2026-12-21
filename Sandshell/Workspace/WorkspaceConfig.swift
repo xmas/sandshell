@@ -273,6 +273,16 @@ enum ClaudeAccounts {
     static func sandboxKey(_ sandbox: String) -> String { "@sandbox/\(sandbox)" }
     static let sharedSandboxKey = "@sandbox"
 
+    /// The email `claude auth status` prints (its JSON: `"email"` while
+    /// `"loggedIn"`); nil when it isn't signed in to an account with one.
+    static func email(fromAuthStatus output: String) -> String? {
+        guard let json = SbxClient.firstJSONObject(in: output), let data = json.data(using: .utf8),
+              let status = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              status["loggedIn"] as? Bool != false,
+              let email = status["email"] as? String, email.contains("@") else { return nil }
+        return email
+    }
+
     /// Who an account's folder says is signed in: the email Claude Code keeps
     /// in its `.claude.json` (beside `~/.claude`, or in a named account's).
     static func signedInEmail(_ account: String?, home: URL) -> String? {
