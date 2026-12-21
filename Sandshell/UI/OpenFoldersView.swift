@@ -57,7 +57,7 @@ struct OpenFoldersView: View {
                             query: query, selectedID: selected?.id) { open($0, .open) }
             Divider()
             OpenFoldersFooter(selected: selected, runner: selected.map(runner(of:)) ?? newRunner,
-                              typingPath: OpenPalette.isPath(query), folderCount: roots.count)
+                              typingPath: OpenPalette.isPath(query), folderCount: roots.count, onChoose: onChoose)
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let folder = urls.first(where: { OpenPalette.subfolders($0.path(percentEncoded: false)) != nil }) else { return false }
@@ -128,13 +128,15 @@ struct OpenFoldersView: View {
     }
 }
 
-/// The palette's foot: what the keys do with the selected row, and how many
-/// folders Sandshell knows.
+/// The palette's foot: what the keys do with the selected row, how many
+/// folders Sandshell knows, and Choose Folder… (any folder, from a panel),
+/// always there.
 struct OpenFoldersFooter: View {
     let selected: OpenPalette.Row?
     let runner: AgentRunner
     let typingPath: Bool
     let folderCount: Int
+    var onChoose: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 14) {
@@ -152,6 +154,13 @@ struct OpenFoldersFooter: View {
                 Text("^[\(folderCount) folder](inflect: true)")
                     .font(.role(.meta)).foregroundStyle(.tertiary)
             }
+            Button(action: onChoose) {
+                Label("Choose Folder…", systemImage: "folder.badge.plus").font(.role(.meta))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Open any folder on this Mac")
+            .accessibilityIdentifier("open-choose-folder")
         }
         .padding(.horizontal, 14).padding(.vertical, 9)
         .background(Color(nsColor: .controlBackgroundColor))
