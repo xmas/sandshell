@@ -204,6 +204,8 @@ struct WorkspaceConfig: Codable {
 struct AccountTitle: Hashable, Sendable {
     var name: String
     var note: String?
+    /// False when nothing has said who's signed in (sbx's sign-in, before a chat tells).
+    var isKnown = true
     var text: String { [name, note].compactMap(\.self).joined(separator: " ") }
 }
 
@@ -326,7 +328,8 @@ enum ClaudeAccounts {
         let seen = seen(sandboxKey(sandbox)) ?? seen(sharedSandboxKey)
         if let seen, seen.contains("@") { return AccountTitle(name: seen) }
         if seen?.hasPrefix("API key") == true { return AccountTitle(name: sandbox, note: "API key") }
-        return AccountTitle(name: "Your sandboxes’ Claude")
+        // sbx's one Claude sign-in, which no chat has named yet.
+        return AccountTitle(name: "Claude · sbx’s sign-in", isKnown: false)
     }
 
     /// Sign in without opening Claude Code itself, which first asks for a

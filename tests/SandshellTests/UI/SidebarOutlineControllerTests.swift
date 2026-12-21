@@ -466,6 +466,36 @@ struct SidebarListedRowsTests {
     }
 }
 
+/// The account line under the folder: who, then where as a chip.
+@MainActor
+struct SidebarAccountHeaderTests {
+    private let palette = SidebarPalette(background: .black, foreground: .white, isDark: true)
+
+    private func header(_ section: SidebarSection, width: CGFloat) -> SidebarAccountHeader {
+        let header = SidebarAccountHeader()
+        header.show(section, tip: nil, palette: palette)
+        header.frame = NSRect(x: 0, y: 0, width: width, height: 26)
+        header.layoutSubtreeIfNeeded()
+        return header
+    }
+
+    @Test func theChipSaysWhereWhileThereIsRoom() {
+        let you = AccountTitle(name: "you@example.com")
+        #expect(header(SidebarSection(place: .sandbox, account: you, state: .running), width: 280).debugChipWord == "Sandbox")
+        #expect(header(SidebarSection(place: .sandbox, account: you, state: .stopped), width: 280).debugChipWord == "Sandbox · Stopped")
+        #expect(header(SidebarSection(place: .mac, account: you, state: nil), width: 280).debugChipWord == "This Mac")
+        #expect(header(SidebarSection(place: .sandbox, account: you, state: .running), width: 120).debugChipWord == nil,
+                "narrow: only its icon")
+    }
+
+    @Test func anAccountNoChatHasNamedIsDimmed() {
+        let unknown = AccountTitle(name: "Claude · sbx’s sign-in", isKnown: false)
+        #expect(header(SidebarSection(place: .sandbox, account: unknown, state: .running), width: 280).debugNameColor == palette.muted)
+        #expect(header(SidebarSection(place: .sandbox, account: AccountTitle(name: "you@example.com"), state: .running), width: 280)
+            .debugNameColor == palette.foreground)
+    }
+}
+
 /// The accounts' tiles (`AccountRail`).
 @MainActor
 struct AccountRailTests {

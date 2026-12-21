@@ -370,35 +370,91 @@ final class SidebarFolderHeader: SidebarMenuHeader {
     override func accessibilityLabel() -> String? { "Folder: \(nameLabel.stringValue)" }
 }
 
-/// Under the folder, small: the account whose chats are listed, and where it
-/// runs. A click opens its menu (its sandbox, its sign-in, Remove).
+/// Under the folder, small: the account whose chats are listed, then where it
+/// runs as the title strip's chip (a blue Sandbox, an amber This Mac; just its
+/// icon when narrow). A click anywhere opens its menu (its sandbox, its
+/// sign-in, Remove).
 final class SidebarAccountHeader: SidebarMenuHeader {
     private(set) var section: SidebarSection?
     private let nameLabel = NSTextField.sidebarLabel(.role(.meta))
-    private let icon = NSImageView()
-    private let placeLabel = NSTextField.sidebarLabel(.role(.meta))
+    private let boxChip = StripCrumb(symbol: AgentRunner.sandbox.symbolName, role: .meta, padding: 6)
+    private let macChip = StripCrumb(symbol: AgentRunner.mac.symbolName, role: .meta, padding: 6)
+    private var chip: StripCrumb { section?.place.isMac == true ? macChip : boxChip }
+    private var chipWidth: NSLayoutConstraint?
+    private static let chipHeight: CGFloat = 20
 
     init() {
         super.init(chevron: 8)
-        icon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
-        lay(icon, nameLabel, [placeLabel, chevron], vertical: 3)
+        boxChip.tint = .systemBlue
+        boxChip.restingColor = NSColor.systemBlue.withAlphaComponent(0.14)
+        macChip.tint = .systemOrange
+        macChip.restingColor = NSColor.systemOrange.withAlphaComponent(0.14)
+        for view in [nameLabel, boxChip, macChip, chevron] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
+        }
+        macChip.isHidden = true
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        var constraints = [
+            heightAnchor.constraint(equalToConstant: 26),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarMetrics.rowPadding),
+            chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+        ]
+        for chip in [boxChip, macChip] {
+            constraints += [
+                chip.heightAnchor.constraint(equalToConstant: Self.chipHeight),
+                chip.leadingAnchor.constraint(greaterThanOrEqualTo: nameLabel.trailingAnchor, constant: 6),
+                chip.trailingAnchor.constraint(equalTo: chevron.leadingAnchor, constant: -4),
+            ]
+        }
+        NSLayoutConstraint.activate(constraints)
     }
 
     func show(_ section: SidebarSection, tip: String?, palette: SidebarPalette) {
         self.section = section
         self.palette = palette
         nameLabel.stringValue = section.account.text
-        nameLabel.textColor = palette.dimForeground
+        nameLabel.textColor = section.account.isKnown ? palette.foreground : palette.muted
         chevron.contentTintColor = palette.muted
-        icon.image = NSImage(systemSymbolName: section.place.runner.symbolName, accessibilityDescription: nil)
-        icon.contentTintColor = section.place.isMac ? .systemOrange : .systemBlue
-        placeLabel.stringValue = "· " + section.shortPlaceLine
-        placeLabel.textColor = palette.muted
+        boxChip.isHidden = section.place.isMac
+        macChip.isHidden = !section.place.isMac
+        chip.set(title: section.shortPlaceLine, tip: "")
         toolTip = [section.account.text + " · " + section.placeLine, tip].compactMap(\.self).joined(separator: "\n")
         setAccessibilityIdentifier(section.place.isMac ? "sidebar-mac" : "sidebar-sandbox")
+        needsLayout = true
+    }
+
+    /// The chip says its word while the name fits beside it, else only its icon.
+    override func layout() {
+        let chip = self.chip
+        chip.showsLabel = true
+        let room = bounds.width - SidebarMetrics.rowPadding - 6 - 4 - chevron.intrinsicContentSize.width - 6
+        chip.showsLabel = ceil(nameLabel.intrinsicContentSize.width) + chip.naturalWidth <= room
+        let width = ceil(chip.naturalWidth)
+        if chipWidth?.firstItem !== chip || chipWidth?.constant != width {
+            chipWidth?.isActive = false
+            chipWidth = chip.widthAnchor.constraint(equalToConstant: width)
+            chipWidth?.isActive = true
+        }
+        super.layout()
+    }
+
+    // The chip is part of the line: a click on it opens the account's menu.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, frame.contains(point) else { return nil }
+        return self
     }
 
     override func accessibilityLabel() -> String? { section.map { "\($0.account.text), \($0.placeLine)" } }
+
+    #if DEBUG
+    /// Tests: the chip's word as shown (nil: only its icon), and the name's color.
+    var debugChipWord: String? { chip.showsLabel && !chip.isHidden ? chip.label.stringValue : nil }
+    var debugNameColor: NSColor? { nameLabel.textColor }
+    #endif
 }
 
 /// In a search over several accounts: whose matches follow.

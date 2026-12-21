@@ -511,6 +511,21 @@ final class SidebarListController: NSViewController {
                                         onAdd: { [weak self] in self?.window?.addSection() },
                                         menu: { [weak self] in self?.window?.sectionMenu($0) })
     private lazy var railHost = NSHostingView(rootView: rail)
+    /// The rail's width: none while the folder has one account.
+    private var railWidth: NSLayoutConstraint?
+    /// The footer: a terminal on this Mac, the Status Debug window, and Add
+    /// Account while there's no rail to hold it.
+    private let footer = NSStackView()
+    private let footerBorder = NSView()
+    private lazy var terminalButton = NSButton.symbol(
+        "apple.terminal", label: "Open a Terminal on This Mac", pointSize: TypeRole.body.symbolPointSize,
+        size: NSSize(width: 32, height: 30), target: self, action: #selector(openHostTerminal), id: "sidebar-terminal")
+    private lazy var debugButton = NSButton.symbol(
+        "ladybug", label: "Status Debug", pointSize: TypeRole.body.symbolPointSize,
+        size: NSSize(width: 32, height: 30), target: self, action: #selector(statusDebugClicked), id: "sidebar-debug")
+    private lazy var addAccountButton = NSButton.symbol(
+        "person.badge.plus", label: "Add Account…", pointSize: TypeRole.body.symbolPointSize,
+        size: NSSize(width: 32, height: 30), target: self, action: #selector(addAccountClicked), id: "sidebar-add-account")
     /// The window's folder, and under it the account whose chats are listed.
     private let folderHeader = SidebarFolderHeader()
     private let accountHeader = SidebarAccountHeader()
@@ -648,14 +663,26 @@ final class SidebarListController: NSViewController {
         emptyStateStack.addArrangedSubview(emptyStateSpinner)
         emptyStateStack.addArrangedSubview(emptyStateLabel)
 
-        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, searchField, scroll, emptyStateStack] as [NSView] {
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footer.orientation = .horizontal
+        footer.spacing = 4
+        footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        footer.setViews([terminalButton, debugButton, addAccountButton], in: .leading)
+        footer.setAccessibilityIdentifier("sidebar-footer")
+        footerBorder.translatesAutoresizingMaskIntoConstraints = false
+        footerBorder.wantsLayer = true
+
+        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, searchField, scroll, emptyStateStack,
+                  footerBorder, footer] as [NSView] {
             container.addSubview(v)
         }
+        let railWidth = railHost.widthAnchor.constraint(equalToConstant: AccountRail.width)
+        self.railWidth = railWidth
         NSLayoutConstraint.activate([
             railHost.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             railHost.topAnchor.constraint(equalTo: container.topAnchor),
             railHost.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            railHost.widthAnchor.constraint(equalToConstant: AccountRail.width),
+            railWidth,
 
             // The traffic lights' band, with the sidebar's toggle at its end.
             sidebarToggle.centerYAnchor.constraint(equalTo: container.topAnchor, constant: TrafficLightInsetWindow.lightsCenter),
@@ -667,7 +694,7 @@ final class SidebarListController: NSViewController {
             folderHeader.trailingAnchor.constraint(lessThanOrEqualTo: newSessionButton.leadingAnchor, constant: -6),
             accountHeader.topAnchor.constraint(equalTo: folderHeader.bottomAnchor, constant: 2),
             accountHeader.leadingAnchor.constraint(equalTo: folderHeader.leadingAnchor),
-            accountHeader.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -SidebarMetrics.rowInset),
+            accountHeader.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -SidebarMetrics.rowInset),
             newSessionButton.centerYAnchor.constraint(equalTo: folderHeader.centerYAnchor),
             newSessionButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             newSessionButton.widthAnchor.constraint(equalToConstant: 28),
@@ -680,7 +707,15 @@ final class SidebarListController: NSViewController {
             scroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: railHost.trailingAnchor),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: footerBorder.topAnchor),
+            footerBorder.leadingAnchor.constraint(equalTo: railHost.trailingAnchor, constant: 12),
+            footerBorder.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            footerBorder.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            footerBorder.heightAnchor.constraint(equalToConstant: 1),
+            footer.leadingAnchor.constraint(equalTo: railHost.trailingAnchor),
+            footer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 40),
 
             emptyStateStack.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyStateStack.centerYAnchor.constraint(equalTo: scroll.centerYAnchor, constant: -20),
@@ -707,6 +742,8 @@ final class SidebarListController: NSViewController {
         newSessionButton.layer?.cornerRadius = 8
         sidebarToggle.contentTintColor = p.muted
         sidebarToggle.hoverBackgroundColor = p.hoverFill
+        footerBorder.layer?.backgroundColor = p.separator.cgColor
+        for button in [terminalButton, debugButton, addAccountButton] { button.contentTintColor = p.muted }
         rail.colors = desk
         refreshAccounts()
     }
@@ -750,6 +787,11 @@ final class SidebarListController: NSViewController {
             return .init(place: place, title: section.account.text, placeLine: section.placeLine,
                          needsYou: states.contains(.needsYou), isWorking: states.contains(.working))
         }
+        // One account needs no rail: Add Account waits in the footer.
+        let showsRail = rail.tiles.count > 1
+        railHost.isHidden = !showsRail
+        railWidth?.constant = showsRail ? AccountRail.width : 0
+        addAccountButton.isHidden = showsRail
         guard rail.tiles != self.rail.tiles || rail.shown != self.rail.shown || rail.colors != railHost.rootView.colors else { return }
         self.rail = rail
         railHost.rootView = rail
@@ -758,6 +800,15 @@ final class SidebarListController: NSViewController {
     private var window: MainWindowController? { view.window?.windowController as? MainWindowController }
 
     @objc private func sidebarToggleClicked() { onToggleSidebar?() }
+    @objc private func addAccountClicked() { window?.addSection() }
+    @objc private func statusDebugClicked() { openStatusDebugWindow() }
+    #if DEBUG
+    /// Self-test: whether the rail shows, and the footer's buttons that do, left to right.
+    var debugShowsRail: Bool { !railHost.isHidden }
+    var debugFooterButtons: [String] {
+        [terminalButton, debugButton, addAccountButton].filter { !$0.isHidden }.compactMap { $0.accessibilityIdentifier() }
+    }
+    #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
