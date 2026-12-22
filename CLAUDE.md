@@ -59,7 +59,7 @@ scripts/xcode-sandbox.py test AgentQuestionTests # build, then these suites
 scripts/xcode-sandbox.py build                   # scripts/xcode-sandbox.py log warning for warnings
 ```
 
-**Several sessions work in this checkout at once, with one Xcode.** `xcode-sandbox.py` has them take turns: a build, test, launch or release waits for the one before it (it says whose), so don't work around a wait or drive Xcode any other way. The debug app has one owner at a time; everyone goes on editing, building and testing meanwhile.
+**Several sessions work in this checkout at once, with one Xcode.** `xcode-sandbox.py` has them take turns: a build, test, launch or release waits for the one before it (it says whose), so don't work around a wait or drive Xcode any other way. The debug app has one owner at a time; everyone goes on editing and building meanwhile, and tests wait until it's let go of (they may close it), so `stop` as soon as you're done.
 
 ```bash
 scripts/xcode-sandbox.py status          # who has Xcode, and the debug app

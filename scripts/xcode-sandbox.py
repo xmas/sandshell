@@ -32,8 +32,10 @@ longer than that reads as no result: run fewer suites.
 Several sessions share the checkout and the one Xcode, so they take turns:
 anything that builds, tests, launches or switches schemes waits for the one
 before it (a lock this sandbox's sessions share). The debug app has one owner at
-a time, written where every session on the folder sees it; editing, building and
-testing go on meanwhile. A build has everyone's edits in it, finished or not.
+a time, written where every session on the folder sees it. Editing and building
+go on meanwhile; tests build, then wait for it to be let go of, since the app
+that hosts them has the debug app's bundle id and may close it. A build has
+everyone's edits in it, finished or not.
 
 It drives the user's real Xcode, which must have Sandshell.xcodeproj open. A
 new source file needs `xcodegen generate` on the Mac first.
@@ -196,6 +198,26 @@ def stop_app(ws, take=False):
         say(call("StopProject", {"workspaceIdentifier": ws}))
         DEBUG_RUN.unlink(missing_ok=True)
         return True
+
+
+def testing(ws, doing, work, build_first=True):
+    """Run tests, but not under a debug app another session has open: whoever
+    is looking at it could lose it. Broken code is told before the wait."""
+    told = False
+    while True:
+        with Turn(doing):
+            if build_first and not build(ws):
+                return False
+            other = others_run()
+            if not other:
+                if debug_run():
+                    say("Your debug app may close: tests run in an app with its bundle id. `run` opens it again.")
+                return work()
+        if not told:
+            say(f"The tests wait: {describe(other)}. They run once it's let go of, or its time is up.")
+            told = True
+        while others_run():
+            time.sleep(5)
 
 
 def status():
@@ -434,7 +456,9 @@ def main():
             return 0 if run_app(workspace(), "a debug run") else 1
         if tool == "StopProject":
             return 0 if stop_app(workspace()) else 1
-        if READ_ONLY.match(tool):
+        if tool in ("RunSomeTests", "RunAllTests"):
+            testing(workspace(), tool, lambda: print(call(tool, arguments)), build_first=False)
+        elif READ_ONLY.match(tool):
             print(call(tool, arguments))
         else:
             with Turn(tool):
@@ -463,8 +487,8 @@ def main():
     elif command == "test":
         ws = workspace()
         names = sys.argv[2:]
-        with Turn(f"testing {', '.join(names[:3])}{'…' if len(names) > 3 else ''}" if names else "running every test"):
-            return 0 if build(ws) and (test(ws, names) if names else test_all(ws)) else 1
+        doing = f"testing {', '.join(names[:3])}{'…' if len(names) > 3 else ''}" if names else "running every test"
+        return 0 if testing(ws, doing, lambda: test(ws, names) if names else test_all(ws)) else 1
     else:
         print(__doc__)
     return 0

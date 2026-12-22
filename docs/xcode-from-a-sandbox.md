@@ -107,7 +107,13 @@ What it does, and the traps it works around:
     `.sandshell/xcode/debug-run.json`: the session, what for, and until when
     (30 minutes). `run` and `stop` refuse another session's. A run started with
     ⌘R isn't in it.
-  - Building and testing don't close an open debug app, so they go on.
+  - Building goes on while another session has the debug app. Tests build, then
+    wait for it to be let go of (30 minutes at most): the app that hosts them
+    has the debug app's bundle id, and a run has been found gone after tests.
+    An app opened with ⌘R isn't recorded, so tests don't wait for that one.
+  - `StopProject` says "The app was stopped" with the test host's process id
+    too, long after it ended: it's no proof that an app was open.
+    `GetConsoleOutput` is ("Launch Session: Sandshell … State: running").
   - `python3 -B -m unittest discover tests/scripts` checks this with a fake
     Xcode.
 

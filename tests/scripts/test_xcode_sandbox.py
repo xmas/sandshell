@@ -85,7 +85,7 @@ class SharingXcode(unittest.TestCase):
         stuck.wait()
         self.assertEqual(self.do("b", "build")[0], 0)
 
-    def test_one_debug_app_and_work_goes_on(self):
+    def test_one_debug_app_and_builds_go_on(self):
         self.assertEqual(self.do("a", "run", "the page bar")[0], 0)
         opened = self.log.read_text()
         for refused in (["run", "mine"], ["stop"], ["call", "RunProject"], ["call", "StopProject"]):
@@ -93,10 +93,33 @@ class SharingXcode(unittest.TestCase):
             self.assertEqual(code, 1, refused)
             self.assertIn("the page bar", output)
         self.assertEqual(self.log.read_text(), opened, "nothing reached Xcode")
-        self.assertEqual(self.do("b", "test", "FooTests")[0], 0)
+        self.assertEqual(self.do("b", "build")[0], 0)
         self.assertIn("the page bar", self.do("b", "status")[1])
         self.assertEqual(self.do("a", "stop")[0], 0)
         self.assertEqual(self.do("b", "run", "mine")[0], 0)
+
+    def test_tests_wait_for_anothers_debug_app(self):
+        self.do("a", "run", "the page bar")
+        for command in (["test", "FooTests"], ["call", "RunSomeTests", "{}"]):
+            waiting = self.start("b", *command)
+            time.sleep(0.8)
+            self.assertIsNone(waiting.poll(), command)
+            self.assertNotIn("b RunSomeTests", self.log.read_text())
+            # It waits without holding Xcode.
+            self.assertEqual(self.do("c", "build")[0], 0)
+            self.do("a", "stop")
+            output, _ = waiting.communicate(timeout=30)
+            self.assertEqual(waiting.returncode, 0, output)
+            self.assertIn("The tests wait: ", output)
+            self.assertIn("b RunSomeTests ends", self.log.read_text())
+            self.log.write_text("")
+            self.do("a", "run", "the page bar")
+
+    def test_your_own_debug_app_doesnt_hold_your_tests(self):
+        self.do("a", "run", "the page bar")
+        code, output = self.do("a", "test", "FooTests")
+        self.assertEqual(code, 0, output)
+        self.assertIn("Your debug app may close", output)
 
     def test_waiting_for_the_debug_app(self):
         self.do("a", "run", "first")
