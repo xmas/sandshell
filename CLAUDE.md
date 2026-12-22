@@ -147,6 +147,7 @@ AppDelegate (@main)
 | `Files/FilesPaneController.swift` | Files sidebar: three columns — `FileTreeController` (tree, git badges, Changed view, Commits), `FileEditorController` (editor, Markdown preview, Changes/hunks), and its diff column; tree and diff column collapse |
 | `Files/FileNavigation.swift` | Open Quickly (⇧⌘O), Go to Line |
 | `Files/FileModel.swift` | Git status, hunks, file nodes, FSEvents `FileWatcher` |
+| `Sbx/NetworkRequests.swift`, `UI/NetworkRequestsWindowController.swift` | Sandboxes waiting to reach a host: sbx refuses a host no rule allows and leaves an approval (`sbx policy approval ls --json`); `NetworkRequests` polls them for the app (4 s), and they're asked in the chats of that sandbox (a card above the composer), the sidebar's foot, the menu bar (`StatusMenu`), a notification per host (`NotificationManager`, with its answers) and Window ▸ Network Requests (⌥⌘K). Allow is sbx's `allow` (that sandbox, that host:port); Allow / Block Everywhere add a global rule and settle every sandbox's request for it |
 | `Sbx/SandboxAccess.swift` | What a sandbox can see of a folder (mount, ro/rw, VM details) for the sandbox chip and Files |
 | `Sbx/AgentProfileStore.swift` | Custom agents registered from `kind: sandbox` kits (name, icon, color, kit ref) |
 | `Sbx/KitDrift.swift` | A sandbox's actual kits vs the workspace config (adopt / ignore) |

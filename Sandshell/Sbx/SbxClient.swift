@@ -41,6 +41,46 @@ actor SbxClient {
         return (allowed.count, denied.count)
     }
 
+    // MARK: - Network requests
+
+    /// Every sandbox's pending network approvals (`sbx policy approval ls
+    /// --json`); nil when sbx can't say (one without approvals, no daemon).
+    /// Asked every few seconds: routine, and an older sbx's refusal is said once.
+    func networkRequests() async -> [NetworkRequest]? {
+        guard let out = try? await run(["policy", "approval", "ls", "--json"], routine: true, timeout: 15) else { return nil }
+        guard out.ok, let found = NetworkRequest.parse(out.stdout) else {
+            if !loggedApprovalFailure {
+                loggedApprovalFailure = true
+                Log.info(.sbx, "can't list network approvals (exit \(out.status)): \(out.stderr.isEmpty ? out.stdout.prefix(300) : out.stderr.prefix(300))")
+            }
+            return nil
+        }
+        loggedApprovalFailure = false
+        return found
+    }
+    private var loggedApprovalFailure = false
+
+    /// `sbx policy approval respond <id> --option <option>`.
+    func respondToNetworkRequest(_ id: String, option: String) async throws {
+        let out = try await run(["--no-input", "policy", "approval", "respond", id, "--option", option], timeout: 30)
+        if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+    }
+
+    /// `sbx policy allow network [--sandbox <name>] <resources>`: every
+    /// sandbox's, or one's.
+    func allowNetwork(_ resources: String, sandbox: String?) async throws {
+        let out = try await run(["--no-input", "policy", "allow", "network"] + (sandbox.map { ["--sandbox", $0] } ?? []) + [resources],
+                                timeout: 30)
+        if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+    }
+
+    /// `sbx policy deny network [--sandbox <name>] <resources>`.
+    func denyNetwork(_ resources: String, sandbox: String?) async throws {
+        let out = try await run(["--no-input", "policy", "deny", "network"] + (sandbox.map { ["--sandbox", $0] } ?? []) + [resources],
+                                timeout: 30)
+        if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+    }
+
     /// The last `sbx ls`: when, and the `changes` count it was read at.
     private var recentList: (sandboxes: [Sandbox], at: Date, changes: Int)?
 

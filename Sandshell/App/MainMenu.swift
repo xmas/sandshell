@@ -284,6 +284,9 @@ enum MainMenu {
         let backgroundTasks = windowMenu.addItem(withTitle: "Background Tasks",
                                                  action: #selector(AppDelegate.showBackgroundTasks(_:)), keyEquivalent: "b")
         backgroundTasks.keyEquivalentModifierMask = [.command, .option]
+        // Every sandbox's network requests waiting for an answer.
+        windowMenu.addItem(NSMenuItem("Network Requests", action: #selector(AppDelegate.showNetworkRequests(_:)),
+                                      symbol: "network.badge.shield.half.filled", key: "k", modifiers: [.command, .option]))
         // Chats not tied to a folder you opened (ChatsHome).
         windowMenu.addItem(NSMenuItem("Chats", action: #selector(AppDelegate.showChats(_:)), symbol: "bubble.left.and.bubble.right",
                                       key: "c", modifiers: [.command, .option]))

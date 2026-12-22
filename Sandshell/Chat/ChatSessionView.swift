@@ -47,6 +47,16 @@ final class ChatSessionView: NSView {
     private let browserTitle = NSTextField(labelWithString: "")
     /// The answer to the browser question (Allow Full Control: true).
     var onBrowserAnswer: ((Bool) -> Void)?
+    /// A host its sandbox is waiting to reach (`NetworkRequests`), asked above the composer.
+    private let networkCard = NSStackView()
+    private let networkTitle = NSTextField(labelWithString: "")
+    private let networkDetail = NSTextField(wrappingLabelWithString: "")
+    private let networkAllow = NSButton(title: "Allow", target: nil, action: nil)
+    private let networkDismiss = NSButton(title: "Don’t Allow", target: nil, action: nil)
+    private var networkRequest: NetworkRequest?
+    var onNetworkAnswer: ((NetworkRequest, NetworkAnswer) -> Void)?
+    /// The rest of the requests waiting: the Network Requests window.
+    var onShowNetworkRequests: (() -> Void)?
     /// How the start's going, when it's slow or failed (`ChatStartDetailsView`).
     private lazy var startDetails: NSView = {
         let host = NSHostingView(rootView: ChatStartDetailsView(session: session) {
@@ -250,6 +260,7 @@ final class ChatSessionView: NSView {
         permissionBar.setAccessibilityIdentifier("chat-permission")
         buildSignInCard()
         buildBrowserCard()
+        buildNetworkCard()
 
         let draftID = session.ownSessionID
         composer.draftID = draftID
@@ -315,7 +326,7 @@ final class ChatSessionView: NSView {
         updatePieces()
 
         // Permission bar + composer stack: a hidden bar collapses (no blank band).
-        let bottom = NSStackView(views: [permissionBar, browserCard, signInCard, startDetails, planView, queuedView, composer])
+        let bottom = NSStackView(views: [permissionBar, browserCard, networkCard, signInCard, startDetails, planView, queuedView, composer])
         bottomStack = bottom
         bottom.orientation = .vertical
         bottom.alignment = .width
@@ -949,6 +960,80 @@ final class ChatSessionView: NSView {
     /// Follow `asking` (the folder's name while this chat's browser asks).
     func watchBrowserQuestion(_ asking: AnyPublisher<String?, Never>) {
         asking.removeDuplicates().sink { [weak self] in self?.showBrowserQuestion(folder: $0) }.store(in: &bag)
+    }
+
+    // MARK: A host, asked for
+
+    private func buildNetworkCard() {
+        networkTitle.font = .role(.bodyEmphasis)
+        networkTitle.lineBreakMode = .byTruncatingMiddle
+        networkTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        networkDetail.font = .role(.body)
+        networkDetail.textColor = .secondaryLabelColor
+        networkDetail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        networkAllow.target = self
+        networkAllow.action = #selector(networkAllowClicked)
+        networkAllow.keyEquivalent = ""
+        networkDismiss.target = self
+        networkDismiss.action = #selector(networkDismissClicked)
+        let everywhere = NSButton(title: "Allow Everywhere", target: self, action: #selector(networkEverywhereClicked))
+        let all = NSButton(title: "Network Requests…", target: self, action: #selector(networkShowAllClicked))
+        all.isBordered = false
+        all.contentTintColor = .linkColor
+        networkAllow.setAccessibilityIdentifier("chat-network-allow")
+        everywhere.setAccessibilityIdentifier("chat-network-allow-everywhere")
+        networkDismiss.setAccessibilityIdentifier("chat-network-dismiss")
+        for b in [networkDismiss, everywhere, networkAllow, all] { b.bezelStyle = .rounded; b.controlSize = .small }
+        let buttons = NSStackView(views: [networkDismiss, everywhere, networkAllow, all])
+        buttons.spacing = 8
+        networkCard.orientation = .vertical
+        networkCard.alignment = .leading
+        networkCard.spacing = 6
+        networkCard.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        networkCard.wantsLayer = true
+        networkCard.layer?.cornerRadius = 10
+        networkCard.layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(0.15).cgColor
+        for v in [networkTitle, networkDetail, buttons] { networkCard.addArrangedSubview(v) }
+        networkCard.isHidden = true
+        networkCard.setAccessibilityIdentifier("chat-network-request")
+    }
+
+    /// Ask about the first of `requests` (its sandbox's, oldest first), or take
+    /// the card down when there are none.
+    func showNetworkRequests(_ requests: [NetworkRequest]) {
+        networkRequest = requests.first
+        networkCard.isHidden = requests.isEmpty
+        guard let request = requests.first else { return }
+        networkTitle.stringValue = "\(session.agent.displayName) wants to reach \(request.host)"
+        networkTitle.toolTip = request.target
+        var detail = "“\(request.sandbox)” only lets through hosts a rule allows, so it was refused. "
+            + "Allow it and the agent gets through the next time it tries."
+        if requests.count > 1 {
+            let others = requests.dropFirst().map(\.host)
+            detail += " Also waiting: " + others.prefix(3).joined(separator: ", ") + (others.count > 3 ? "…" : "") + "."
+        }
+        networkDetail.stringValue = detail
+        networkAllow.title = "Allow in “\(request.sandbox)”"
+        networkAllow.isHidden = !request.offers("allow")
+        networkDismiss.isHidden = !request.offers("dismiss")
+    }
+
+    /// The host the card asks about (tests).
+    var askingForHost: String? { networkCard.isHidden ? nil : networkRequest?.host }
+
+    @objc private func networkAllowClicked() { answerNetwork(.allow) }
+    @objc private func networkEverywhereClicked() { answerNetwork(.allowEverywhere) }
+    @objc private func networkDismissClicked() { answerNetwork(.dismiss) }
+    @objc private func networkShowAllClicked() { onShowNetworkRequests?() }
+
+    private func answerNetwork(_ answer: NetworkAnswer) {
+        guard let request = networkRequest else { return }
+        onNetworkAnswer?(request, answer)
+    }
+
+    /// Follow `requests` (this chat's sandbox's waiting requests).
+    func watchNetworkRequests(_ requests: AnyPublisher<[NetworkRequest], Never>) {
+        requests.removeDuplicates().sink { [weak self] in self?.showNetworkRequests($0) }.store(in: &bag)
     }
 
     @objc private func sendAgainClicked() {

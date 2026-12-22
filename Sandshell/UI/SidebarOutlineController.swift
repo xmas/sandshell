@@ -526,6 +526,17 @@ final class SidebarListController: NSViewController {
     private lazy var addAccountButton = NSButton.symbol(
         "person.badge.plus", label: "Add Account…", pointSize: TypeRole.body.symbolPointSize,
         size: NSSize(width: 32, height: 30), target: self, action: #selector(addAccountClicked), id: "sidebar-add-account")
+    /// Network requests waiting in any sandbox on this Mac (hidden while none):
+    /// opens the Network Requests window.
+    private lazy var networkButton: NSButton = {
+        let button = NSButton()
+        button.configureSymbol("exclamationmark.shield.fill", label: "Network Requests", pointSize: TypeRole.body.symbolPointSize,
+                               tint: .systemOrange, target: self, action: #selector(networkRequestsClicked), id: "sidebar-network-requests")
+        button.imagePosition = .imageLeading
+        button.font = .role(.meta)
+        button.isHidden = true
+        return button
+    }()
     /// The window's folder, and under it the account whose chats are listed.
     private let folderHeader = SidebarFolderHeader()
     private let accountHeader = SidebarAccountHeader()
@@ -667,7 +678,7 @@ final class SidebarListController: NSViewController {
         footer.orientation = .horizontal
         footer.spacing = 4
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        footer.setViews([terminalButton, debugButton, addAccountButton], in: .leading)
+        footer.setViews([terminalButton, debugButton, addAccountButton, networkButton], in: .leading)
         footer.setAccessibilityIdentifier("sidebar-footer")
         footerBorder.translatesAutoresizingMaskIntoConstraints = false
         footerBorder.wantsLayer = true
@@ -802,17 +813,31 @@ final class SidebarListController: NSViewController {
     @objc private func sidebarToggleClicked() { onToggleSidebar?() }
     @objc private func addAccountClicked() { window?.addSection() }
     @objc private func statusDebugClicked() { openStatusDebugWindow() }
+    @objc private func networkRequestsClicked() { NetworkRequestsWindowController.shared.show() }
+
+    /// The footer's count of network requests waiting, every sandbox's.
+    func showNetworkRequests(_ requests: [NetworkRequest]) {
+        networkButton.isHidden = requests.isEmpty
+        guard !requests.isEmpty else { return }
+        let sandboxes = Set(requests.map(\.sandbox)).count
+        networkButton.title = requests.count == 1 ? "\(requests[0].host) waits" : "\(requests.count) hosts wait"
+        networkButton.toolTip = "\(requests.count) network request\(requests.count == 1 ? "" : "s") waiting in "
+            + "\(sandboxes) sandbox\(sandboxes == 1 ? "" : "es"): " + requests.prefix(5).map { "\($0.host) (\($0.sandbox))" }.joined(separator: ", ")
+    }
     #if DEBUG
     /// Self-test: whether the rail shows, and the footer's buttons that do, left to right.
     var debugShowsRail: Bool { !railHost.isHidden }
     var debugFooterButtons: [String] {
-        [terminalButton, debugButton, addAccountButton].filter { !$0.isHidden }.compactMap { $0.accessibilityIdentifier() }
+        [terminalButton, debugButton, addAccountButton, networkButton].filter { !$0.isHidden }.compactMap { $0.accessibilityIdentifier() }
     }
     #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()
         applyTheme()
+        NetworkRequests.shared.$pending.removeDuplicates()
+            .sink { [weak self] in self?.showNetworkRequests($0) }
+            .store(in: &cancellables)
         // A pane's "Edit Kits…" / "Edit Mounts…" opens this workspace's settings there.
         NotificationCenter.default.publisher(for: InspectorView.openRequest)
             .sink { [weak self] note in

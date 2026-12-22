@@ -15,7 +15,74 @@ final class NotificationManager: NSObject {
         guard !AutomatedRun.isActive else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        center.setNotificationCategories([Self.networkCategory])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    // MARK: Network requests
+
+    private static let networkCategoryID = "network-request"
+    private static let networkAllow = "network-allow"
+    private static let networkEverywhere = "network-allow-everywhere"
+    private static let networkDismiss = "network-dismiss"
+    private static let networkBlock = "network-block-everywhere"
+
+    /// A network request's answers, on its notification.
+    private static let networkCategory = UNNotificationCategory(
+        identifier: networkCategoryID,
+        actions: [UNNotificationAction(identifier: networkAllow, title: "Allow", options: []),
+                  UNNotificationAction(identifier: networkEverywhere, title: "Allow Everywhere", options: []),
+                  UNNotificationAction(identifier: networkDismiss, title: "Don’t Allow", options: []),
+                  UNNotificationAction(identifier: networkBlock, title: "Block Everywhere", options: [.destructive])],
+        intentIdentifiers: [], options: [])
+
+    /// Called when a network request's notification is clicked (not one of its
+    /// buttons): `AppDelegate` shows the Network Requests window.
+    var onNetworkRequestTap: ((String) -> Void)?
+
+    /// A sandbox is waiting to reach a host (`NetworkRequests`).
+    func sendNetworkRequest(_ request: NetworkRequest) {
+        guard !AutomatedRun.isActive else { return }
+        let content = UNMutableNotificationContent()
+        content.title = NetworkRequests.question(request)
+        content.body = NetworkRequests.explanation
+        content.sound = .default
+        content.categoryIdentifier = Self.networkCategoryID
+        content.threadIdentifier = "network-\(request.sandbox)"
+        content.userInfo = ["networkRequest": request.id]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: Self.networkID(request.id), content: content, trigger: nil))
+    }
+
+    /// Answered, or gone from sbx's list.
+    func withdrawNetworkRequest(id: String) {
+        guard !AutomatedRun.isActive else { return }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.networkID(id)])
+    }
+
+    private static func networkID(_ id: String) -> String { "network-\(id)" }
+
+    /// A network request's notification answered or clicked.
+    private func handleNetworkResponse(id: String, action: String) {
+        let answer: NetworkAnswer? = switch action {
+        case Self.networkAllow: .allow
+        case Self.networkEverywhere: .allowEverywhere
+        case Self.networkDismiss: .dismiss
+        case Self.networkBlock: .blockEverywhere
+        default: nil
+        }
+        guard let answer else {
+            NSApp.activate()
+            onNetworkRequestTap?(id)
+            return
+        }
+        let requests = NetworkRequests.shared
+        Task {
+            // Gone meanwhile (answered elsewhere): nothing to do.
+            if requests.request(id: id) == nil { await requests.refresh() }
+            guard let request = requests.request(id: id) else { return }
+            requests.answerAndTell(request, answer)
+        }
     }
 
     /// Fire a work-complete notification for `sessionID`.
@@ -135,7 +202,9 @@ extension NotificationManager: @preconcurrency UNUserNotificationCenterDelegate 
                                  didReceive response: UNNotificationResponse,
                                  withCompletionHandler handler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
-        if let raw = info["sessionID"] as? String, let id = UUID(uuidString: raw) {
+        if let id = info["networkRequest"] as? String {
+            handleNetworkResponse(id: id, action: response.actionIdentifier)
+        } else if let raw = info["sessionID"] as? String, let id = UUID(uuidString: raw) {
             NSApp.activate()
             onSessionTap?(id)
             if info["backgroundTask"] != nil {

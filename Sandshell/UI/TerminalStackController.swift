@@ -2053,6 +2053,15 @@ final class TerminalStackController: NSViewController {
             let folderName = controller.rootURL.lastPathComponent
             view.watchBrowserQuestion(controller.$browsers
                 .map { $0[id]?.contains(where: \.isAsking) == true ? folderName : nil }.eraseToAnyPublisher())
+            // Its sandbox waiting to reach a host: asked above the composer.
+            if !onMac {
+                view.onNetworkAnswer = { [weak view] request, answer in
+                    NetworkRequests.shared.answerAndTell(request, answer, in: view?.window)
+                }
+                view.onShowNetworkRequests = { NetworkRequestsWindowController.shared.show() }
+                view.watchNetworkRequests(NetworkRequests.shared.$pending
+                    .map { $0.filter { $0.sandbox == containerName } }.eraseToAnyPublisher())
+            }
             view.placeText = { [weak controller, weak chat] in
                 guard let controller else { return nil }
                 // Another agent's sign-in isn't its section's Claude account.

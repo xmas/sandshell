@@ -11,13 +11,16 @@ struct StatusMenuModel: Equatable {
     }
 
     var entries: [Entry]
+    /// Network requests waiting in any sandbox (`NetworkRequests`).
+    var networkWaiting: Int
 
     /// The states worth a line in the menu.
     static func lists(_ state: SessionRowStatus.State) -> Bool {
         [.needsYou, .working, .finishedUnread].contains(state)
     }
 
-    init(entries: [Entry]) {
+    init(entries: [Entry], networkWaiting: Int = 0) {
+        self.networkWaiting = networkWaiting
         // Whatever needs you first, then what's working, then what finished.
         let order: [SessionRowStatus.State] = [.needsYou, .working, .finishedUnread]
         self.entries = entries.filter { Self.lists($0.status.state) }
@@ -37,13 +40,15 @@ struct StatusMenuModel: Equatable {
     /// The menu bar symbol: what's most pressing.
     var symbol: String {
         if needsYou > 0 { return "exclamationmark.bubble.fill" }
+        if networkWaiting > 0 { return "exclamationmark.shield.fill" }
         if working > 0 { return "shippingbox.fill" }
         return "shippingbox"
     }
 
-    /// Beside the symbol: how many need you, else how many work (nothing when idle).
+    /// Beside the symbol: how many need you (a network request does too),
+    /// else how many work (nothing when idle).
     var title: String {
-        if needsYou > 0 { return "\(needsYou)" }
+        if needsYou + networkWaiting > 0 { return "\(needsYou + networkWaiting)" }
         if working > 0 { return "\(working)" }
         return ""
     }
@@ -52,6 +57,7 @@ struct StatusMenuModel: Equatable {
     var headline: String {
         var parts: [String] = []
         if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
+        if networkWaiting > 0 { parts.append("\(networkWaiting) network request\(networkWaiting == 1 ? "" : "s")") }
         if working > 0 { parts.append("\(working) working") }
         if finished > 0 { parts.append("\(finished) finished") }
         return parts.isEmpty ? "No agents working" : parts.joined(separator: " · ")
@@ -110,7 +116,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                                      status: .of(controller.runtime(session.id), agent: session.agent)))
             }
         }
-        return StatusMenuModel(entries: entries)
+        return StatusMenuModel(entries: entries, networkWaiting: NetworkRequests.shared.pending.count)
     }
 
     func refresh() {
@@ -154,6 +160,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             item.image = NSImage(systemSymbolName: Self.symbol(entry.status.state), accessibilityDescription: nil)
             menu.addItem(item)
         }
+        addNetworkRequests(to: menu)
         menu.addItem(.separator())
         let awake = NSMenuItem("Keep Mac Awake While Agents Work") { KeepAwake.isEnabled.toggle() }
         awake.state = KeepAwake.isEnabled ? .on : .off
@@ -172,6 +179,35 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             NSApp.windows.first { $0.isVisible && $0.canBecomeMain }?.makeKeyAndOrderFront(nil)
         })
         menu.addItem(NSMenuItem("Hide This From the Menu Bar") { StatusMenuController.isEnabled = false })
+    }
+
+    /// Each sandbox's waiting network request, its answers in a submenu, and
+    /// the Network Requests window.
+    private func addNetworkRequests(to menu: NSMenu) {
+        let requests = NetworkRequests.shared
+        menu.addItem(.separator())
+        if !requests.pending.isEmpty {
+            menu.addItem(.sectionHeader(title: "Network · \(requests.pending.count) Waiting"))
+            for request in requests.pending.prefix(8) {
+                func answer(_ title: String, _ answer: NetworkAnswer) -> NSMenuItem {
+                    NSMenuItem(title) { requests.answerAndTell(request, answer) }
+                }
+                var answers = [NSMenuItem]()
+                if request.offers("allow") { answers.append(answer("Allow in “\(request.sandbox)”", .allow)) }
+                answers.append(answer("Allow Everywhere", .allowEverywhere))
+                if request.offers("dismiss") { answers.append(answer("Don’t Allow", .dismiss)) }
+                answers.append(answer("Block Everywhere", .blockEverywhere))
+                let item = NSMenuItem("\(request.host) — \(request.sandbox)", symbol: "network", submenu: answers)
+                item.toolTip = request.summary.isEmpty ? request.target : request.summary
+                menu.addItem(item)
+            }
+        }
+        let window = NSMenuItem(requests.pending.count > 8 ? "All Network Requests…" : "Network Requests…") {
+            NSApp.activate()
+            NetworkRequestsWindowController.shared.show()
+        }
+        window.image = NSImage(systemSymbolName: "network.badge.shield.half.filled", accessibilityDescription: nil)
+        menu.addItem(window)
     }
 
     private static func symbol(_ state: SessionRowStatus.State) -> String {

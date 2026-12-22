@@ -249,6 +249,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Ask for notification permission and wire up the tap → select-session handler.
         NotificationManager.shared.requestPermission()
         NotificationManager.shared.onSessionTap = { [weak self] id in self?.selectSessionAnywhere(id) }
+        // Sandboxes waiting to reach a host: the chats in them, the sidebar,
+        // the menu bar and notifications ask (NetworkRequests).
+        NotificationManager.shared.onNetworkRequestTap = { _ in NetworkRequestsWindowController.shared.show() }
+        NetworkRequests.shared.start()
     }
 
     /// Show a session: in the window running it (another window on its folder
@@ -1014,6 +1018,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// ⌥⌘B — every session's background tasks in the active window.
     @MainActor @objc func showBackgroundTasks(_ sender: Any?) { activeController?.showBackgroundTasks() }
+
+    /// ⌥⌘K — every sandbox's network requests waiting for an answer.
+    @MainActor @objc func showNetworkRequests(_ sender: Any?) { NetworkRequestsWindowController.shared.show() }
 
     /// ⇧⌥⌘0 — the window's Files sidebar (tree + editor) for the active session's folder.
     @MainActor @objc func toggleFiles(_ sender: Any?) {
