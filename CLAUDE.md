@@ -239,6 +239,15 @@ Source kits build in sbx's **builder sandbox**: `PathFixer` sets `SBX_KIT_BUILDE
 
 This project uses **bd (beads)** for issue tracking. Run `bd prime` to see full workflow context and commands.
 
+### No `bd`? Stop and ask for it
+
+Check first: `command -v bd || bash -l -c 'command -v bd'`. If it isn't there, **don't work around it** — no TodoWrite, no markdown lists, no "bd isn't available, so I'll track it here". Tell the user before starting the work, and ask them to install it:
+
+- **In a sandbox:** this folder's sandbox was made without the **beads** kit (`kits/beads`, or the **berg** kit, which carries bd too). Ask the user to add it — Settings ▸ Kits, or say yes when Sandshell offers it before making a sandbox — and rebuild the sandbox. Nothing can install it from inside: `apt` and GitHub downloads go through the sandbox's network policy, and a rebuild loses anything installed by hand.
+- **On the Mac:** beads' installer, `curl -fsSL https://raw.githubusercontent.com/gastownhall/beads/main/scripts/install.sh | bash` (the user runs it, or confirms you running it).
+
+If the user says to go ahead without it, do — but once `bd` is back, file beads for what was done and what's left (`bd create`, and `bd close` for what's finished), so the work done meanwhile is on record.
+
 ### Quick Reference
 
 ```bash
