@@ -18,7 +18,7 @@ const el = {
   back: $("back"), title: $("chat-title"), sub: $("chat-sub"),
   transcript: $("transcript"), cards: $("cards"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
-  plus: $("plus"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
+  plus: $("plus"), place: $("place"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
   checkBack: $("check-back"), checkRun: $("check-run"), checkResults: $("check-results"),
   pairPane: $("pair-pane"), pairForm: $("pair-form"), pairHost: $("pair-host"), pairCode: $("pair-code"),
   pairName: $("pair-name"), pairSubmit: $("pair-submit"), pairError: $("pair-error"),
@@ -977,9 +977,25 @@ function renderStatus() {
   renderRing(s?.usage);
 }
 
-// The chooser's sections, from what the Mac says the chat has.
+// The chooser's sections, from what the Mac says the chat has: who it's
+// signed in as, Claude's model and effort (or another agent's own models),
+// approvals — as the window's chooser (ComposerBar.chooserMenu).
 function chooserSections(s) {
   const sections = [];
+  if (s?.account?.length) {
+    sections.push({ title: "Account", items: s.account.map((line, i) => ({ label: line, disabled: true, detail: i > 0 })) });
+  }
+  const c = s?.claude;
+  if (c) {
+    const pick = (m) => ({ label: m.name, checked: m.id === c.currentModel, run: () => command("claudeModel", { model: m.id }) });
+    const items = c.models.map(pick);
+    if (c.older.length) items.push({ label: "Older", more: c.older.map(pick) });
+    items.push({ label: "Other model id…", run: () => otherModelID(c) });
+    sections.push({ title: "Model", items });
+    sections.push({ title: "Effort", items: c.efforts.map((e) => ({
+      label: e.name, checked: e.id === c.currentEffort, run: () => command("claudeEffort", { effort: e.id }),
+    })) });
+  }
   if (s?.models?.length > 1) {
     sections.push({ title: "Model", items: s.models.map((m) => ({
       label: m.name, checked: m.id === s.currentModel, run: () => command("model", { model: m.id }),
@@ -993,19 +1009,37 @@ function chooserSections(s) {
   return sections;
 }
 
-// "Model · Approvals": what each section has picked (just the first when narrow).
-function chooserTitle(sections, narrow) {
-  const parts = sections.map((sec) => sec.items.find((i) => i.checked)?.label).filter(Boolean);
-  return (narrow ? parts.slice(0, 1) : parts).join(" · ");
+// The chooser's title: Claude's model and effort ("Opus 5.5 · High"), else
+// what each section has picked ("o3 · Ask") — just the first when narrow.
+function chooserTitle(sections, narrow, claude) {
+  const parts = claude ? [claude.model, claude.effort]
+    : sections.filter((sec) => sec.title !== "Account").map((sec) => sec.items.find((i) => i.checked)?.label);
+  return (narrow ? parts.filter(Boolean).slice(0, 1) : parts.filter(Boolean)).join(" · ");
+}
+
+// "Other model id…": any model `claude --model` takes, kept in the chooser after.
+function otherModelID(c) {
+  const shown = c.models.concat(c.older).some((m) => m.id === c.currentModel) ? "" : c.currentModel;
+  const id = prompt("Use another Claude model\n\nEnter a model id as `claude --model` accepts it, e.g. claude-sonnet-5-5. "
+    + "The sandbox's Claude Code must be new enough to know the model.", shown || "");
+  if (id == null || !id.trim()) return;
+  if (/\s/.test(id.trim())) { flash("A model id can’t contain spaces."); return; }
+  command("claudeModel", { model: id.trim() });
 }
 
 function renderChooser(s) {
   const sections = chooserSections(s);
-  const title = chooserTitle(sections, el.composer.clientWidth < 420);
+  const narrow = el.composer.clientWidth < 420;
+  const title = chooserTitle(sections, narrow, s?.claude);
   el.chooser.hidden = !title;
   el.chooserTitle.textContent = title;
-  el.chooser.title = sections.map((sec) => sec.title + ": " + (sec.items.find((i) => i.checked)?.label || "")).join("\n");
+  el.chooser.title = sections.filter((sec) => sec.title !== "Account")
+    .map((sec) => sec.title + ": " + (sec.items.find((i) => i.checked)?.label || "")).join("\n");
   el.chooser.setAttribute("aria-label", "Model and options: " + title);
+  // Whose Claude and where it runs, beside +; not when narrow (as the window's).
+  el.place.hidden = !s?.place || narrow;
+  el.place.textContent = s?.place || "";
+  el.place.title = s?.place || "";
 }
 
 el.chooser.addEventListener("click", () => openMenu(el.chooser, chooserSections(state.status)));
@@ -1062,15 +1096,30 @@ function openMenu(anchor, sections) {
     if (menu.childElementCount) menu.append(Object.assign(document.createElement("hr"), { className: "menu-rule" }));
     if (sec.title) menu.append(span("menu-head", sec.title));
     for (const item of sec.items) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "menu-item" + (item.checked ? " checked" : "");
-      b.setAttribute("role", item.checked != null ? "menuitemradio" : "menuitem");
-      if (item.checked != null) b.setAttribute("aria-checked", String(!!item.checked));
-      b.textContent = item.label;
-      b.addEventListener("click", () => { closeMenu(); item.run(); });
-      buttons.push(b);
+      if (item.disabled) {
+        // Information (who it's signed in as), not a choice.
+        menu.append(span("menu-note" + (item.detail ? " detail" : ""), item.label));
+        continue;
+      }
+      const b = menuButton(item);
       menu.append(b);
+      buttons.push(b);
+      if (item.more) {
+        // Older models: shown under it when it's opened (a submenu, inline).
+        b.classList.add("more");
+        b.setAttribute("aria-expanded", "false");
+        const inner = item.more.map((sub) => { const x = menuButton(sub); x.classList.add("inner"); x.hidden = true; return x; });
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const open = b.getAttribute("aria-expanded") !== "true";
+          b.setAttribute("aria-expanded", String(open));
+          for (const x of inner) x.hidden = !open;
+          buttons.splice(buttons.indexOf(b) + 1, open ? 0 : inner.length, ...(open ? inner : []));
+        });
+        menu.append(...inner);
+        // Open already when the current one's in it.
+        if (item.more.some((sub) => sub.checked)) b.click();
+      }
     }
   }
   menu.addEventListener("keydown", (e) => {
@@ -1091,9 +1140,21 @@ function openMenu(anchor, sections) {
   const width = menu.offsetWidth;
   menu.style.left = Math.max(8, Math.min(r.left, innerWidth - width - 8)) + "px";
   menu.style.bottom = (innerHeight - r.top + 6) + "px";
+  menu.style.maxHeight = Math.max(120, r.top - 14) + "px";   // all the room there is; it scrolls past that
   openedMenu = { anchor, menu };
   anchor.setAttribute("aria-expanded", "true");
   (buttons.find((b) => b.classList.contains("checked")) || buttons[0]).focus();
+}
+
+function menuButton(item) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "menu-item" + (item.checked ? " checked" : "");
+  b.setAttribute("role", item.checked != null ? "menuitemradio" : "menuitem");
+  if (item.checked != null) b.setAttribute("aria-checked", String(!!item.checked));
+  b.textContent = item.label;
+  if (item.run) b.addEventListener("click", () => { closeMenu(); item.run(); });
+  return b;
 }
 
 function closeMenu() {

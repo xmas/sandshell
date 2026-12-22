@@ -44,7 +44,7 @@
     <div id="cards"></div>
     <form id="composer" class="composer" autocomplete="off">
       <!-- The pill: what you type, Send/Stop inside (ChatComposerView's look). -->
-      <div class="pill">
+      <div class="composer-pill">
         <div id="attachments" class="attachments" hidden></div>
         <div class="pill-row">
           <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message"></textarea>
@@ -60,6 +60,7 @@
         <button id="plus" class="bar-button plus" type="button" aria-label="Attach and more" title="Attach and more" aria-haspopup="menu">
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
+        <span id="place" class="place" hidden></span>
         <span id="status" class="status" role="status"></span>
         <button id="chooser" class="bar-button chooser" type="button" aria-haspopup="menu" hidden>
           <span id="chooser-title"></span>

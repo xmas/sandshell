@@ -25,6 +25,13 @@ struct AgentAccount: Equatable, Sendable {
 
     private static func capitalized(_ s: String) -> String { s.prefix(1).uppercased() + s.dropFirst() }
 
+    /// The chooser's Account section: the sign-in, then the rest of what's
+    /// known about it ("Acme · Team · sbx's credential proxy"), if anything.
+    var chooserLines: [String] {
+        let rest = [organization, plan, email == nil ? nil : how].compactMap { $0 }
+        return [summary] + (rest.isEmpty ? [] : [rest.joined(separator: " · ")])
+    }
+
     // MARK: Claude
 
     /// Claude Code's `accountInfo` (the SDK's `AccountInfo`): nil when it says nothing.

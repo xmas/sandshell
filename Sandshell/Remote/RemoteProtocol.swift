@@ -161,6 +161,29 @@ enum RemoteWire {
         /// catalog, `docs/one-chat-page.md` slice 2), and the one in use.
         var models: [Choice] = []
         var currentModel: String? = nil
+        /// A Claude chat's model and effort (`ClaudeChooser`); nil: another
+        /// agent, or no window to apply a pick.
+        var claude: ClaudeChooser? = nil
+        /// Who it's signed in as: the chooser's Account section (`AgentAccount.chooserLines`).
+        var account: [String] = []
+        /// Whose Claude and where it runs ("you@x · Sandbox"), beside the chooser.
+        var place: String? = nil
+    }
+
+    /// Claude's model and effort, as the window's chooser has them
+    /// (`ClaudeChoosers`): what the title says, and every choice. A Default
+    /// choice's id is "" ("Default (Opus 5.5)": never just "Default").
+    struct ClaudeChooser: Codable, Equatable, Sendable {
+        /// The title's halves: "Opus 5.5", "High".
+        let model: String
+        let effort: String
+        /// Default, then the catalog's current models; the rest under Older.
+        let models: [Choice]
+        let older: [Choice]
+        /// The one checked ("" Default; an id neither list has: none, an Other model id).
+        let currentModel: String
+        let efforts: [Choice]
+        let currentEffort: String
     }
 
     /// A session as a device first sees it.
@@ -457,9 +480,39 @@ extension RemoteWire.Status {
                   question: RemoteWire.question(chat.question),
                   modes: chat.modes.map { .init(id: $0.id, name: $0.name) },
                   currentMode: chat.currentMode,
-                  usage: chat.usage.map { .init(used: $0.used, size: $0.size, cost: $0.cost) },
+                  // Claude's cost is the conversation's, priced from its transcript (as the window's ring).
+                  usage: chat.usage.map { .init(used: $0.used, size: $0.size,
+                                                cost: chat.agent == .claude ? ClaudeReadout.cost(of: chat.claudeStatus) : $0.cost) },
                   queued: chat.queue.items.count,
                   models: chat.agent == .claude ? [] : chat.models.map { .init(id: $0.id, name: $0.name) },
-                  currentModel: chat.agent == .claude ? nil : chat.currentModel)
+                  currentModel: chat.agent == .claude ? nil : chat.currentModel,
+                  claude: chat.agent == .claude && chat.applyClaudeModel != nil ? RemoteWire.ClaudeChooser(chat) : nil,
+                  account: chat.account?.chooserLines ?? [],
+                  place: chat.placeText?())
+    }
+}
+
+extension RemoteWire.ClaudeChooser {
+    /// The chat's, built as the window's chooser is (`ChatSessionView.showUsage`).
+    @MainActor init(_ chat: ChatSession) {
+        let defaults = ClaudeDefaults.resolve(chat)
+        let shown = chat.displayedModel
+        let menu = ClaudeModelCatalog.shared.menu
+        func choices(_ list: [ClaudeModelChoice]) -> [RemoteWire.Choice] {
+            list.compactMap { c in c.id.map { .init(id: $0, name: c.title) } }
+        }
+        let models = [RemoteWire.Choice(id: "", name: ClaudeChoosers.defaultTitle(defaults.model))] + choices(menu.current)
+        let older = choices(menu.older)
+        // Live ids can carry Claude Code's "[1m]"; the catalog's don't.
+        let current = shown.map { id in
+            (models + older).first { !$0.id.isEmpty && ClaudePriceBook.normalize($0.id) == ClaudePriceBook.normalize(id) }?.id ?? id
+        } ?? ""
+        self.init(model: shown.map(ClaudeReadout.modelTitle) ?? defaults.model ?? "Model",
+                  effort: chat.launchEffort.map(ClaudeReadout.effortTitle) ?? defaults.effort ?? "Effort",
+                  models: models, older: older, currentModel: current,
+                  efforts: ClaudeEffortChoice.catalog.map {
+                      .init(id: $0.id ?? "", name: $0.id == nil ? ClaudeChoosers.defaultTitle(defaults.effort) : $0.title)
+                  },
+                  currentEffort: chat.launchEffort ?? "")
     }
 }

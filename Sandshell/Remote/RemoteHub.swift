@@ -389,6 +389,29 @@ final class RemoteHub: ObservableObject {
         chat.setMode(mode)
     }
 
+    /// Claude's model ("" Default; one the catalog lacks is kept, as the
+    /// window's Other model id… keeps it): the folder's from now on, and the
+    /// chat relaunches on it (`ChatSession.pickClaudeModel`).
+    static func pickClaudeModel(_ chat: ChatSession, model: String) throws(CommandError) {
+        guard chat.agent == .claude, chat.applyClaudeModel != nil else { throw .invalid("No Claude model to choose here") }
+        let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.contains(where: \.isWhitespace) else { throw .invalid("A model id can’t contain spaces") }
+        let menu = ClaudeModelCatalog.shared.menu
+        if !id.isEmpty, !(menu.current + menu.older).contains(where: { $0.id == id }) {
+            ClaudeModelCatalog.shared.addCustom(id)
+        }
+        chat.pickClaudeModel(id.isEmpty ? nil : id)
+    }
+
+    /// Claude's effort ("" Default): the folder's from now on; the chat changes it live.
+    static func pickClaudeEffort(_ chat: ChatSession, effort: String) throws(CommandError) {
+        guard chat.agent == .claude, chat.applyClaudeEffort != nil else { throw .invalid("No Claude effort to choose here") }
+        guard effort.isEmpty || ClaudeEffortChoice.catalog.contains(where: { $0.id == effort }) else {
+            throw .invalid("No such effort level")
+        }
+        chat.pickClaudeEffort(effort.isEmpty ? nil : effort)
+    }
+
     /// The agent's own model (`Status.models`; Claude's is the Mac's chooser).
     static func setModel(_ chat: ChatSession, model: String) throws(CommandError) {
         guard chat.agent != .claude, chat.models.contains(where: { $0.id == model }) else { throw .invalid("No such model") }

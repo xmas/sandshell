@@ -1287,6 +1287,48 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         }
     }
 
+    // MARK: Claude's model and effort, picked
+
+    /// A Claude model picked for this chat (`pickClaudeModel`), shown as its
+    /// model until it relaunches on it; `.some(nil)` is Default.
+    @Published private(set) var pendingModel: String??
+    /// Applies a Claude model or effort picked for this chat, from its chooser
+    /// in the window or on a Remote Control device: the window running it sets
+    /// these (`SessionSurfaces.claudeModelPicked`: the folder's from now on, a
+    /// new model relaunching the chat). Nil: nothing can, so nothing's offered.
+    var applyClaudeModel: ((String?) -> Void)?
+    var applyClaudeEffort: ((String?) -> Void)?
+    /// Whose Claude this is and where it runs ("you@x · Sandbox"), as its
+    /// section says (the window sets it).
+    var placeText: (() -> String?)?
+
+    /// The Claude model its chooser shows: one just picked (until the chat
+    /// relaunches on it), else the one it answered with, else its launch model.
+    var displayedModel: String? {
+        if let pendingModel { return pendingModel }
+        return liveModel ?? launchModel
+    }
+
+    /// A Claude model picked (nil: Default). False if nothing can apply it.
+    @discardableResult
+    func pickClaudeModel(_ id: String?) -> Bool {
+        guard let applyClaudeModel else { return false }
+        if ClaudePriceBook.normalize(id ?? "") != ClaudePriceBook.normalize(launchModel ?? "") {
+            pendingModel = .some(id)
+        }
+        applyClaudeModel(id)
+        return true
+    }
+
+    /// A Claude effort picked (nil: Default). False if nothing can apply it.
+    @discardableResult
+    func pickClaudeEffort(_ level: String?) -> Bool {
+        guard let applyClaudeEffort else { return false }
+        objectWillChange.send()   // launchEffort isn't published; pages follow the chooser
+        applyClaudeEffort(level)
+        return true
+    }
+
     func setMode(_ id: String) {
         guard let conn = connection, let sid = sessionID else { return }
         let previous = currentMode
@@ -1454,7 +1496,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
 
     func refreshContextUsage(detail: String = "full") async {
         guard hasExtras else {
-            contextUsageUnavailable = "Needs the sandshell-claude kit (Settings ▸ Kits)."
+            contextUsageUnavailable = "Needs the sandshell-claude kit (Folder Settings ▸ Kits)."
             return
         }
         do {

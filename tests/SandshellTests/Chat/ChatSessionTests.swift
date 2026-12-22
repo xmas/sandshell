@@ -270,10 +270,11 @@ struct ChatWebTranscriptTests {
         ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": .string(text)], "messageId": .string(messageID)]
     }
 
-    private func showing(size: NSSize = NSSize(width: 700, height: 600)) async throws -> (ChatWebTranscript, NSWindow) {
+    private func showing(size: NSSize = NSSize(width: 700, height: 600),
+                         wholeChat: Bool = false) async throws -> (ChatWebTranscript, NSWindow) {
         // A started chat: one still starting (replaying its history) has its items held.
         session.debugSetPhase(.ready)
-        let web = ChatWebTranscript(source: session)
+        let web = ChatWebTranscript(source: session, wholeChat: wholeChat)
         let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -6000, y: 0), size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -350,6 +351,59 @@ struct ChatWebTranscriptTests {
             })()
             """) as? Bool
         #expect(same == true, "rendered in pieces as it came, it's what the whole reply renders to")
+    }
+
+    /// The page's own composer in the window: its chooser opens with Claude's
+    /// model and effort, Older unfolds, and a pick goes through the window.
+    @Test func thePagesChooserPicksClaudesModelAndEffort() async throws {
+        var models: [String?] = [], efforts: [String?] = []
+        session.applyClaudeModel = { models.append($0) }
+        session.applyClaudeEffort = { efforts.append($0) }
+        let (web, window) = try await showing(wholeChat: true)
+        defer { window.orderOut(nil); window.close() }
+        func value(_ script: String, until done: (String) -> Bool) async throws -> String {
+            let end = Date().addingTimeInterval(5)
+            while true {
+                let v = try await web.webView.evaluateJavaScript(script) as? String ?? ""
+                if done(v) || Date() > end { return v }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let title = try await value("document.getElementById('chooser').innerText") { $0.contains(" · ") }
+        #expect(title.contains(" · "), "the model and effort: \(title)")
+        let open = "document.getElementById('chooser').click(); true"
+        _ = try await web.webView.evaluateJavaScript(open)
+        let menu = try await value("document.querySelector('.menu')?.innerText || ''") { !$0.isEmpty }
+        #expect(menu.contains("Model") && menu.contains("Effort") && menu.contains("Other model id…"), "\(menu)")
+        if !ClaudeModelCatalog.shared.menu.older.isEmpty {
+            let inner = "String([...document.querySelectorAll('.menu .inner')].filter(b => !b.hidden).length)"
+            #expect(try await web.webView.evaluateJavaScript(inner) as? String == "0", "Older is folded")
+            _ = try await web.webView.evaluateJavaScript("document.querySelector('.menu .more').click(); true")
+            #expect(try await value(inner) { $0 != "0" } != "0", "and unfolds in place")
+        }
+        let pick = { (label: String) in
+            "[...document.querySelectorAll('.menu .menu-item')].find(b => b.textContent === '\(label)').click(); true"
+        }
+        let model = try #require(ClaudeModelCatalog.shared.menu.current.first { $0.id != nil })
+        _ = try await web.webView.evaluateJavaScript(pick(model.title))
+        var end = Date().addingTimeInterval(5)
+        while models.isEmpty, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(models == [model.id])
+        #expect(try await web.webView.evaluateJavaScript("document.querySelector('.menu') === null") as? Bool == true, "a pick closes it")
+        _ = try await web.webView.evaluateJavaScript(open)
+        _ = try await web.webView.evaluateJavaScript(pick("Low"))
+        end = Date().addingTimeInterval(5)
+        while efforts.isEmpty, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(efforts == ["low"])
+    }
+
+    /// Debug builds show the page's composer; the setting wins, and the tests
+    /// (which drive the window's own) keep theirs.
+    @Test func debugBuildsShowThePagesComposer() {
+        #expect(ChatWebTranscript.composerInPage(setting: nil, isTest: false), "tests are debug builds")
+        #expect(!ChatWebTranscript.composerInPage(setting: nil, isTest: true))
+        #expect(!ChatWebTranscript.composerInPage(setting: false, isTest: false))
+        #expect(ChatWebTranscript.composerInPage(setting: true, isTest: true))
     }
 
     @Test func aLongChatStartsAtItsLatestAndShowsTheRestWhenAsked() async throws {

@@ -84,8 +84,6 @@ final class ChatSessionView: NSView {
     private var commandHint: String?
     private var statusBeforeHint = ""
     private var detailsHost: NSHostingController<ClaudeStatsDetailView>?
-    /// A Claude model picked here, until the chat relaunches on it.
-    private var pendingModel: String??
     private var bag: Set<AnyCancellable> = []
     /// The user chose to send while another app is mid-turn.
     private var sendDespiteOtherApp = false
@@ -447,6 +445,10 @@ final class ChatSessionView: NSView {
         session.$usage.dropFirst().sink { [weak self] _ in
             Task { [weak self] in self?.showUsage() }
         }.store(in: &bag)
+        // A model picked on a page (or here): the chooser shows it until the relaunch.
+        session.$pendingModel.dropFirst().sink { [weak self] _ in
+            Task { [weak self] in self?.showUsage(rereading: false) }
+        }.store(in: &bag)
         // What Claude's defaults turn out to be (the adapter says as it starts).
         session.$defaultModelTitle.combineLatest(session.$agentEffort).dropFirst().sink { [weak self] _, _ in
             Task { [weak self] in self?.showUsage(rereading: false) }
@@ -475,7 +477,14 @@ final class ChatSessionView: NSView {
                 }
                 .removeDuplicates()
                 .dropFirst()
-                .sink { [weak self] _ in Task { [weak self] in self?.showUsage(rereading: false) } }
+                .sink { [weak self] _ in
+                    Task { [weak self] in
+                        self?.showUsage(rereading: false)
+                        // The pages showing this chat too (their ring's cost): its
+                        // feed reads the status again when the session says it changed.
+                        self?.session.objectWillChange.send()
+                    }
+                }
                 .store(in: &bag)
         }
         showUsage()
@@ -684,12 +693,8 @@ final class ChatSessionView: NSView {
 
     // MARK: Model, effort, readout
 
-    /// The Claude model the chooser shows: one just picked (until the chat
-    /// relaunches on it), else the one it answered with, else its launch model.
-    private var displayedModel: String? {
-        if let pendingModel { return pendingModel }
-        return session.liveModel ?? session.launchModel
-    }
+    /// The Claude model the chooser shows (`ChatSession.displayedModel`).
+    private var displayedModel: String? { session.displayedModel }
 
     /// The readout (`$0.47 · 38%`) and, for Claude, the model and effort
     /// choosers' titles; an open Session details follows along.
@@ -757,23 +762,17 @@ final class ChatSessionView: NSView {
         detailsHost = host
     }
 
-    /// A Claude model or effort picked under the composer (the pane wires it:
-    /// the workspace's from now on; a new model relaunches the chat on it,
-    /// keeping the conversation — now, or when the running turn ends).
-    var onClaudeModelPicked: ((String?) -> Void)?
-    var onClaudeEffortPicked: ((String?) -> Void)?
-
+    /// A Claude model or effort picked under the composer: the chat's
+    /// (`ChatSession.pickClaudeModel`), as a page's pick is — the workspace's
+    /// from now on; a new model relaunches the chat on it, keeping the
+    /// conversation, now or when the running turn ends.
     private func claudeModelPicked(_ id: String?) {
-        // Shown as the chat's model until it relaunches on it.
-        if ClaudePriceBook.normalize(id ?? "") != ClaudePriceBook.normalize(session.launchModel ?? "") {
-            pendingModel = .some(id)
-        }
-        onClaudeModelPicked?(id)
+        session.pickClaudeModel(id)
         showUsage()
     }
 
     private func claudeEffortPicked(_ level: String?) {
-        onClaudeEffortPicked?(level)
+        session.pickClaudeEffort(level)
         showUsage()
     }
 

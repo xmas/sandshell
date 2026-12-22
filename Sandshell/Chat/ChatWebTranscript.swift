@@ -23,9 +23,24 @@ final class ChatWebTranscript: NSView {
     let source: any ChatFeedSource
     /// The page has the composer and cards too (else only the conversation).
     let wholeChat: Bool
-    /// The window shows the page's composer, not its own (`SandshellWebComposer`
-    /// default, or `-SandshellWebComposer YES`), while the page catches up with it.
-    static var composerInPage: Bool { UserDefaults.standard.bool(forKey: "SandshellWebComposer") }
+    /// The window shows the page's composer, not its own, while the page catches
+    /// up with it: in debug builds, or as `SandshellWebComposer` says
+    /// (`-SandshellWebComposer NO` for the window's own).
+    static var composerInPage: Bool {
+        composerInPage(setting: UserDefaults.standard.object(forKey: "SandshellWebComposer") == nil ? nil
+                           : UserDefaults.standard.bool(forKey: "SandshellWebComposer"),
+                       isTest: AutomatedRun.isActive || AppDelegate.isHostingTests)
+    }
+    /// The setting wins; with none, a debug build a person runs (the tests
+    /// drive the window's own composer).
+    static func composerInPage(setting: Bool?, isTest: Bool) -> Bool {
+        if let setting { return setting }
+        #if DEBUG
+        return !isTest
+        #else
+        return false
+        #endif
+    }
     private(set) var webView: WKWebView!
     private let relay = Relay()
     private(set) var isReady = false
@@ -460,6 +475,24 @@ final class ChatWebTranscript: NSView {
             if let workdir = owner?.workdir { panel.directoryURL = URL(filePath: workdir, directoryHint: .isDirectory) }
             panel.prompt = "Attach"
             return await panel.beginSheetModal(for: window) == .OK ? panel.urls : nil
+        }
+
+        /// The page's `prompt()` (the chooser's Other model id…): an alert with a
+        /// field, on the window. Its first paragraph is the title, the rest the text.
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                     defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+            guard frame.isMainFrame, let window = webView.window else { return nil }
+            let parts = prompt.components(separatedBy: "\n\n")
+            let alert = NSAlert()
+            alert.messageText = parts[0]
+            alert.informativeText = parts.dropFirst().joined(separator: "\n\n")
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
+            field.stringValue = defaultText ?? ""
+            alert.accessoryView = field
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = field
+            return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn ? field.stringValue : nil
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { owner?.pageDied() }

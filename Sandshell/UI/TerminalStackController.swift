@@ -493,6 +493,27 @@ final class SessionSurfaces {
         closeChat(id)
     }
 
+    /// A Claude model picked for a chat — under its composer, in its page, or
+    /// on a Remote Control device: the folder's from now on, and the chat
+    /// relaunches on it (resuming the conversation), now or when its turn
+    /// ends — whichever pane shows it then, if any.
+    func claudeModelPicked(_ id: UUID, _ model: String?) {
+        controller.setClaudeModel(model)
+        guard let chat = chats[id]?.session,
+              ClaudePriceBook.normalize(model ?? "") != ClaudePriceBook.normalize(chat.launchModel ?? "") else { return }
+        if case .running = chat.phase {
+            chat.afterTurn = { [weak self] in self?.reconnectChat(id) }
+        } else {
+            reconnectChat(id)
+        }
+    }
+
+    /// A Claude effort picked for a chat: the folder's from now on; a chat changes it live.
+    func claudeEffortPicked(_ id: UUID, _ level: String?) {
+        controller.setClaudeEffort(level)
+        chats[id]?.session.setEffort(level)
+    }
+
     /// Every window's surfaces: a session runs in one window at a time.
     private static let all = NSHashTable<SessionSurfaces>.weakObjects()
 
@@ -1552,19 +1573,12 @@ final class TerminalStackController: NSViewController {
     /// relaunches on it (Claude Code fixes its model at launch — we never type
     /// `/model` into the PTY); a terminal session offers a restart.
     func modelPicked(_ modelID: String?) {
-        controller.setClaudeModel(modelID)
-        // A chat takes its model at launch too: relaunch it (resuming the
-        // conversation) — now, or when the current turn ends.
+        // A chat takes its model at launch too: it relaunches on it (`claudeModelPicked`).
         if let id = activeSessionID, let chat = chats[id]?.session {
-            guard ClaudePriceBook.normalize(modelID ?? "") != ClaudePriceBook.normalize(chat.launchModel ?? "") else { return }
-            if case .running = chat.phase {
-                // Whichever pane shows the chat then (if any), not this one.
-                chat.afterTurn = { [weak surfaces] in surfaces?.reconnectChat(id) }
-            } else {
-                reconnectChat(id)
-            }
+            chat.pickClaudeModel(modelID)
             return
         }
+        controller.setClaudeModel(modelID)
         offerClaudeRestart(changed: modelID != liveClaudeStatus?.model?.id,
                            title: "Restart with \(ClaudeModelChoice.title(forID: modelID))?",
                            what: "model")
@@ -1572,12 +1586,12 @@ final class TerminalStackController: NSViewController {
 
     /// Effort chooser: same deal as the model — fixed at launch via `--effort`.
     func effortPicked(_ level: String?) {
-        controller.setClaudeEffort(level)
-        // A chat changes effort live.
+        // A chat changes effort live (`claudeEffortPicked`).
         if let id = activeSessionID, let chat = chats[id]?.session {
-            chat.setEffort(level)
+            chat.pickClaudeEffort(level)
             return
         }
+        controller.setClaudeEffort(level)
         offerClaudeRestart(changed: level != liveClaudeStatus?.effort?.level,
                            title: "Restart with \(ClaudeEffortChoice.title(forID: level)) effort?",
                            what: "effort level")
@@ -2062,15 +2076,18 @@ final class TerminalStackController: NSViewController {
                 view.watchNetworkRequests(NetworkRequests.shared.$pending
                     .map { $0.filter { $0.sandbox == containerName } }.eraseToAnyPublisher())
             }
-            view.placeText = { [weak controller, weak chat] in
+            let placeText = { [weak controller, weak chat] () -> String? in
                 guard let controller else { return nil }
                 // Another agent's sign-in isn't its section's Claude account.
                 let who = current.agent == .claude ? controller.accountTitle(place).text : chat?.account?.email
                 return [who, place.runner.placeTitle].compactMap(\.self).joined(separator: " · ")
             }
-            // The composer's Claude choosers: the pane showing the chat applies them.
-            view.onClaudeModelPicked = { [weak surfaces = self.surfaces] model in surfaces?.paneShowing(id)?.modelPicked(model) }
-            view.onClaudeEffortPicked = { [weak surfaces = self.surfaces] level in surfaces?.paneShowing(id)?.effortPicked(level) }
+            chat.placeText = placeText
+            view.placeText = placeText
+            // Claude's model and effort, picked under the composer, in its page
+            // or on a device: this window applies them, shown in a pane or not.
+            chat.applyClaudeModel = { [weak surfaces = self.surfaces] model in surfaces?.claudeModelPicked(id, model) }
+            chat.applyClaudeEffort = { [weak surfaces = self.surfaces] level in surfaces?.claudeEffortPicked(id, level) }
             view.onOpenFile = { [weak surfaces = self.surfaces] url, line in
                 surfaces?.paneShowing(id)?.onOpenFileInFiles?(url, line)
             }

@@ -432,4 +432,37 @@ struct RemoteSendTests {
         let bad = RemoteRoutes.command("model", body: Data("{}".utf8)) { () throws(RemoteHub.CommandError) in chat }
         #expect(bad.status == 400, "no model named")
     }
+
+    /// Claude's chooser on the wire only where a window applies a pick; the
+    /// pick goes through the window's own path (`applyClaudeModel`), the
+    /// chooser showing it until the relaunch.
+    @Test func claudesModelIsPickedThroughTheWindow() throws {
+        let chat = try chat()
+        defer { chat.close() }
+        #expect(RemoteWire.Status(chat).claude == nil, "no window: nothing to offer")
+        #expect(RemoteRoutes.command("claudeModel", body: Data(#"{"model": ""}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }.status == 400)
+        var applied: [String?] = []
+        chat.applyClaudeModel = { applied.append($0) }
+        chat.applyClaudeEffort = { applied.append("effort:" + ($0 ?? "default")) }
+        let chooser = try #require(RemoteWire.Status(chat).claude)
+        #expect(chooser.models.first?.id == "" && chooser.models.first?.name.hasPrefix("Default") == true)
+        #expect(chooser.efforts.map(\.id).contains("high") && chooser.currentEffort == "")
+        let id = try #require(chooser.models.dropFirst().first?.id)
+        #expect(RemoteRoutes.command("claudeModel", body: Data(#"{"model": "\#(id)"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }.status == 200)
+        #expect(applied == [id])
+        #expect(chat.pendingModel == .some(id) && RemoteWire.Status(chat).claude?.currentModel == id, "shown until the relaunch")
+        #expect(RemoteRoutes.command("claudeModel", body: Data(#"{"model": "two words"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }.status == 400)
+        #expect(RemoteRoutes.command("claudeEffort", body: Data(#"{"effort": "high"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }.status == 200)
+        #expect(RemoteRoutes.command("claudeEffort", body: Data(#"{"effort": "ludicrous"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }.status == 400)
+        #expect(applied == [id, "effort:high"])
+    }
+
+    /// The chooser's Account section, as the window's menu has it.
+    @Test(arguments: [
+        (AgentAccount(email: "a@b.com", organization: "Acme", plan: "team", how: "OAuth"), ["a@b.com", "Acme · team · OAuth"]),
+        (AgentAccount(how: "API key"), ["API key"]),
+    ])
+    func accountLines(account: AgentAccount, lines: [String]) {
+        #expect(account.chooserLines == lines)
+    }
 }

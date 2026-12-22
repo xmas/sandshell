@@ -34,9 +34,10 @@ window shows the page's whole chat and the native surround is deleted.
 
 ## Slices
 
-Each is useful on its own: a device gets it as soon as it lands, and the
-window can switch to it behind the `SandshellWebComposer` default (launch
-with `-SandshellWebComposer YES`) until everything's there.
+Each is useful on its own: a device gets it as soon as it lands. The window
+shows it in debug builds, and in a release behind the `SandshellWebComposer`
+default, until everything's there; `-SandshellWebComposer NO` gives a debug
+build the window's own composer back (tests have that one unless they ask).
 
 1. **Composer and bar.** The pill (Send/Stop inside, the stop's orbiting
    arc), and under it `+`, the status, one chooser ("Opus 5.5 · High") with
@@ -75,13 +76,16 @@ with `-SandshellWebComposer YES`) until everything's there.
 
 ## Status
 
-Epic xmas-sandshell-vfkt (slices .1–.8).
+Epic xmas-sandshell-vfkt (slices .1–.9).
 
-
-- **Slice 1: done, behind the flag.** The page has the pill and bar (one
-  `openMenu` for the chooser and `+`), devices use it now. In the window
-  with `SandshellWebComposer`, still missing until later slices: the empty
-  state (hidden: it would cover the composer), files dropped on the chat (they
-  go to the hidden native composer), `/` and `@`, the native-only cards
-  (sign-in, browser, network, queued, plan, start details), Claude's model and
-  effort in the chooser, and Session details.
+- **Slices 1 and 2: done.** Devices use the page's pill, bar and chooser now
+  (Account, Claude's Model with Older and Other model id…, Effort,
+  Approvals), and so does the window in a debug build. A pick goes through
+  `ChatSession.pickClaudeModel` / `pickClaudeEffort`, from the window or a
+  device alike.
+- **Still missing in the window with the page's composer**, until later
+  slices: the empty state (hidden: it would cover the composer), files dropped
+  on the chat (they go to the hidden native composer), `/` and `@`, history and
+  drafts, the native-only cards (sign-in, browser, network, queued, plan,
+  start details), and Session details.
+- **Next: the folder's color on devices** (.9), brought forward from slice 8.

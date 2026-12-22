@@ -558,13 +558,13 @@ final class ComposerBar: NSView {
     /// The chooser menu's Account section: the sign-in, its details as the tooltip.
     static func accountMenuItems(_ account: AgentAccount?) -> [NSMenuItem] {
         guard let account else { return [] }
-        let item = NSMenuItem(account.summary, symbol: "person.crop.circle")
+        let lines = account.chooserLines
+        let item = NSMenuItem(lines[0], symbol: "person.crop.circle")
         item.isEnabled = false
         item.toolTip = account.detail.isEmpty ? nil : account.detail
         var items = [item]
-        let rest = [account.organization, account.plan, account.email == nil ? nil : account.how].compactMap { $0 }
-        if !rest.isEmpty {
-            let more = NSMenuItem(rest.joined(separator: " · "))
+        if lines.count > 1 {
+            let more = NSMenuItem(lines[1])
             more.isEnabled = false
             more.indentationLevel = 1
             items.append(more)
