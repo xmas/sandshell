@@ -56,6 +56,14 @@ final class ChatWebTranscript: NSView {
     /// "Run" on a command in a reply (`!…`, `&…`): it's been copied; put it
     /// in the composer, where Return runs it.
     var onRunCommand: ((_ command: String) -> Void)? { didSet { sendConfig() } }
+    /// "Attach Files…" in the page's +: an Open panel (its picks come to `attach`).
+    var onAttachFiles: (() -> Void)?
+    /// Maps files to paths the agent can read (`ChatSessionView.resolveFileURLs`).
+    var resolveFileURLs: (([URL]) -> [URL])?
+    /// Files and pictures the window attached (dropped, pasted, chosen), held
+    /// here until the page's message takes them; the page shows their chips.
+    private var held: [Held] = []
+    private struct Held { let id: String; let attachment: ChatAttachment }
     /// Where Copy puts things (self-tests use their own, not the clipboard).
     var pasteboard = NSPasteboard.general
 
@@ -217,6 +225,8 @@ final class ChatWebTranscript: NSView {
         let sizes: Sizes
         /// `&` lines run on this Mac from here (the window, never a device).
         let canRunOnMac: Bool
+        /// Any file can be attached (the Mac holds it: `attach`), not only pictures.
+        let canAttachFiles: Bool
         /// Send's fill and ink (`#RRGGBB`), the folder's sidebar color; nil: the page's ink.
         let sendFill: String?
         let sendInk: String?
@@ -237,7 +247,7 @@ final class ChatWebTranscript: NSView {
         send("config", Config(canFork: onFork != nil, canUndo: onUndo != nil, canRun: onRunCommand != nil,
                               artboards: artboardStrip.map { "#" + $0.color.hexString },
                               replyFont: Self.cssFamily(ChatFonts.reply), messageFont: Self.cssFamily(ChatFonts.message),
-                              sizes: .app, canRunOnMac: wholeChat, sendFill: sendAccent?.fill, sendInk: sendAccent?.ink))
+                              sizes: .app, canRunOnMac: wholeChat, canAttachFiles: wholeChat, sendFill: sendAccent?.fill, sendInk: sendAccent?.ink))
     }
 
     /// A Settings font family as CSS.
@@ -254,6 +264,41 @@ final class ChatWebTranscript: NSView {
         isReady = true
         sendConfig()
         sendState()
+        sendHeld()
+    }
+
+    // MARK: What the window attaches
+
+    /// A held attachment, as the page's chip shows it.
+    struct HeldChip: Encodable, Sendable {
+        let id: String
+        let name: String
+        /// A small picture of an image (a `data:` address).
+        let url: String?
+    }
+
+    /// Add to the page's message (a drop, a paste, the Open panel).
+    func attach(_ new: [ChatAttachment]) {
+        guard wholeChat, !new.isEmpty else { return }
+        held += new.map { a in
+            guard case .file(let url) = a.kind, let resolved = resolveFileURLs?([url]).first else { return Held(id: UUID().uuidString, attachment: a) }
+            return Held(id: UUID().uuidString, attachment: ChatAttachment(kind: .file(resolved)))
+        }
+        sendHeld()
+    }
+
+    /// What's attached and not sent, handed over (the chat's closing).
+    func takeAttachments() -> [ChatAttachment] {
+        defer { held = []; sendHeld() }
+        return held.map(\.attachment)
+    }
+
+    private func sendHeld() {
+        guard wholeChat else { return }
+        send("held", held.map { h in
+            HeldChip(id: h.id, name: h.attachment.displayName,
+                     url: ImageThumbnail.png(h.attachment).map { "data:image/png;base64," + $0.base64EncodedString() })
+        })
     }
 
     /// WebKit's page process went (memory pressure, a crash): load the page again.
@@ -342,6 +387,16 @@ final class ChatWebTranscript: NSView {
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
             onRunCommand?(text)
+        case "attachFiles": if wholeChat { onAttachFiles?() }
+        case "pasteFiles": if wholeChat { attach(ComposerTextView.attachments(from: pasteboard)) }
+        case "detach":
+            held.removeAll { $0.id == body["id"] as? String }
+            sendHeld()
+        case "complete":
+            // What a `/…` or `@…` being typed could be (the page's, as a device's).
+            guard wholeChat, let chat = source as? ChatSession else { break }
+            let response = await RemoteRoutes.complete(body["token"] as? String ?? "", in: chat)
+            return (["status": response.status, "body": String(decoding: response.body, as: UTF8.self)], nil)
         case "artboards":
             // Files a turn wrote → the artboards they are, on this chat's board.
             guard let strip = artboardStrip, let paths = body["paths"] as? [String] else {
@@ -369,11 +424,20 @@ final class ChatWebTranscript: NSView {
             let text = body["text"] as? String ?? ""
             if name == "send", case .mac? = ChatSession.localCommand(text),
                !ChatSessionView.confirmMacCommands(in: window) {
+                sendHeld()   // what it held is still there
                 return (["status": 409, "body": #"{"error":"Not run"}"#], nil)
             }
             let fields = body.filter { $0.key != "name" && $0.key != "body" }
             let data = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data("{}".utf8)
-            let response = RemoteRoutes.command(name, body: data, sends: sends, onMac: true) { chat }
+            // Its message takes what the window attached (put back if it didn't go).
+            let ids = name == "send" ? body["held"] as? [String] ?? [] : []
+            let taken = held.filter { ids.contains($0.id) }
+            let response = RemoteRoutes.command(name, body: data, sends: sends, onMac: true,
+                                                attached: taken.map(\.attachment)) { chat }
+            if !ids.isEmpty {
+                if response.status == 200 { held.removeAll { ids.contains($0.id) } }
+                sendHeld()
+            }
             return (["status": response.status, "body": String(decoding: response.body, as: UTF8.self)], nil)
         }
         return ok()

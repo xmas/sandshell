@@ -302,6 +302,8 @@ final class RemoteHub: ObservableObject {
         /// What was answered isn't being asked any more.
         case stale
         case invalid(String)
+        /// Another app (its name) is mid-turn in the conversation: sending now forks it.
+        case busy(String)
     }
 
     private func chat(_ id: UUID) throws(CommandError) -> ChatSession {
@@ -329,9 +331,11 @@ final class RemoteHub: ObservableObject {
         private var replies: [(key: String, reply: RemoteWire.Sent)] = []
 
         func send(_ chat: ChatSession, text: String, images: [ChatAttachment],
-                  client: String?, onMac: Bool = false) throws(CommandError) -> RemoteWire.Sent {
+                  client: String?, onMac: Bool = false, anyway: Bool = false) throws(CommandError) -> RemoteWire.Sent {
             let key = client.flatMap { $0.isEmpty ? nil : "\(chat.feedID.uuidString)/\($0)" }
             if let key, let done = replies.first(where: { $0.key == key }) { return done.reply }
+            // A command you run yourself (`!`, `&`) isn't a turn: it forks nothing.
+            if !anyway, chat.otherAppIsWorking, ChatSession.localCommand(text) == nil { throw .busy(chat.otherWriterName) }
             let reply = try RemoteHub.send(chat, text: text, images: images, onMac: onMac)
             if let key {
                 replies.append((key, reply))
@@ -355,6 +359,20 @@ final class RemoteHub: ObservableObject {
         let shown = chat.items.count, queued = chat.queue.items.count
         guard chat.submit(text: text, attachments: images) else { throw .closed }
         return sent(by: chat, itemsBefore: shown, queuedBefore: queued)
+    }
+
+    /// The files a page's message mentions (`@path`), to go with it: only ones
+    /// that are there, inside the chat's folder (by their real paths: a link
+    /// out of it isn't).
+    static func mentioned(_ paths: [String], in chat: ChatSession) -> [ChatAttachment] {
+        let root = URL(filePath: chat.workdir, directoryHint: .isDirectory)
+        let base = root.realPath.hasSuffix("/") ? root.realPath : root.realPath + "/"
+        return paths.prefix(50).compactMap { path in
+            let url = root.appending(path: path, directoryHint: .notDirectory).standardizedFileURL
+            guard !path.isEmpty, FileManager.default.fileExists(atPath: url.path(percentEncoded: false)),
+                  url.realPath.hasPrefix(base) else { return nil }
+            return ChatAttachment(kind: .file(url))
+        }
     }
 
     /// What a message just submitted made: the item it added (your message,

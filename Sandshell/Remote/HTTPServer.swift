@@ -48,6 +48,8 @@ final class HTTPServer {
 
     enum Reply {
         case response(Response)
+        /// One that takes a moment to work out (a search).
+        case later(@MainActor () async -> Response)
         /// Open an event stream; the closure gets it once its headers are out.
         case events((EventStream) -> Void)
     }
@@ -287,6 +289,11 @@ final class HTTPServer {
         switch handler(request) {
         case .response(let response):
             respond(connection, response)
+        case .later(let work):
+            Task { [weak self] in
+                let response = await work()
+                self?.respond(connection, response)
+            }
         case .events(let attach):
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache, no-store\r\n"
                 + "Connection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n: open\n\n"

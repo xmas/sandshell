@@ -187,6 +187,30 @@ enum RemoteWire {
         var account: [String] = []
         /// Whose Claude and where it runs ("you@x · Sandbox"), beside the chooser.
         var place: String? = nil
+        /// The agent's guess at your next message (the placeholder; Tab takes it).
+        var suggestion: String? = nil
+        /// What's typed and not sent, and by which page.
+        var draft: ChatDraftText? = nil
+        /// Where a `!` and a `&` line run, said while one's typed.
+        var runs: Runs? = nil
+        /// Another app mid-turn in the conversation ("the Claude app"): a
+        /// message now would fork it.
+        var otherApp: String? = nil
+    }
+
+    struct Runs: Codable, Equatable, Sendable {
+        let sandbox: String
+        let mac: String
+    }
+
+    /// One thing a `/…` or `@…` being typed could be.
+    struct Completion: Codable, Equatable, Sendable {
+        /// command | file
+        let kind: String
+        /// The command's name, or the file's path in the chat's folder.
+        let value: String
+        let title: String
+        let detail: String
     }
 
     /// Claude's model and effort, as the window's chooser has them
@@ -507,7 +531,11 @@ extension RemoteWire.Status {
                   currentModel: chat.agent == .claude ? nil : chat.currentModel,
                   claude: chat.agent == .claude && chat.applyClaudeModel != nil ? RemoteWire.ClaudeChooser(chat) : nil,
                   account: chat.account?.chooserLines ?? [],
-                  place: chat.placeText?())
+                  place: chat.placeText?(),
+                  suggestion: chat.suggestedPrompt,
+                  draft: chat.draft,
+                  runs: RemoteWire.Runs(sandbox: chat.whereItRuns(.sandbox("")), mac: chat.whereItRuns(.mac(""))),
+                  otherApp: chat.otherAppIsWorking ? chat.otherWriterName : nil)
     }
 }
 

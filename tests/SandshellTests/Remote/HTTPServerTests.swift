@@ -199,6 +199,22 @@ struct HTTPServerConnectionTests {
         #expect(result.reply.hasSuffix("hi"))
     }
 
+    /// An answer that takes a while to work out (a file search) still comes,
+    /// past the time an idle connection gets.
+    @Test func aLaterAnswerIsWaitedFor() async throws {
+        let server = HTTPServer(loopbackOnly: true) { _ in
+            .later {
+                try? await Task.sleep(for: .seconds(1))
+                return HTTPServer.Response.json(["found": true] as JSONValue)
+            }
+        }
+        server.idleLimit = 0.5
+        let port = try await server.start(port: 0)
+        defer { server.stop() }
+        let result = await exchange(port: port, sending: "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        #expect(result.reply.hasPrefix("HTTP/1.1 200") && result.reply.contains("found"))
+    }
+
     @Test func stopHangsUpOnARequestStillArriving() async throws {
         let (server, port) = try await server()
         server.idleLimit = 60

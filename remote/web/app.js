@@ -12,12 +12,14 @@ if (native) document.documentElement.classList.add("embedded");
 // does what a window's does (Copy, Fork, file links, find). With the window's
 // own composer and cards ("transcript-only"), this page is the conversation.
 const inWindow = !!native && document.documentElement.classList.contains("in-window");
+const transcriptOnly = document.documentElement.classList.contains("transcript-only");
 const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
   host: $("host"), conn: $("conn"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
   back: $("back"), title: $("chat-title"), sub: $("chat-sub"),
   transcript: $("transcript"), cards: $("cards"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
+  completions: $("completions"), mirror: $("mirror"), useSuggestion: $("use-suggestion"),
   plus: $("plus"), place: $("place"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
   checkBack: $("check-back"), checkRun: $("check-run"), checkResults: $("check-results"),
   pairPane: $("pair-pane"), pairForm: $("pair-form"), pairHost: $("pair-host"), pairCode: $("pair-code"),
@@ -33,6 +35,7 @@ const state = {
   status: null,
   omitted: 0,
   pending: [],            // images to attach: {name, mimeType, data, url}
+  held: [],               // what the window attached, held on the Mac: {id, name, url}
   stream: null,
   rev: null,              // the revision shown (state and patches carry one)
   openGroups: new Set(),  // runs of tool calls opened (by their first call's id)
@@ -76,6 +79,7 @@ el.checkBack.addEventListener("click", () => go("/"));
 // `keep`: leave what's shown until the state replaces it (a resync).
 function open(id, keep = false) {
   if (state.stream) state.stream.close();
+  if (id !== state.current) leaveDraft(id);
   state.current = id;
   if (!keep) { resetTranscript(); state.itemLimit = null; state.outbox = []; }
   if (native) {
@@ -173,6 +177,8 @@ function receive(name, data) {
       } else {
         renderAll(true);
       }
+      takeDraft();
+      sendWaiting();
       break;
     }
     case "patch":
@@ -183,12 +189,19 @@ function receive(name, data) {
       if (data.base != null && state.rev == null) { resync(); return; }
       if (applyPatch(data) === false) return;
       if (data.rev != null) state.rev = data.rev;
+      takeDraft();
+      sendWaiting();
       break;
     case "alert":
       showAlert(data);
       break;
     case "config":
       configure(data);
+      break;
+    case "held":
+      state.held = data;
+      renderAttachments();
+      renderStatus();
       break;
     case "gone":
       if (data.session === state.current) {
@@ -968,6 +981,7 @@ function agentName() {
 // Under the pill, only what's out of the ordinary (as the window's bar).
 function statusText(s, queuedCount) {
   if (!s) return { text: state.current ? "Connecting…" : "" };
+  if (typing.waiting) return { text: "Sends when " + (s.otherApp || "the other app") + " finishes…" };
   switch (s.phase) {
     case "starting": return { text: "Starting " + agentName() + "…" };
     case "running":
@@ -987,7 +1001,7 @@ function sendMode(s, typed) {
 
 function renderStatus() {
   const s = state.status;
-  const typed = !!el.input.value.trim() || state.pending.length > 0;
+  const typed = !!el.input.value.trim() || attached();
   const mode = sendMode(s, typed);
   el.send.dataset.mode = mode;
   el.send.setAttribute("aria-label", mode === "stop" ? "Stop" : "Send");
@@ -998,8 +1012,11 @@ function renderStatus() {
   const off = !s || s.phase === "starting" || s.phase === "closed";
   el.composer.classList.toggle("off", off);
   el.input.disabled = !!s && s.phase === "closed";
-  el.input.placeholder = s?.phase === "closed" ? (s.closedReason || "This chat has ended") : "Message " + agentName() + "…";
-  const { text, cls } = statusText(s, s?.queued || 0);
+  const suggestion = !el.input.value && !attached() ? s?.suggestion : null;
+  el.input.placeholder = s?.phase === "closed" ? (s.closedReason || "This chat has ended")
+    : suggestion || "Message " + agentName() + "…" + (touch ? "" : "   / for commands, @ for files");
+  el.useSuggestion.hidden = !(touch && suggestion && !off);
+  const { text, cls } = commandHint(s) || statusText(s, s?.queued || 0);
   el.status.textContent = text;
   el.status.className = "status" + (cls ? " " + cls : "");
   el.status.title = text;
@@ -1201,7 +1218,11 @@ addEventListener("blur", closeMenu);
 
 // `+`: what you can add to a message.
 function plusSections() {
-  return [{ items: [{ label: "Attach Images…", run: () => el.file.click() }] }];
+  return [{ items: [
+    state.config?.canAttachFiles ? { label: "Attach Files…", run: () => tellMac("attachFiles") }
+      : { label: "Attach Images…", run: () => el.file.click() },
+    { label: "Mention a File", run: startMention },
+  ] }];
 }
 
 el.plus.addEventListener("click", () => openMenu(el.plus, plusSections()));
@@ -1216,8 +1237,9 @@ window.sandshellFocusComposer = () => {
 
 const touch = matchMedia("(pointer: coarse)").matches;
 
-el.input.addEventListener("input", () => { autosize(); renderStatus(); });
+el.input.addEventListener("input", () => { typing.waiting = false; fieldChanged(); findCompletions(); draftTyped(); });
 el.input.addEventListener("keydown", (e) => {
+  if (!e.isComposing && typingKey(e)) { e.preventDefault(); return; }
   // Enter sends on a keyboard computer (while a turn runs, it waits for it);
   // on a phone it's a new line (the send button sends). ⇧ or ⌥ Return: a new line.
   if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing && (!touch || e.metaKey || e.ctrlKey)) {
@@ -1241,39 +1263,409 @@ function autosize() {
   el.input.style.height = Math.min(el.input.scrollHeight, innerHeight * 0.4) + "px";
 }
 
-async function submit() {
+// ---------- Typing: / commands, @ files, what you sent before, the draft ----------
+
+// The window's composer (ChatComposerView, ComposerHistory) in the page. What
+// a token could be is the Mac's answer (`complete`), so both find the same.
+const typing = {
+  page: Math.random().toString(36).slice(2) + Date.now().toString(36),   // this page, in a draft's `by`
+  items: [], at: 0, token: null,   // the list open over the pill, for this token
+  commands: [],                    // names last found: the ghost text's, once the list's put away
+  asked: 0,
+  files: new Set(),                // paths picked from it: they go with the message while it names them
+  walk: null,                      // ↑/↓ through what was sent: {entries, index, draft}
+  synced: null,                    // the draft as this page and the Mac last agreed (null: not yet)
+  seen: null,                      // the Mac's last draft, whoever's
+  saver: null, saving: Promise.resolve(),
+  kept: new Map(),                 // images attached in chats left open
+  waiting: false,                  // sends when the other app's turn ends
+};
+
+const attached = () => state.pending.length + state.held.length > 0;
+
+function fieldChanged() {
+  autosize();
+  renderMirror();
+  renderStatus();
+}
+
+// The whole field, caret at its end (not typing: nothing's looked up, or saved).
+function setField(text) {
+  closeCompletions();
+  el.input.value = text;
+  el.input.setSelectionRange(text.length, text.length);
+  fieldChanged();
+}
+
+// As if typed (⌘Z takes it back), over `start`–`end`.
+function typeText(text, start, end) {
+  el.input.focus();
+  el.input.setSelectionRange(start, end);
+  if (!document.execCommand("insertText", false, text)) {
+    el.input.setRangeText(text, start, end, "end");
+    el.input.dispatchEvent(new Event("input"));
+  }
+}
+
+// The `/…` (only at the very start) or `@…` the caret's at the end of.
+function tokenAtCaret() {
+  const { value, selectionStart: caret, selectionEnd } = el.input;
+  if (caret !== selectionEnd) return null;
+  let start = caret;
+  while (start > 0 && !/\s/.test(value[start - 1])) start--;
+  const text = value.slice(start, caret);
+  return (text[0] === "/" && start === 0) || text[0] === "@" ? { text, start, end: caret } : null;
+}
+
+async function findCompletions() {
+  const token = tokenAtCaret();
+  const asked = ++typing.asked;
+  if (!token) return closeCompletions();
+  const r = await askMac("complete", { token: token.text });
+  if (asked !== typing.asked) return;   // typed on since
+  const items = r?.items || [];
+  if (token.text[0] === "/") typing.commands = items.map((i) => i.value);
+  if (!items.length) { closeCompletions(); renderMirror(); return; }
+  typing.items = items;
+  typing.token = token;
+  typing.at = 0;
+  el.completions.replaceChildren(...items.map((item, i) => {
+    const row = document.createElement("div");
+    row.className = "completion";
+    row.id = "completion-" + i;
+    row.setAttribute("role", "option");
+    row.append(span("title", item.title));
+    if (item.detail) row.append(span("detail", item.detail));
+    // Down, not click: the field keeps the keyboard.
+    row.addEventListener("mousedown", (e) => e.preventDefault());
+    row.addEventListener("click", () => acceptCompletion(item));
+    return row;
+  }));
+  el.completions.hidden = false;
+  moveCompletion(0);
+}
+
+const completing = () => !el.completions.hidden;
+
+function closeCompletions() {
+  typing.asked++;   // an answer on its way is late
+  typing.items = [];
+  typing.token = null;
+  el.completions.hidden = true;
+  el.input.removeAttribute("aria-activedescendant");
+}
+
+function moveCompletion(by) {
+  typing.at = Math.max(0, Math.min(typing.items.length - 1, typing.at + by));
+  [...el.completions.children].forEach((row, i) => row.setAttribute("aria-selected", String(i === typing.at)));
+  el.completions.children[typing.at]?.scrollIntoView({ block: "nearest" });
+  el.input.setAttribute("aria-activedescendant", "completion-" + typing.at);
+  renderMirror();
+}
+
+function acceptCompletion(item) {
+  const token = typing.token;
+  if (!item || !token) return;
+  if (item.kind === "file") typing.files.add(item.value);
+  closeCompletions();
+  typeText((item.kind === "file" ? "@" : "/") + item.value + " ", token.start, token.end);
+}
+
+// The caret moved off the token: the list goes (or follows it to another).
+document.addEventListener("selectionchange", () => {
+  if (document.activeElement !== el.input) return;
+  if (completing()) {
+    const token = tokenAtCaret();
+    if (token?.text !== typing.token?.text || token?.start !== typing.token?.start) findCompletions();
+  }
+  renderMirror();
+});
+el.input.addEventListener("blur", () => closeCompletions());
+
+// The rest of the /command being typed: the list's highlighted one while
+// it's open, else the first that continues it (CommandGhost).
+function commandGhost() {
+  const text = el.input.value;
+  if (!/^\/\S+$/.test(text) || el.input.selectionStart !== text.length || el.input.selectionEnd !== text.length) return "";
+  const typed = text.slice(1).toLowerCase();
+  const continues = (name) => name.length > typed.length && name.toLowerCase().startsWith(typed);
+  const names = completing() ? [typing.items[typing.at]?.value || ""] : [...typing.commands].sort();
+  return names.find(continues)?.slice(typed.length) || "";
+}
+
+// The files picked with @ that the message still names.
+function mentionedFiles(text) {
+  return [...typing.files].filter((path) => mentionAt(text, path) >= 0);
+}
+
+function mentionAt(text, path, from = 0) {
+  for (let i = text.indexOf("@" + path, from); i >= 0; i = text.indexOf("@" + path, i + 1)) {
+    const next = text[i + 1 + path.length];
+    if ((i === 0 || /\s/.test(text[i - 1])) && (next === undefined || !/[\w\/-]/.test(next))) return i;
+  }
+  return -1;
+}
+
+function renderMirror() {
+  const text = el.input.value;
+  const nodes = [];
+  let at = 0;
+  const marks = [...typing.files].flatMap((path) => {
+    const found = [];
+    for (let i = mentionAt(text, path); i >= 0; i = mentionAt(text, path, i + 1)) found.push([i, i + 1 + path.length]);
+    return found;
+  }).sort((a, b) => a[0] - b[0]);
+  for (const [start, end] of marks) {
+    if (start < at) continue;
+    nodes.push(document.createTextNode(text.slice(at, start)), span("mention", text.slice(start, end)));
+    at = end;
+  }
+  nodes.push(document.createTextNode(text.slice(at)));
+  const ghost = commandGhost();
+  if (ghost) nodes.push(span("ghost", ghost));
+  el.mirror.replaceChildren(...nodes);
+  el.mirror.scrollTop = el.input.scrollTop;
+}
+el.input.addEventListener("scroll", () => { el.mirror.scrollTop = el.input.scrollTop; });
+
+// + ▸ Mention a File: an @ at the caret (a space first if it would join a word).
+function startMention() {
+  const { value, selectionStart, selectionEnd } = el.input;
+  typeText(selectionStart > 0 && !/\s/.test(value[selectionStart - 1]) ? " @" : "@", selectionStart, selectionEnd);
+}
+
+function useSuggestion() {
+  const text = state.status?.suggestion;
+  if (!text || el.input.value || attached()) return false;
+  typeText(text, 0, 0);
+  return true;
+}
+el.useSuggestion.addEventListener("click", useSuggestion);
+
+// What you sent in this chat, oldest first, without one repeated straight after itself.
+function sentTexts() {
+  const texts = [];
+  for (const id of state.order) {
+    const item = state.items.get(id);
+    const text = item?.kind === "user" ? item.text : id.startsWith("tool-local-") ? item?.tool?.title : null;
+    if (text?.trim() && text !== texts.at(-1)) texts.push(text);
+  }
+  return texts;
+}
+
+// The recalled message the field shows, unchanged (editing one ends the walk).
+const walking = () => !!typing.walk && typing.walk.entries[typing.walk.index] === el.input.value;
+
+// ↑ in an empty field: the last message sent; on a recalled one (caret on its
+// first line), the one before. False: the key moves the caret as usual.
+function recallOlder() {
+  const { value, selectionStart, selectionEnd } = el.input;
+  if (!value && !attached()) {
+    const entries = sentTexts();
+    typing.walk = { entries, index: entries.length, draft: value };
+  } else if (!walking() || selectionStart !== selectionEnd || value.slice(0, selectionStart).includes("\n")) {
+    return false;
+  }
+  if (typing.walk.index > 0) setField(typing.walk.entries[--typing.walk.index]);
+  return true;
+}
+
+// ↓ on a recalled one (caret on its last line): the next, past the newest the draft.
+function recallNewer() {
+  const { value, selectionStart, selectionEnd } = el.input;
+  if (!walking() || selectionStart !== selectionEnd || value.slice(selectionEnd).includes("\n")) return false;
+  if (typing.walk.index + 1 < typing.walk.entries.length) setField(typing.walk.entries[++typing.walk.index]);
+  else endWalk();
+  return true;
+}
+
+function endWalk() {
+  const { draft } = typing.walk;
+  typing.walk = null;
+  setField(draft);
+}
+
+// A key the list, the ghost text, a suggestion or the history takes.
+function typingKey(e) {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
+  if (completing()) {
+    switch (e.key) {
+      case "ArrowDown": moveCompletion(1); return true;
+      case "ArrowUp": moveCompletion(-1); return true;
+      case "Enter": case "Tab": acceptCompletion(typing.items[typing.at]); return true;
+      case "Escape": closeCompletions(); renderMirror(); return true;
+    }
+  }
+  switch (e.key) {
+    case "Tab": {
+      const ghost = commandGhost();
+      if (!ghost) return useSuggestion();
+      typeText(el.input.value + ghost + " ", 0, el.input.value.length);
+      return true;
+    }
+    case "ArrowUp": return recallOlder();
+    case "ArrowDown": return recallNewer();
+    case "Escape":
+      if (!walking()) return false;
+      endWalk();
+      return true;
+  }
+  return false;
+}
+
+// Where a `!` or `&` line runs, while it's typed.
+function commandHint(s) {
+  const sigil = el.input.value.trimStart()[0];
+  if (!s?.runs || (sigil !== "!" && sigil !== "&")) return null;
+  return { cls: "hint", text: sigil === "!" ? s.runs.sandbox
+    : state.config?.canRunOnMac ? s.runs.mac : "& runs on the Mac only from Sandshell’s window there" };
+}
+
+// A command that says nothing when it fails (the Mac's away: typing goes on).
+async function askMac(name, body, session = state.current) {
+  if (!session) return null;
+  try {
+    if (native) {
+      const r = await native.postMessage({ name, body: JSON.stringify(body) });
+      return r.status === 200 ? JSON.parse(r.body || "{}") : null;
+    }
+    const r = await post(`/api/sessions/${session}/${name}`, body);
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
+}
+
+// The draft is the chat's, kept on the Mac: what's typed here shows in its
+// window and on your other devices, and is there when you come back.
+function draftTyped() {
+  clearTimeout(typing.saver);
+  // Soon in the window (it may close under the page), less often over a network.
+  typing.saver = setTimeout(saveDraft, native ? 80 : 400);
+}
+
+function saveDraft(session = state.current) {
+  clearTimeout(typing.saver);
+  if (transcriptOnly || typing.synced === null || !session) return;   // nothing agreed: it isn't this page's to change
+  const text = walking() ? typing.walk.draft : el.input.value;
+  if (text === typing.synced) return;
+  typing.synced = text;
+  // One after another: a slow one mustn't land on a newer.
+  typing.saving = typing.saving.then(() => askMac("draft", { text, by: typing.page }, session));
+}
+addEventListener("pagehide", () => saveDraft());
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveDraft(); });
+
+// To another chat: this one's draft is saved, its pictures wait for it.
+function leaveDraft(next) {
+  saveDraft();
+  if (state.current) typing.kept.set(state.current, state.pending);
+  state.pending = typing.kept.get(next) || [];
+  typing.kept.delete(next);
+  Object.assign(typing, { synced: null, seen: null, walk: null, waiting: false, commands: [] });
+  typing.files.clear();
+  setField("");
+  renderAttachments();
+}
+
+// The chat's draft as the Mac has it: the first time, into the field; after
+// that when another page changed it (unless it's being typed over here) or
+// the Mac did (a message that came back).
+function takeDraft() {
+  const d = state.status?.draft;
+  if (!d || transcriptOnly) return;
+  const key = d.by + "\n" + d.text;
+  if (typing.synced === null) {
+    const typed = el.input.value;   // before the chat arrived
+    typing.synced = d.text;
+    if (d.text !== typed) setField([d.text, typed].filter(Boolean).join("\n\n"));
+    if (typed) draftTyped();
+  } else if (key !== typing.seen && d.by !== typing.page && d.text !== typing.synced
+      && (d.by === "mac" || el.input.value === typing.synced)) {
+    typing.walk = null;
+    typing.synced = d.text;
+    setField(d.text);
+  }
+  typing.seen = key;
+}
+
+// Another app is mid-turn in this conversation: a message now would fork it.
+function askToWait(app) {
+  const name = app[0].toUpperCase() + app.slice(1);
+  askChoice(name + " is still working in this conversation",
+    "Sending now starts a second line of conversation alongside it, and neither side sees the other’s replies. "
+    + "Send yours when it finishes, or send it now anyway.",
+    [["Cancel", null], ["Send Anyway", () => submit(true)], ["Send When It Finishes", () => {
+      typing.waiting = Date.now();
+      renderStatus();
+      sendWaiting();
+    }]]);
+}
+
+function sendWaiting() {
+  if (!typing.waiting || state.status?.otherApp) return;
+  // Not for an app that never said it was done (half an hour).
+  const late = Date.now() - typing.waiting > 30 * 60 * 1000;
+  typing.waiting = false;
+  renderStatus();
+  // A moment for its last lines to land.
+  const session = state.current;
+  if (!late) setTimeout(() => { if (state.current === session) submit(true); }, 1500);
+}
+
+function askChoice(title, text, choices) {
+  const box = document.createElement("dialog");
+  box.className = "choice";
+  const h = document.createElement("h3");
+  h.textContent = title;
+  const p = document.createElement("p");
+  p.textContent = text;
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  choices.forEach(([label, run], i) => actions.append(
+    button(label, i === choices.length - 1 ? "primary" : "", () => { box.close(); run?.(); })));
+  box.append(h, p, actions);
+  box.addEventListener("close", () => { box.remove(); el.input.focus(); });
+  document.body.append(box);
+  box.showModal();
+  actions.lastChild.focus();
+}
+
+// `anyway`: though another app is mid-turn (it was asked).
+async function submit(anyway = false) {
   const text = el.input.value.trim();
-  if (!text && !state.pending.length) {
-    if (state.status?.phase === "running") command("cancel", {});
+  if (!text && !attached()) {
+    if (state.status?.phase === "running" && !anyway) command("cancel", {});
     return;
   }
-  const pictures = state.pending;
+  closeCompletions();
+  typing.waiting = false;
+  typing.walk = null;
+  const pictures = state.pending, held = state.held, files = mentionedFiles(text);
   const images = pictures.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
   const session = state.current;
   // Shown now; the Mac's item replaces it (`settleOutbox`).
   const client = crypto.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2);
-  const m = { client, node: sendingNode(text, pictures, client), item: null, queued: false };
+  const m = { client, node: sendingNode(text, [...pictures, ...held], client), item: null, queued: false };
   state.outbox.push(m);
   el.transcript.append(m.node);
-  el.input.value = "";
   state.pending = [];
+  state.held = [];   // the Mac says what's left (`held`)
+  setField("");
+  saveDraft();
   renderAttachments();
-  autosize();
-  renderStatus();
   scrollToBottom();
-  const sent = await sendMessage({ text, images, client }, session);
+  const sent = await sendMessage({ text, images, client, files, held: held.map((h) => h.id), anyway }, session);
   if (state.current !== session || !state.outbox.includes(m)) return;
-  if (!sent) {
+  if (!sent || sent.busy) {
     // Not sent: it goes back in the composer (unless something new is there).
     m.node.remove();
     state.outbox.splice(state.outbox.indexOf(m), 1);
     if (!el.input.value.trim() && !state.pending.length) {
-      el.input.value = text;
       state.pending = pictures;
+      setField(text);
+      saveDraft();
       renderAttachments();
-      autosize();
-      renderStatus();
     }
+    if (sent?.busy) askToWait(sent.busy);
     return;
   }
   m.item = sent.item || null;
@@ -1302,8 +1694,14 @@ el.file.addEventListener("change", async () => {
 // Images pasted into the message box (a screenshot, a copied photo) attach;
 // text pastes as usual.
 el.input.addEventListener("paste", (e) => {
-  const images = [...(e.clipboardData?.items || [])]
-    .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+  const files = [...(e.clipboardData?.items || [])].filter((item) => item.kind === "file");
+  if (files.length && state.config?.canAttachFiles) {
+    // In the window the Mac has the files themselves, whatever they are.
+    e.preventDefault();
+    tellMac("pasteFiles");
+    return;
+  }
+  const images = files.filter((item) => item.kind === "file" && item.type.startsWith("image/"))
     .map((item) => item.getAsFile())
     .filter(Boolean);
   if (!images.length) return;
@@ -1358,21 +1756,30 @@ function shrink(file) {
 }
 
 function renderAttachments() {
-  el.attachments.hidden = !state.pending.length;
-  el.attachments.replaceChildren(...state.pending.map((p, i) => {
+  el.attachments.hidden = !attached();
+  const chip = (p, remove) => {
     const t = document.createElement("div");
-    t.className = "thumb";
-    const img = document.createElement("img");
-    img.src = p.url;
-    img.alt = p.name;
+    t.className = p.url ? "thumb" : "file";
+    t.title = p.name;
+    if (p.url) {
+      const img = document.createElement("img");
+      img.src = p.url;
+      img.alt = p.name;
+      t.append(img);
+    } else {
+      t.append(span("name", "📎 " + p.name));
+    }
     const x = document.createElement("button");
     x.type = "button";
     x.textContent = "×";
     x.setAttribute("aria-label", "Remove " + p.name);
-    x.addEventListener("click", () => { state.pending.splice(i, 1); renderAttachments(); renderStatus(); });
-    t.append(img, x);
+    x.addEventListener("click", remove);
+    t.append(x);
     return t;
-  }));
+  };
+  el.attachments.replaceChildren(
+    ...state.pending.map((p) => chip(p, () => { state.pending = state.pending.filter((q) => q !== p); renderAttachments(); renderStatus(); })),
+    ...state.held.map((h) => chip(h, () => tellMac("detach", { id: h.id }))));
 }
 
 // ---------- Commands ----------
@@ -1385,11 +1792,21 @@ async function command(name, body, button, session = state.current, retrying = f
   try {
     if (native) {
       const r = await native.postMessage({ name, body: JSON.stringify(body ?? {}) });
-      if (r.status >= 300) { flash((JSON.parse(r.body || "{}")).error || "Sandshell said no (" + r.status + ")"); return false; }
+      if (r.status >= 300) {
+        const why = JSON.parse(r.body || "{}");
+        if (why.busy) return why;
+        flash(why.error || "Sandshell said no (" + r.status + ")");
+        return false;
+      }
       return JSON.parse(r.body || "{}") || {};
     }
     const r = await post(`/api/sessions/${session}/${name}`, body);
-    if (!r.ok) { flash((await r.json().catch(() => ({}))).error || "The Mac said no (" + r.status + ")"); return false; }
+    if (!r.ok) {
+      const why = await r.json().catch(() => ({}));
+      if (why.busy) return why;   // asked about, not an error (`askToWait`)
+      flash(why.error || "The Mac said no (" + r.status + ")");
+      return false;
+    }
     return (await r.json().catch(() => null)) || {};
   } catch (err) {
     if (retrying) return "unreachable";
@@ -2113,7 +2530,12 @@ function onTranscriptClick(e) {
     tellMac("copy", { text: commandText(target) });
     copied(target);
   } else if (target.matches(".run-cmd")) {
-    tellMac("runCommand", { text: commandText(target) });
+    if (transcriptOnly) tellMac("runCommand", { text: commandText(target) });
+    else {
+      // The page's own message box: over what was there (⌘Z brings it back).
+      tellMac("copy", { text: commandText(target) });
+      typeText(commandText(target), 0, el.input.value.length);
+    }
   } else if (target.matches(".act-undo")) {
     tellMac("undo", { turn: target.dataset.turn });
   }

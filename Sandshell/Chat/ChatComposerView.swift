@@ -243,8 +243,26 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
     /// The session whose draft this is: what's typed is kept for it (`ComposerDrafts`).
     var draftID: UUID?
 
+    /// The draft changed here: the chat keeps it (`ChatSession.setDraft`), not this.
+    var onDraftChange: ((String) -> Void)?
+    /// The draft as last saved, or shown from another page.
+    private var savedDraft = ""
+
     private func saveDraft() {
-        if let draftID { ComposerDrafts.save(typed: draftText, for: draftID) }
+        savedDraft = draftText
+        if let onDraftChange {
+            onDraftChange(savedDraft)
+        } else if let draftID {
+            ComposerDrafts.save(typed: savedDraft, for: draftID)
+        }
+    }
+
+    /// Another page of this chat (a device's) changed the draft: shown here,
+    /// unless something's been typed here since.
+    func showDraft(_ text: String) {
+        guard text != savedDraft, draftText == savedDraft, !textView.hasMarkedText() else { return }
+        hideCompletion()
+        setDraft(text)
     }
 
     /// What's in the field as text, `@file` chips as `@relative/path`.
@@ -440,16 +458,9 @@ final class ChatComposerView: NSView, NSTextViewDelegate {
         completionGeneration += 1
         let generation = completionGeneration
         if token.hasPrefix("/"), start == 0 {
-            let q = token.dropFirst().lowercased()
-            let matches = commands()
-                .filter { q.isEmpty || $0.name.lowercased().hasPrefix(q) || $0.name.lowercased().contains(q) }
-                .sorted { ($0.name.lowercased().hasPrefix(q) ? 0 : 1, $0.name) < ($1.name.lowercased().hasPrefix(q) ? 0 : 1, $1.name) }
-                .prefix(40)
-                .map { cmd -> CompletionItem in
-                    let detail = [cmd.hint ?? "", cmd.description].filter { !$0.isEmpty }.joined(separator: " — ")
-                    return CompletionItem(kind: .command(name: cmd.name), title: "/" + cmd.name, detail: detail)
-                }
-            showCompletion(Array(matches), range: range)
+            let matches = ChatSession.Command.matches(commands(), query: String(token.dropFirst()))
+            showCompletion(matches.map { CompletionItem(kind: .command(name: $0.name), title: "/" + $0.name, detail: $0.detail) },
+                           range: range)
         } else if token.hasPrefix("@"), let root = fileRoot {
             let q = String(token.dropFirst())
             Task { [weak self] in
@@ -728,17 +739,21 @@ final class ComposerTextView: NSTextView {
 
     /// Files (incl. images on disk) → file attachments; raw image data → inline image.
     fileprivate func takeAttachments(from pb: NSPasteboard) -> Bool {
+        let found = Self.attachments(from: pb)
+        if !found.isEmpty { onAttach?(found) }
+        return !found.isEmpty
+    }
+
+    static func attachments(from pb: NSPasteboard) -> [ChatAttachment] {
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
-            onAttach?(urls.map(Self.attachment(for:)))
-            return true
+            return urls.map(attachment(for:))
         }
         if pb.string(forType: .string) == nil,
            let image = NSImage(pasteboard: pb), let png = image.pngData() {
-            onAttach?([ChatAttachment(kind: .image(data: png, mimeType: "image/png", name: "Pasted image.png"))])
-            return true
+            return [ChatAttachment(kind: .image(data: png, mimeType: "image/png", name: "Pasted image.png"))]
         }
-        return false
+        return []
     }
 
     /// Small images go inline (the agent sees them directly); everything else is

@@ -45,9 +45,16 @@
     <form id="composer" class="composer" autocomplete="off">
       <!-- The pill: what you type, Send/Stop inside (ChatComposerView's look). -->
       <div class="composer-pill">
+        <!-- What a / or @ being typed could be. -->
+        <div id="completions" class="completions" role="listbox" aria-label="Suggestions" hidden></div>
         <div id="attachments" class="attachments" hidden></div>
         <div class="pill-row">
-          <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message"></textarea>
+          <div class="typing">
+            <!-- Behind the text: @files tinted, and the rest of the /command Tab adds. -->
+            <div id="mirror" class="mirror" aria-hidden="true"></div>
+            <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message" aria-controls="completions" aria-autocomplete="list"></textarea>
+          </div>
+          <button id="use-suggestion" class="use-suggestion" type="button" hidden>Use</button>
           <button id="send" class="send" type="submit" aria-label="Send" title="Send (↩)">
             <svg class="i-send" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="var(--send-fill)"/><path d="M12 17V7.5M7.5 11.5 12 7l4.5 4.5" fill="none" stroke="var(--send-ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <svg class="i-stop" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="11"/><path class="orbit" d="M12 1a11 11 0 0 1 11 11"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.5"/></svg>

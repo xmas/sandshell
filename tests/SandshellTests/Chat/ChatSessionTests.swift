@@ -270,8 +270,9 @@ struct ChatWebTranscriptTests {
         ["sessionUpdate": "agent_message_chunk", "content": ["type": "text", "text": .string(text)], "messageId": .string(messageID)]
     }
 
-    private func showing(size: NSSize = NSSize(width: 700, height: 600),
+    private func showing(_ other: ChatSession? = nil, size: NSSize = NSSize(width: 700, height: 600),
                          wholeChat: Bool = false) async throws -> (ChatWebTranscript, NSWindow) {
+        let session = other ?? session
         // A started chat: one still starting (replaying its history) has its items held.
         session.debugSetPhase(.ready)
         let web = ChatWebTranscript(source: session, wholeChat: wholeChat)
@@ -395,6 +396,107 @@ struct ChatWebTranscriptTests {
         end = Date().addingTimeInterval(5)
         while efforts.isEmpty, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
         #expect(efforts == ["low"])
+    }
+
+    /// Typing in the page's composer (the window's in debug builds, a device's):
+    /// `/` and `@` complete from what the Mac finds, ↑ walks what was sent, Tab
+    /// takes a suggestion, and the draft is the chat's own.
+    @Test func thePagesComposerCompletesRecallsAndKeepsItsDraft() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "typing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder.appending(path: "docs"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder.appending(path: "docs/typing-plan.md"))
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = ChatSession(title: "Claude", containerName: "test-sandbox", workdir: folder.path, home: "/nonexistent/home")
+        session.setDraft("left here", by: "another-page")
+        session.debugAddMessage("first one", attachments: [])
+        session.debugAddMessage("second one", attachments: [])
+        session.debugApply(["sessionUpdate": "available_commands_update", "availableCommands": [
+            ["name": "review", "description": "Look over the changes"], ["name": "compact", "description": "Shorten"],
+            ["name": "rewind", "description": "Go back"],
+        ]])
+        let (web, window) = try await showing(session, wholeChat: true)
+        defer { window.orderOut(nil); window.close() }
+        func js(_ script: String) async throws { _ = try await web.webView.evaluateJavaScript(script + "; true") }
+        func value(_ script: String, is wanted: String) async throws -> Bool {
+            let end = Date().addingTimeInterval(5)
+            var v = ""
+            while Date() < end {
+                v = try await web.webView.evaluateJavaScript(script) as? String ?? ""
+                if v == wanted { return true }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            Issue.record("\(script): “\(v)”, not “\(wanted)”")
+            return false
+        }
+        func press(_ key: String) async throws {
+            try await js("el.input.dispatchEvent(new KeyboardEvent('keydown', {key: '\(key)', bubbles: true, cancelable: true}))")
+        }
+        func type(_ text: String) async throws { try await js("typeText('\(text)', 0, el.input.value.length)") }
+        let field = "el.input.value", rows = "[...document.querySelectorAll('#completions .title')].map(e => e.textContent).join(' ')"
+
+        #expect(try await value(field, is: "left here"), "the draft another page left")
+        try await type("/re")
+        #expect(try await value(rows, is: "/review /rewind"), "the agent's commands")
+        #expect(try await value("document.querySelector('.mirror .ghost').textContent", is: "view"))
+        try await press("ArrowDown")
+        #expect(try await value("document.querySelector('.mirror .ghost').textContent", is: "wind"), "the highlighted one's")
+        try await press("Enter")
+        #expect(try await value(field, is: "/rewind "))
+        #expect(try await value("String(el.completions.hidden)", is: "true"))
+
+        try await type("@typplan")
+        #expect(try await value(rows, is: "typing-plan.md"), "the folder's files")
+        try await press("Tab")
+        #expect(try await value(field, is: "@docs/typing-plan.md "))
+        #expect(try await value("document.querySelector('.mirror .mention').textContent", is: "@docs/typing-plan.md"))
+        #expect(try await value("mentionedFiles(el.input.value).join()", is: "docs/typing-plan.md"))
+        let end = Date().addingTimeInterval(5)
+        while session.draft.text != "@docs/typing-plan.md ", Date() < end { try await Task.sleep(for: .milliseconds(40)) }
+        #expect(session.draft.text == "@docs/typing-plan.md ", "kept on the Mac as it's typed")
+
+        try await type("")
+        try await press("ArrowUp")
+        #expect(try await value(field, is: "second one"))
+        try await press("ArrowUp")
+        #expect(try await value(field, is: "first one"))
+        try await press("ArrowDown")
+        try await press("ArrowDown")
+        #expect(try await value(field, is: ""), "past the newest, the draft again")
+        session.debugSuggest("run the tests")
+        #expect(try await value("el.input.placeholder", is: "run the tests"))
+        try await press("Tab")
+        #expect(try await value(field, is: "run the tests"))
+        try await type("! ls")
+        #expect(try await value("el.status.textContent", is: session.whereItRuns(.sandbox("ls"))), "where it runs")
+    }
+
+    /// Files the window attaches are held on the Mac and go with the page's
+    /// message; while another app is mid-turn it asks first, the draft kept.
+    @Test func thePagesMessageTakesFilesAndWaitsForAnotherApp() async throws {
+        let session = ChatSession(title: "Codex", agent: .codex, containerName: "test-sandbox", workdir: "/nonexistent/work", home: "/nonexistent/home")
+        let (web, window) = try await showing(session, wholeChat: true)
+        defer { window.orderOut(nil); window.close() }
+        session.debugSetPhase(.running)   // sends queue: no agent here
+        func eventually(_ what: Comment, _ done: () async throws -> Bool) async throws {
+            let end = Date().addingTimeInterval(5)
+            while Date() < end { if try await done() { return }; try await Task.sleep(for: .milliseconds(40)) }
+            Issue.record(what)
+        }
+        func text(_ script: String) async throws -> String { try await web.webView.evaluateJavaScript(script) as? String ?? "" }
+        let file = ChatAttachment(kind: .file(URL(filePath: "/nonexistent/work/notes.txt")))
+        web.attach([file])
+        try await eventually("its chip") { try await text("el.attachments.textContent").contains("notes.txt") }
+        session.applyExternal(.init(sawConversation: true, working: true))
+        _ = try await web.webView.evaluateJavaScript("typeText('look at this', 0, 0); submit(); true")
+        try await eventually("it asks") { try await text("document.querySelector('dialog.choice')?.innerText || ''").contains("still working") }
+        #expect(session.queue.items.isEmpty, "nothing sent")
+        #expect(try await text("el.input.value") == "look at this")
+        try await eventually("the file's still there") { try await text("el.attachments.textContent").contains("notes.txt") }
+        _ = try await web.webView.evaluateJavaScript("document.querySelectorAll('dialog.choice button')[1].click(); true")
+        try await eventually("sent anyway") { !session.queue.items.isEmpty }
+        #expect(session.queue.items.first?.text == "look at this" && session.queue.items.first?.attachments == [file])
+        try await eventually("its chip's gone") { try await text("el.attachments.textContent").isEmpty }
+        #expect(web.takeAttachments().isEmpty && session.draft.text.isEmpty)
     }
 
     /// Debug builds show the page's composer; the setting wins, and the tests

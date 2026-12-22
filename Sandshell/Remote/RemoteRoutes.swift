@@ -12,6 +12,11 @@ import Foundation
 ///     POST /api/sessions/<id>/send        {text, images: [{name, mimeType, data(base64)}], client}
 ///                                         → {ok, item | queued}: the message's item, or queued;
 ///                                         the same `client` again gets the same answer, sent once
+///                                         files: [path in the chat's folder] go with it (@ mentions);
+///                                         409 {busy: <app>} while another app is mid-turn in the
+///                                         conversation, unless `anyway`
+///     POST /api/sessions/<id>/draft       {text, by}: what's typed and not sent, one for every page
+///     POST /api/sessions/<id>/complete    {token: "/…" | "@…"} → {items: [{kind, value, title, detail}]}
 ///     POST /api/sessions/<id>/cancel
 ///     POST /api/sessions/<id>/permission  {permission, option (null: cancel)}
 ///     POST /api/sessions/<id>/question    {question, action: accept|decline|cancel, content}
@@ -89,6 +94,13 @@ final class RemoteRoutes {
         case ("POST", let p) where p.count == 3 && p[0] == "sessions":
             guard request.headers["x-sandshell"] == "1" else { return .response(.error(403, "Missing X-Sandshell header")) }
             guard let id = UUID(uuidString: p[1]) else { return .response(.error(404, "No such session")) }
+            if p[2] == "complete" {
+                guard let token = (try? JSONDecoder().decode(CompleteBody.self, from: request.body))?.token else {
+                    return .response(.error(400, "Expected {token}"))
+                }
+                guard let chat = try? hub.chatToDrive(id) else { return .response(.error(404, "No such session")) }
+                return .later { await Self.complete(token, in: chat) }
+            }
             return .response(command(p[2], session: id, body: request.body))
         case (_, let p) where !p.isEmpty:
             return .response(.error(request.method == "GET" ? 404 : 405, "No such endpoint"))
@@ -192,7 +204,13 @@ final class RemoteRoutes {
         let images: [Image]?
         /// The page's id for this message (its retry sends the same one).
         let client: String?
+        /// Files mentioned (`@path`), in the chat's folder.
+        let files: [String]?
+        /// Send even while another app is mid-turn in the conversation.
+        let anyway: Bool?
     }
+    private struct DraftBody: Decodable { let text: String; let by: String }
+    private struct CompleteBody: Decodable { let token: String }
     private struct PermissionBody: Decodable { let permission: String; let option: String? }
     private struct QuestionBody: Decodable { let question: String; let action: String; let content: [String: JSONValue]? }
     private struct ModeBody: Decodable { let mode: String }
@@ -205,9 +223,10 @@ final class RemoteRoutes {
 
     /// A command, decoded and run on `chat` — a device's POST, or the page in
     /// Sandshell's own window (`onMac`: it may run `&` commands); a send is
-    /// answered once per page's message id (`sends`).
+    /// answered once per page's message id (`sends`). `attached`: what the
+    /// window holds for this message (`ChatWebTranscript.attach`).
     static func command(_ name: String, body: Data, sends: RemoteHub.SendLog = RemoteHub.SendLog(), onMac: Bool = false,
-                        chat: () throws(RemoteHub.CommandError) -> ChatSession) -> HTTPServer.Response {
+                        attached: [ChatAttachment] = [], chat: () throws(RemoteHub.CommandError) -> ChatSession) -> HTTPServer.Response {
         func decode<T: Decodable>(_ type: T.Type) -> T? { try? JSONDecoder().decode(type, from: body) }
         do throws(RemoteHub.CommandError) {
             let chat = try chat()
@@ -222,7 +241,18 @@ final class RemoteRoutes {
                     images.append(ChatAttachment(kind: .image(data: data, mimeType: image.mimeType,
                                                               name: image.name ?? "Image \(i + 1)")))
                 }
-                return .json(try sends.send(chat, text: b.text ?? "", images: images, client: b.client, onMac: onMac))
+                let attachments = images + attached + RemoteHub.mentioned(b.files ?? [], in: chat)
+                let sent = try sends.send(chat, text: b.text ?? "", images: attachments, client: b.client, onMac: onMac,
+                                          anyway: b.anyway ?? false)
+                // Gone: the draft too, if this was it (the page's own word for it may not arrive).
+                if chat.draft.text.trimmingCharacters(in: .whitespacesAndNewlines) == b.text {
+                    chat.setDraft("", by: chat.draft.by)
+                }
+                return .json(sent)
+            case "draft":
+                guard let b = decode(DraftBody.self), b.text.count <= ChatSession.draftLimit,
+                      b.by != ChatDraftText.mac, b.by != ChatDraftText.window else { return .error(400, "Expected {text, by}") }
+                chat.setDraft(b.text, by: b.by)
             case "cancel":
                 chat.cancel()
             case "permission":
@@ -254,9 +284,30 @@ final class RemoteRoutes {
             case .closed: .error(409, "The chat is closed")
             case .stale: .error(409, "That isn’t being asked any more")
             case .invalid(let why): .error(400, why)
+            case .busy(let app): .json(["error": .string("\(app) is still working in this conversation"), "busy": .string(app)] as JSONValue,
+                                       status: 409)
             }
         }
         return .json(["ok": true])
+    }
+
+    /// What a `/…` (the agent's commands) or `@…` (the chat folder's files)
+    /// being typed could be, as the window's composer finds it.
+    static func complete(_ token: String, in chat: ChatSession) async -> HTTPServer.Response {
+        let query = String(token.dropFirst())
+        let items: [RemoteWire.Completion] = switch token.first {
+        case "/":
+            ChatSession.Command.matches(chat.commands, query: query).map {
+                .init(kind: "command", value: $0.name, title: "/" + $0.name, detail: $0.detail)
+            }
+        case "@":
+            await WorkspaceFileIndex.shared.search(under: chat.workdir, query: query).map {
+                .init(kind: "file", value: $0, title: ($0 as NSString).lastPathComponent,
+                      detail: ($0 as NSString).deletingLastPathComponent)
+            }
+        default: []
+        }
+        return .json(["items": items])
     }
 
     // MARK: Files

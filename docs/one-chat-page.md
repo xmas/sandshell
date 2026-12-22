@@ -78,19 +78,28 @@ build the window's own composer back (tests have that one unless they ask).
 
 Epic xmas-sandshell-vfkt (slices .1–.9).
 
-- **Slices 1 and 2: done.** Devices use the page's pill, bar and chooser now
+- **Slices 1, 2 and 3: done.** Devices use the page's pill, bar and chooser now
   (Account, Claude's Model with Older and Other model id…, Effort,
   Approvals), and so does the window in a debug build. A pick goes through
   `ChatSession.pickClaudeModel` / `pickClaudeEffort`, from the window or a
   device alike.
 - **Still missing in the window with the page's composer**, until later
-  slices: the empty state (hidden: it would cover the composer), files dropped
-  on the chat (they go to the hidden native composer), `/` and `@`, history and
-  drafts, the native-only cards (sign-in, browser, network, queued, plan,
-  start details), and Session details.
+  slices: the empty state (hidden: it would cover the composer), the
+  native-only cards (sign-in, browser, network, queued, plan, start details),
+  and Session details with MCP servers (+ ▸ MCP Servers…).
+- **Typing (slice 3).** What a `/…` or `@…` could be is the Mac's answer
+  (`complete`); a mention is plain text in the field, tinted, and goes with the
+  message as a file (`send`'s `files`: only from inside the chat's folder). The
+  draft is the chat's (`ChatSession.draft`, on disk as `ComposerDrafts`): every
+  page saves to it and shows it, unless it's being typed over there. Files the
+  window attaches (drop, paste, Attach Files…) stay on the Mac
+  (`ChatWebTranscript.attach`), the page showing their chips and naming them in
+  its send; a device attaches pictures. While another app is mid-turn in the
+  conversation a send is refused with its name (409 `busy`) and the page asks:
+  wait, send anyway, or not.
 - **The folder's color on devices: done** (.9, brought forward from slice 8).
   Each chat's summary carries its folder's (`RemoteWire.FolderColors`, from
   `DeskColors`): the list wears the open chat's, or the one all the chats
   share; every row has its folder's tile; Send is filled with it. The title
   stays plain, as the pane strip is.
-- **Next: slice 3, typing.**
+- **Next: slice 4, the cards.**

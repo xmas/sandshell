@@ -96,8 +96,12 @@ final class ChatSessionView: NSView {
     /// the mounts are copied into the workspace's drops dir by the host).
     var resolveFileURLs: (([URL]) -> [URL])? {
         get { composer.resolveFileURLs }
-        set { composer.resolveFileURLs = newValue }
+        set { composer.resolveFileURLs = newValue; transcript.resolveFileURLs = newValue }
     }
+
+    /// The composer is the page's (`docs/one-chat-page.md`): what the window
+    /// has for it — a draft, files, the keyboard — goes there.
+    private var pageHasComposer: Bool { transcript.wholeChat }
 
     /// Keeps the queued messages on disk until they've gone.
     private var queueSaver: AnyCancellable?
@@ -119,7 +123,7 @@ final class ChatSessionView: NSView {
     /// One of the card's own text fields being typed in keeps it (the host would
     /// turn the next keys into picks, a skip or a half-typed submit).
     func focusComposer() {
-        if transcript.wholeChat { return transcript.focusComposer() }
+        if pageHasComposer { return transcript.focusComposer() }
         if let questionHost {
             if !keyboardIsIn(questionHost) { window?.makeFirstResponder(questionHost) }
         } else {
@@ -205,8 +209,12 @@ final class ChatSessionView: NSView {
     }
 
     func addAttachments(urls: [URL]) {
-        composer.addAttachments(urls: urls)
-        composer.focus()
+        attach(urls.map(ComposerTextView.attachment(for:)))
+        focusComposer()
+    }
+
+    private func attach(_ new: [ChatAttachment]) {
+        if pageHasComposer { transcript.attach(new) } else { composer.addAttachments(new) }
     }
 
     /// Start from a draft: text in the composer and files as attachments, or
@@ -216,10 +224,16 @@ final class ChatSessionView: NSView {
             let files = urls.map { ComposerTextView.attachment(for: resolveFileURLs?([$0]).first ?? $0) }
             session.sendWhenReady(text: text, attachments: attachments + files)
         } else {
-            if !text.isEmpty { composer.addToDraft(text) }
-            if !urls.isEmpty { composer.addAttachments(urls: urls) }
-            if !attachments.isEmpty { composer.addAttachments(attachments) }
-            composer.focus()
+            if !text.isEmpty {
+                if pageHasComposer {
+                    session.setDraft(ComposerDrafts.joined([session.draft.text, text]), by: ChatDraftText.mac)
+                } else {
+                    composer.addToDraft(text)
+                }
+            }
+            if !urls.isEmpty { attach(urls.map(ComposerTextView.attachment(for:))) }
+            if !attachments.isEmpty { attach(attachments) }
+            focusComposer()
         }
     }
 
@@ -227,19 +241,22 @@ final class ChatSessionView: NSView {
     /// chat was handed the messages queued in the last one, to send.
     func restoreDraft(carryingQueued: Bool) {
         let text = ComposerDrafts.restore(for: session.ownSessionID, keepQueued: !carryingQueued)
-        if !text.isEmpty { composer.setDraft(text) }
+        if text != session.draft.text { session.reloadDraft() }
+        if !text.isEmpty, !pageHasComposer { composer.setDraft(text) }
     }
 
     /// The chat's closing: its queued messages are about to be handed on, and
     /// what's on disk stays until they've gone. Returns the composer's attachments.
     func prepareToClose() -> [ChatAttachment] {
         queueSaver = nil
-        return composer.takeAttachments()
+        return pageHasComposer ? transcript.takeAttachments() : composer.takeAttachments()
     }
 
     func addAttachments(from pasteboard: NSPasteboard) -> Bool {
-        defer { composer.focus() }
-        return composer.addAttachments(from: pasteboard)
+        let found = ComposerTextView.attachments(from: pasteboard)
+        if !found.isEmpty { attach(found) }
+        focusComposer()
+        return !found.isEmpty
     }
 
     // MARK: Layout
@@ -265,8 +282,16 @@ final class ChatSessionView: NSView {
 
         let draftID = session.ownSessionID
         composer.draftID = draftID
+        composer.onDraftChange = { [weak session] text in session?.setDraft(text, by: ChatDraftText.window) }
+        session.draftChanged.sink { [weak self] draft in
+            guard let self, !self.pageHasComposer, draft.by != ChatDraftText.window else { return }
+            self.composer.showDraft(draft.text)
+        }.store(in: &bag)
         queueSaver = session.$queue.dropFirst().sink { ComposerDrafts.save(queued: $0.items.map(\.text), for: draftID) }
-        session.onUnsent = { [weak self] in self?.composer.setDraft(ComposerDrafts.typed(for: draftID)) }
+        session.onUnsent = { [weak self] in
+            guard let self, !self.pageHasComposer else { return }   // the page is told (`draftChanged`)
+            self.composer.setDraft(ComposerDrafts.typed(for: draftID))
+        }
         composer.onSubmit = { [weak self] text, attachments in
             guard let self else { return false }
             // `&` runs on this Mac: the first time, say so and ask.
@@ -284,16 +309,7 @@ final class ChatSessionView: NSView {
         }
         composer.shouldSubmit = { [weak self] in self?.confirmSendWhileOtherAppWorks() ?? true }
         composer.commands = { [weak session] in session?.commands ?? [] }
-        composer.sentHistory = { [weak session] in
-            // Messages, and the `!` / `&` commands you ran (↑ brings them back too).
-            session?.items.compactMap {
-                switch $0 {
-                case .user(_, let text, _): text
-                case .tool(let t) where t.id.hasPrefix("local-"): t.title
-                default: nil
-                }
-            } ?? []
-        }
+        composer.sentHistory = { [weak session] in session?.sentTexts ?? [] }
         composer.onTextChange = { [weak self] text in self?.showCommandHint(text) }
         queuedView.onEdit = { [weak self] prompt in
             guard let self, self.session.unqueue(prompt.id) != nil else { return }
@@ -323,6 +339,7 @@ final class ChatSessionView: NSView {
         bar.readoutButton.action = #selector(showDetails)
         transcript.onUndo = { [weak self] turn in self?.undo(turn) }
         transcript.onRunCommand = { [weak self] command in self?.composer.putCommand(command) }
+        transcript.onAttachFiles = { [weak self] in self?.chooseAttachments() }
         let footer = bar
         updatePieces()
 
@@ -340,7 +357,6 @@ final class ChatSessionView: NSView {
         emptyState.sizingOptions = []
         // The page's own composer and cards (`docs/one-chat-page.md`): the
         // transcript is the whole chat, and these stay out of the window.
-        let pageHasComposer = transcript.wholeChat
         for v in (pageHasComposer ? [transcript, emptyState] : [transcript, emptyState, bottom, footer]) as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
@@ -1128,13 +1144,7 @@ final class ChatSessionView: NSView {
 
     /// Where a `!` or `&` line runs, under the composer while you type it.
     private func showCommandHint(_ text: String) {
-        let hint: String? = switch ChatSession.localCommand(text.isEmpty ? text : text + "x") {
-        case .sandbox? where session.runsOnMac: "! runs on this Mac, in \(session.workdir.tildeAbbreviated), as you"
-        case .sandbox?: "! runs in the sandbox “\(session.containerName)”, in \(session.workdir.tildeAbbreviated)"
-        case .mac?: session.macFolder.map { "& runs on this Mac, in \($0.tildeAbbreviated), as you" }
-            ?? "& runs on the Mac only from its window"
-        case nil: nil
-        }
+        let hint = ChatSession.localCommand(text.isEmpty ? text : text + "x").map(session.whereItRuns)
         if let hint {
             if commandHint == nil { statusBeforeHint = statusLabel.stringValue }
             commandHint = hint

@@ -423,6 +423,41 @@ struct RemoteSendTests {
         #expect(chat.items.isEmpty, "nothing ran")
     }
 
+    /// `@` mentions from a page go as files only from inside the chat's folder.
+    @Test func mentionsStayInTheChatsFolder() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: "mentions-\(UUID().uuidString)")
+        let folder = base.appending(path: "work")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        try Data("in".utf8).write(to: folder.appending(path: "in.txt"))
+        try Data("out".utf8).write(to: base.appending(path: "out.txt"))
+        try FileManager.default.createSymbolicLink(at: folder.appending(path: "link.txt"), withDestinationURL: base.appending(path: "out.txt"))
+        let chat = ChatSession(title: "Claude", containerName: "none", workdir: folder.path, home: base.path)
+        let names = RemoteHub.mentioned(["in.txt", "../out.txt", "link.txt", "gone.txt", "", "/etc/hosts"], in: chat).map(\.displayName)
+        #expect(names == ["in.txt"])
+    }
+
+    /// One draft for every page; sending it clears it, and a page can't speak as the Mac.
+    @Test func aPagesDraftIsTheChats() throws {
+        let chat = try chat()
+        defer { chat.close() }
+        func post(_ json: String) -> Int {
+            RemoteRoutes.command("draft", body: Data(json.utf8)) { () throws(RemoteHub.CommandError) in chat }.status
+        }
+        #expect(post(#"{"text": "half a", "by": "phone"}"#) == 200)
+        #expect(chat.draft == ChatDraftText(text: "half a", by: "phone") && RemoteWire.Status(chat).draft == chat.draft)
+        #expect(post(#"{"text": "x", "by": "mac"}"#) == 400 && chat.draft.text == "half a")
+        #expect(RemoteRoutes.command("send", body: Data(#"{"text": "half a"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }.status == 200)
+        #expect(chat.draft.text.isEmpty)
+    }
+
+    @Test func commandsAreFoundByNameTheOnesItStartsFirst() {
+        let all = ["prereview", "review", "compact", "rewind"].map { ChatSession.Command(name: $0, description: "", hint: nil) }
+        #expect(ChatSession.Command.matches(all, query: "Re").map(\.name) == ["review", "rewind", "prereview"])
+        #expect(ChatSession.Command.matches(all, query: "").count == 4)
+        #expect(ChatSession.Command.matches(all, query: "zz").isEmpty)
+    }
+
     /// Claude's model is the Mac's chooser (a relaunch), not the agent's list:
     /// the `model` command is for other agents' own models.
     @Test func aClaudeChatsModelIsntTheAgentsList() throws {

@@ -245,7 +245,24 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// Run once when the current turn ends (a model change waiting to relaunch).
     var afterTurn: (() -> Void)?
     /// Slash commands and skills the agent advertises (`available_commands_update`).
-    struct Command: Equatable { let name: String; let description: String; let hint: String? }
+    struct Command: Equatable {
+        let name: String
+        let description: String
+        let hint: String?
+
+        /// What it takes and does, beside its name.
+        var detail: String { [hint ?? "", description].filter { !$0.isEmpty }.joined(separator: " — ") }
+
+        /// Those `query` (what follows the slash) finds, for completion: names
+        /// it starts first, then ones it's in.
+        static func matches(_ commands: [Command], query: String, limit: Int = 40) -> [Command] {
+            let q = query.lowercased()
+            func rank(_ c: Command) -> Int { c.name.lowercased().hasPrefix(q) ? 0 : 1 }
+            return Array(commands.filter { q.isEmpty || $0.name.lowercased().contains(q) }
+                .sorted { (rank($0), $0.name) < (rank($1), $1.name) }
+                .prefix(limit))
+        }
+    }
     @Published private(set) var commands: [Command] = []
     /// Claude Code's guess at your next message, after a turn (the composer's
     /// placeholder, which Tab takes); gone once anything is sent.
@@ -313,6 +330,12 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     var processSessionID: UUID { tag.session }
     /// A message came back unsent (its text is in `ComposerDrafts`).
     var onUnsent: (() -> Void)?
+    /// What's typed and not sent, and who typed it last (`setDraft`): one for
+    /// the window and every device showing the chat.
+    private(set) var draft: ChatDraftText
+    /// The draft, a moment after it changed.
+    let draftChanged = PassthroughSubject<ChatDraftText, Never>()
+    private var draftAnnouncement: Task<Void, Never>?
     /// A fresh launch tag for a relaunch, so a reap of the last launch can't reach it.
     private func newLaunchTag() { tag = SbxCommand.ProcessTag(session: ownSessionID) }
     let containerName: String
@@ -410,6 +433,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         self.unavailable = unavailable
         self.tag = SbxCommand.ProcessTag(session: sessionID)
         self.ownSessionID = sessionID
+        self.draft = ChatDraftText(text: ComposerDrafts.typed(for: sessionID), by: ChatDraftText.mac)
         self.sbxProxyAuth = sbxProxyAuth
         self.resumeID = resumeID
         self.containerName = containerName
@@ -999,6 +1023,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 // Nothing came back, so it may never have got there: back in the field.
                 if case .user? = items.last {
                     ComposerDrafts.putBack(trimmed, for: ownSessionID)
+                    reloadDraft()
                     onUnsent?()
                 }
                 guard !isClosed, connection === conn else { return }
@@ -1738,6 +1763,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         if let working = batch.working {
             // Without a registry to say so, the transcript's turn end is the signal.
             if otherWriterWorking, !working, !registryReadable { onOtherAppIdle?() }
+            // Pages hold a message until it's done (`RemoteWire.Status.otherApp`).
+            if otherWriterWorking != working { objectWillChange.send() }
             otherWriterWorking = working
         }
         if let e = batch.entrypoint { otherWriterName = ClaudeTranscriptTail.writerName(e) }
@@ -2158,9 +2185,70 @@ extension ChatSession {
     var willChange: ObservableObjectPublisher { objectWillChange }
 }
 
+// MARK: - The draft
+
+/// A chat's draft, and who last changed it: a page's own id, the window's
+/// composer, or the Mac itself (a message that came back, a draft handed over).
+struct ChatDraftText: Codable, Equatable, Sendable {
+    static let window = "window", mac = "mac"
+    let text: String
+    let by: String
+}
+
+extension ChatSession {
+    /// The most of a draft that's kept.
+    static let draftLimit = 200_000
+
+    /// `text` is what's typed now: on disk at once, and to the chat's other
+    /// pages once the typing pauses (the Mac's own changes, now).
+    func setDraft(_ text: String, by author: String) {
+        guard text != draft.text else { return }
+        ComposerDrafts.save(typed: text, for: ownSessionID)
+        announceDraft(ChatDraftText(text: text, by: author))
+    }
+
+    /// The draft on disk changed under the pages (`ComposerDrafts.putBack`, `restore`).
+    func reloadDraft() {
+        announceDraft(ChatDraftText(text: ComposerDrafts.typed(for: ownSessionID), by: ChatDraftText.mac))
+    }
+
+    private func announceDraft(_ new: ChatDraftText) {
+        draft = new
+        draftAnnouncement?.cancel()
+        draftAnnouncement = Task { [weak self] in
+            if new.by != ChatDraftText.mac { try? await Task.sleep(for: .milliseconds(400)) }
+            guard !Task.isCancelled, let self else { return }
+            self.objectWillChange.send()
+            self.draftChanged.send(new)
+        }
+    }
+
+    /// What you sent, oldest first, for ↑: messages, and the `!` / `&`
+    /// commands you ran.
+    var sentTexts: [String] {
+        items.compactMap {
+            switch $0 {
+            case .user(_, let text, _): text
+            case .tool(let t) where t.id.hasPrefix("local-"): t.title
+            default: nil
+            }
+        }
+    }
+}
+
 // MARK: - ! and &: commands you run yourself
 
 extension ChatSession {
+    /// Where a line starting `!` or `&` runs, said while it's typed.
+    func whereItRuns(_ command: LocalCommand) -> String {
+        switch command {
+        case .sandbox where runsOnMac: "! runs on this Mac, in \(workdir.tildeAbbreviated), as you"
+        case .sandbox: "! runs in the sandbox “\(containerName)”, in \(workdir.tildeAbbreviated)"
+        case .mac: macFolder.map { "& runs on this Mac, in \($0.tildeAbbreviated), as you" }
+            ?? "& runs on the Mac only from its window"
+        }
+    }
+
     /// A line you typed that's a command, not a message: `!` runs it in the
     /// session's sandbox, `&` on this Mac (in the session's folder, as you).
     enum LocalCommand: Equatable, Sendable {

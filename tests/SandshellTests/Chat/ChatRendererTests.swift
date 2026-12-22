@@ -980,6 +980,19 @@ struct ComposerDraftTests {
         }
     }
 
+    /// The draft's changed on another page: shown here, unless something's been typed here since.
+    @Test func anotherPagesDraftShowsUnlessYoureTyping() throws {
+        try withDrafts { id in
+            let composer = ChatComposerView(frame: NSRect(x: 0, y: 0, width: 400, height: 80))
+            composer.draftID = id
+            composer.showDraft("from the phone")
+            #expect(composer.debugText == "from the phone")
+            composer.debugType("typed here, not saved yet")
+            composer.showDraft("from the phone, more")
+            #expect(composer.debugText == "typed here, not saved yet")
+        }
+    }
+
     @Test func sendingClearsItAndARefusalDoesnt() throws {
         try withDrafts { id in
             let composer = ChatComposerView(frame: NSRect(x: 0, y: 0, width: 400, height: 80))
