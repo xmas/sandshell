@@ -83,14 +83,32 @@ struct SandboxChangesTests {
         changes.notes = ["./local.deb (a local package file: not captured)"]
         let spec = changes.kitSpec(name: "box-env", sandbox: "box", agent: "claude",
                                    capturedAt: Date(timeIntervalSince1970: Self.baseline))
-        #expect(spec.contains("kind: mixin\nname: box-env\n"))
-        #expect(spec.contains("requires:\n  agent: claude\n"))
-        #expect(spec.contains("      - 'apt.postgresql.org'\n") && spec.contains("      - 'registry.npmjs.org'\n")
-                && spec.contains("      - 'pypi.org'\n"))
+        // v3, on its first line: sbx puts no older kit in a sandbox with v3 ones.
+        #expect(spec.hasPrefix("# syntax=docker/sandbox-kit:3\n") && spec.contains("\nschemaVersion: \"3\"\nkind: mixin\n"))
+        #expect(spec.contains("requires: ['claude']\n"))
+        #expect(!spec.contains("permissions:") && !spec.contains("setup:"))
+        // What the packages come from is open only while they're installed.
+        #expect(spec.contains("""
+              - type: com.docker.sandbox/network-policy@1
+                config:
+                  install:
+                    allow:
+                      - 'apt.postgresql.org'
+                      - 'files.pythonhosted.org'
+                      - 'ports.ubuntu.com'
+                      - 'pypi.org'
+                      - 'registry.npmjs.org'
+              - type: com.docker.sandbox/lifecycle@1
+                config:
+                  install:
+                    - command:
+            """))
+        // A hook sees only the variables it names, and sbx's proxy is the only way out.
+        #expect(spec.contains("env: [HTTP_PROXY, HTTPS_PROXY,"))
         #expect(spec.contains("apt-get install -y --no-install-recommends ''ripgrep'' ''postgresql-client''"))
         #expect(spec.contains("printf %s ''ZGViIGh0dHA='' | base64 -d > ''/etc/apt/sources.list.d/pgdg.list''"))
         #expect(spec.contains("pip install --user --break-system-packages ''httpie==3.2.4''"))
-        #expect(spec.contains("npm install -g --no-audit --no-fund ''@scope/tool@1.0.0'''\n      user: \"1000\""))
+        #expect(spec.contains("npm install -g --no-audit --no-fund ''@scope/tool@1.0.0'''\n          user: \"1000\""))
         #expect(spec.contains("#   ./local.deb (a local package file: not captured)"))
         // The sources go in before apt-get update reads them.
         #expect(spec.range(of: "base64 -d")!.lowerBound < spec.range(of: "apt-get update")!.lowerBound)
@@ -99,7 +117,106 @@ struct SandboxChangesTests {
     @Test(.tags(.edgeCase))
     func nothingAddedStillMakesAValidKit() {
         let spec = SandboxChanges().kitSpec(name: "box-env", sandbox: "box", agent: "shell")
-        #expect(spec.contains("setup:\n  install:\n    - command: 'true'"))
-        #expect(!spec.contains("permissions:"))
+        #expect(spec.contains("schemaVersion: \"3\"") && !spec.contains("capabilities:"))
+    }
+
+    // MARK: Network rules
+
+    /// `sbx policy ls box --json`'s shape (0.5x): every sandbox's rules, and box's.
+    static func rule(_ hosts: [String], decision: String = "allow", appliesTo: String = "sandbox:box", scope: String = "sandbox",
+                     origin: String = "local", createdVia: String? = "added", type: String = "network",
+                     more: [String: Any] = [:]) -> [String: Any] {
+        var rule: [String: Any] = ["id": UUID().uuidString, "policy_id": "local-policy", "scope": scope, "applies_to": appliesTo,
+                                   "resource_type": type, "decision": decision, "resources": hosts, "origin": origin,
+                                   "layer": origin, "status": "active"]
+        rule["created_via"] = createdVia
+        return rule.merging(more) { $1 }
+    }
+    static func policy(_ rules: [[String: Any]]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: ["rules": rules]), as: UTF8.self)
+    }
+
+    @Test func onlyTheSandboxsOwnNetworkRulesCount() throws {
+        let rules = try #require(SandboxChanges.networkRules(policy: Self.policy([
+            Self.rule(["api.anthropic.com:443"], appliesTo: "all", scope: "global", createdVia: "default"),
+            Self.rule(["everywhere.com:443"], appliesTo: "all", scope: "global"),
+            Self.rule(["from-a-kit.com"], origin: "kit", createdVia: "provisioned"),
+            Self.rule(["the-org.com"], origin: "org"),
+            Self.rule(["huggingface.co:443"], createdVia: "approval"),
+            Self.rule(["example.com", "*.example.org"]),
+            Self.rule(["ads.example.com"], decision: "deny"),
+        ])))
+        #expect(rules.allowed == ["*.example.org", "example.com", "huggingface.co:443"])
+        #expect(rules.blocked == ["ads.example.com"])
+        #expect(rules.notes.isEmpty)
+    }
+
+    /// Kept as a whole host, a rule for some requests would allow more than was allowed.
+    @Test func aRuleAKitCantSayIsANoteNotAHost() throws {
+        let rules = try #require(SandboxChanges.networkRules(policy: Self.policy([
+            Self.rule(["api.github.com"], more: ["methods": ["GET"], "paths": ["/repos/**"]]),
+            Self.rule(["time.example.com:123"], more: ["protocols": ["udp"]]),
+            Self.rule(["plain.example.com"], more: ["protocols": ["tcp"], "methods": [String]()]),
+        ])))
+        #expect(rules.allowed == ["plain.example.com"])
+        #expect(rules.notes == ["api.github.com (allowed for some HTTP requests only: not captured)",
+                                "time.example.com:123 (allowed for UDP: not captured)"])
+    }
+
+    @Test(arguments: ["", "unknown command", "{}", "[]"])
+    func aPolicyThatCantBeReadIsNil(_ text: String) {
+        #expect(SandboxChanges.networkRules(policy: text) == nil)
+    }
+
+    @Test func theKitAllowsAndBlocksTheSandboxsHosts() {
+        var changes = SandboxChanges()
+        #expect(changes.isEmpty)
+        changes.add(.init(allowed: ["huggingface.co:443", "pypi.org"], blocked: ["ads.example.com"], notes: ["x"]))
+        #expect(!changes.isEmpty && changes.notes == ["x"])
+        #expect(changes.summary == "2 allowed hosts, 1 blocked host")
+        let spec = changes.kitSpec(name: "box-env", sandbox: "box", agent: "claude")
+        #expect(spec.contains("""
+              - type: com.docker.sandbox/network-policy@1
+                config:
+                  runtime:
+                    allow:
+                      - 'huggingface.co:443'
+                      - 'pypi.org'
+                    deny:
+                      - 'ads.example.com'
+            """))
+        #expect(!spec.contains("lifecycle@1"))
+    }
+
+    // MARK: Keeping again
+
+    @Test func keepingAgainAddsToWhatTheKitHas() throws {
+        var kept = SandboxChanges()
+        kept.aptPackages = ["ripgrep"]
+        kept.npm = [.init(name: "typescript", version: "5.8.0", root: true)]
+        kept.allowedHosts = ["a.com", "b.com"]
+        // As it's read back from beside the kit.
+        kept = try JSONDecoder().decode(SandboxChanges.self, from: JSONEncoder().encode(kept))
+        var added = SandboxChanges()
+        added.aptPackages = ["jq"]
+        added.npm = [.init(name: "typescript", version: "5.9.3", root: true)]
+        added.allowedHosts = ["c.com"]
+        added.blockedHosts = ["b.com"]
+        let all = added.adding(to: kept)
+        #expect(all.aptPackages == ["jq", "ripgrep"])
+        #expect(all.npm.map(\.version) == ["5.9.3"])
+        #expect(all.allowedHosts == ["a.com", "c.com"])
+        #expect(all.blockedHosts == ["b.com"])
+    }
+
+    // MARK: What sbx says a kit is for
+
+    @Test(arguments: [(#"{"schemaVersion":"2","requires":{"agent":"claude"}}"#, "claude"),
+                      (#"{"schemaVersion":"3","requires":["claude"]}"#, "claude"),
+                      (#"{"schemaVersion":"3","requires":["jq >= 1.7","codex@1"]}"#, "codex"),
+                      (#"{"schemaVersion":"3","requires":["node >= 20"]}"#, nil),
+                      (#"{"schemaVersion":"3"}"#, nil)] as [(String, String?)])
+    func aKitsAgentIsReadInBothFormats(_ json: String, _ agent: String?) throws {
+        #expect(try JSONDecoder().decode(KitInspection.self, from: Data(json.utf8)).requires?.agent == agent)
     }
 }

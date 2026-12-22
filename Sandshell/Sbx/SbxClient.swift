@@ -915,9 +915,31 @@ actor SbxClient {
         return out.stdout
     }
 
-    /// What was installed in a sandbox since it was made (`SandboxChanges`).
-    /// Starts the sandbox if it's stopped (`sbx exec` does).
+    /// What was added to a sandbox since it was made (`SandboxChanges`): what
+    /// was installed in it, and the hosts allowed or blocked for it alone.
+    /// Starts the sandbox if it's stopped (`sbx exec` does). Whichever of the
+    /// two can't be read is said in the notes, so it's never lost unsaid.
     func readChanges(inSandbox name: String) async throws -> SandboxChanges {
+        let rules = await sandboxNetworkRules(name)
+        var changes: SandboxChanges
+        do { changes = try await readInstalled(inSandbox: name) } catch {
+            guard let rules, !(rules.allowed.isEmpty && rules.blocked.isEmpty) else { throw error }
+            changes = SandboxChanges(notes: ["what was installed in it (couldn’t be read: \(error.localizedDescription))"])
+        }
+        if let rules { changes.add(rules) } else {
+            changes.notes.append("hosts allowed or blocked for it (sbx couldn’t list its network rules)")
+        }
+        return changes
+    }
+
+    /// `sbx policy ls <name> --json`: the rules that are this sandbox's own;
+    /// nil when sbx can't say.
+    private func sandboxNetworkRules(_ name: String) async -> SandboxChanges.NetworkRules? {
+        guard let out = try? await run(["policy", "ls", name, "--json"], routine: true, timeout: 15), out.ok else { return nil }
+        return SandboxChanges.networkRules(policy: out.stdout)
+    }
+
+    private func readInstalled(inSandbox name: String) async throws -> SandboxChanges {
         let out = try await run(["exec", name, "sh", "-c", SandboxChanges.probeScript], timeout: 120)
         if !out.ok, !out.stdout.contains("{") {
             throw SbxError.command(out.stderr.isEmpty ? "sbx exec failed (\(out.status))" : out.stderr)

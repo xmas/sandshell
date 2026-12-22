@@ -1092,18 +1092,19 @@ extension MainWindowController {
             switch found {
             case .success(let changes) where !changes.isEmpty:
                 info += "\n\nAdded since it was made: \(changes.summary). Keep them as a kit, so the new sandbox "
-                    + "(and any later rebuild) installs them again?"
+                    + "(and any later rebuild) has them too?"
                 if !changes.notes.isEmpty { info += "\n\nNot capturable: \(changes.notes.prefix(4).joined(separator: "; "))" }
                 buttons = ["Keep as Kit & Rebuild", "Rebuild Without", "Cancel"]
-            case .success:
-                info += "\n\nNothing was installed in it since it was made."
+            case .success(let changes):
+                info += "\n\nNothing was added in it since it was made."
+                if !changes.notes.isEmpty { info += "\n\nNot capturable: \(changes.notes.prefix(4).joined(separator: "; "))" }
             case .failure(let error):
                 info += "\n\nCouldn’t check what was added in it: \(error.localizedDescription)"
             }
             let answer = await Alerts.choose("Rebuild the sandbox “\(box.name)”?", info, buttons: buttons, in: self.window)
             guard buttons.indices.contains(answer), buttons[answer] != "Cancel" else { return }
             if buttons[answer] == "Keep as Kit & Rebuild", case .success(let changes) = found {
-                do { try workspace.captureChangesAsKit(changes, for: box.agent) } catch {
+                do { try await workspace.captureChangesAsKit(changes, for: box.agent) } catch {
                     return Alerts.inform("Couldn’t save the kit", error.localizedDescription, style: .warning, in: self.window)
                 }
             }

@@ -1,14 +1,16 @@
 import Foundation
 
-/// What was installed in a sandbox since it was made — apt packages (and the
+/// What was added to a sandbox since it was made — apt packages (and the
 /// apt sources and keys added for them), pip packages, npm globals, uv and
-/// pipx tools — read from inside it (`probeScript`), and the kit that installs
-/// it all again on a rebuilt sandbox (`kitSpec`).
+/// pipx tools, read from inside it (`probeScript`), and the hosts allowed or
+/// blocked for it alone, from sbx's policy (`networkRules`: sbx removes a
+/// sandbox's own rules with it) — and the kit that puts it all back on a
+/// rebuilt sandbox (`kitSpec`).
 ///
 /// "Since it was made" is after the sandbox's first startup (the first
 /// `=== dispatcher run` in sbx's kit startup log, else the birth of `/`):
 /// everything the image and the kits put there is older.
-struct SandboxChanges: Equatable, Sendable {
+struct SandboxChanges: Equatable, Sendable, Codable {
     /// When the sandbox was made (seconds since 1970), if known.
     var baseline: Double?
     /// apt packages asked for since (and still installed), sorted.
@@ -21,6 +23,10 @@ struct SandboxChanges: Equatable, Sendable {
     var npm: [NpmPackage] = []
     var uvTools: [String] = []
     var pipxTools: [String] = []
+    /// Hosts allowed and blocked for this sandbox alone, as sbx's rules name
+    /// them (`example.com:443`, `*.example.com`), sorted.
+    var allowedHosts: [String] = []
+    var blockedHosts: [String] = []
     /// What changed that the kit can't reinstall (a local .deb, a binary in
     /// /usr/local/bin, …): said, not captured.
     var notes: [String] = []
@@ -45,6 +51,7 @@ struct SandboxChanges: Equatable, Sendable {
 
     var isEmpty: Bool {
         aptPackages.isEmpty && aptFiles.isEmpty && python.isEmpty && npm.isEmpty && uvTools.isEmpty && pipxTools.isEmpty
+            && allowedHosts.isEmpty && blockedHosts.isEmpty
     }
 
     /// "3 apt packages, 1 npm package" (empty when nothing).
@@ -54,7 +61,8 @@ struct SandboxChanges: Equatable, Sendable {
         }
         return [count(aptPackages.count, "apt package"), count(aptFiles.count, "apt source"),
                 count(python.count, "Python package"), count(npm.count, "npm package"),
-                count(uvTools.count + pipxTools.count, "Python tool")]
+                count(uvTools.count + pipxTools.count, "Python tool"),
+                count(allowedHosts.count, "allowed host"), count(blockedHosts.count, "blocked host")]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -240,6 +248,86 @@ struct SandboxChanges: Equatable, Sendable {
         return (wanted, notes)
     }
 
+    // MARK: Network rules
+
+    /// The network rules made for one sandbox: allowed on a request, or added
+    /// with `sbx policy allow|deny network --sandbox`.
+    struct NetworkRules: Equatable, Sendable {
+        var allowed: [String] = []
+        var blocked: [String] = []
+        /// Rules a kit's host list can't say (HTTP methods and paths, UDP).
+        var notes: [String] = []
+    }
+
+    /// The sandbox's own rules in `sbx policy ls <sandbox> --json`, which lists
+    /// them with every sandbox's; nil when it can't be read. Left out: rules for
+    /// every sandbox (they outlive this one), and those from the preset, a kit
+    /// or the organization (the rebuilt sandbox gets them anyway).
+    static func networkRules(policy json: String) -> NetworkRules? {
+        guard let start = json.firstIndex(of: "{"),
+              let object = try? JSONSerialization.jsonObject(with: Data(json[start...].utf8)) as? [String: Any],
+              let rules = object["rules"] as? [[String: Any]] else { return nil }
+        func text(_ rule: [String: Any], _ key: String) -> String { (rule[key] as? String ?? "").lowercased() }
+        var allowed = Set<String>(), blocked = Set<String>(), notes = Set<String>()
+        for rule in rules {
+            let scope = text(rule, "scope"), appliesTo = text(rule, "applies_to")
+            // Without either there's no telling whose it is.
+            guard !(scope.isEmpty && appliesTo.isEmpty), scope != "global", appliesTo != "all",
+                  text(rule, "origin") == "local",
+                  !["default", "provisioned"].contains(text(rule, "created_via")) else { continue }
+            let type = text(rule, "resource_type")
+            guard ["network", "http"].contains(type) else { continue }
+            let hosts = rule["resources"] as? [String] ?? []
+            let blocks = text(rule, "decision") == "deny"
+            // A list or a name of either; a kit would widen the rule to the whole host.
+            func says(_ keys: [String]) -> Bool {
+                keys.contains { key in
+                    (rule[key] as? [Any]).map { !$0.isEmpty } ?? (rule[key] as? String).map { !$0.isEmpty } ?? false
+                }
+            }
+            let protocols = (rule["protocols"] as? [String] ?? [text(rule, "protocol")]).map { $0.lowercased() }
+            let forRequests = type == "http" || says(["methods", "method", "paths", "path", "query"])
+            if forRequests || (protocols.contains("udp") && !blocks) {
+                let kind = forRequests ? "for some HTTP requests only" : "for UDP"
+                notes.formUnion(hosts.map { "\($0) (\(blocks ? "blocked" : "allowed") \(kind): not captured)" })
+            } else if blocks {
+                blocked.formUnion(hosts)
+            } else {
+                allowed.formUnion(hosts)
+            }
+        }
+        return NetworkRules(allowed: allowed.sorted(), blocked: blocked.sorted(), notes: notes.sorted())
+    }
+
+    mutating func add(_ rules: NetworkRules) {
+        allowedHosts = rules.allowed
+        blockedHosts = rules.blocked
+        notes += rules.notes
+    }
+
+    // MARK: Keeping again
+
+    /// These changes on top of what the sandbox's kit already puts back: a
+    /// sandbox built with it doesn't count those as added. The newer version
+    /// of a package, and the newer answer for a host, win.
+    func adding(to kept: SandboxChanges) -> SandboxChanges {
+        func union(_ old: [String], _ new: [String]) -> [String] { Set(old).union(new).sorted() }
+        var all = self
+        all.aptPackages = union(kept.aptPackages, aptPackages)
+        all.aptFiles = kept.aptFiles.filter { old in !aptFiles.contains { $0.path == old.path } } + aptFiles
+        all.aptHosts = union(kept.aptHosts, aptHosts)
+        all.python = kept.python.filter { old in
+            !python.contains { $0.name.lowercased() == old.name.lowercased() && $0.user == old.user }
+        } + python
+        all.npm = kept.npm.filter { old in !npm.contains { $0.name == old.name && $0.root == old.root } } + npm
+        all.uvTools = union(kept.uvTools, uvTools)
+        all.pipxTools = union(kept.pipxTools, pipxTools)
+        all.allowedHosts = union(kept.allowedHosts.filter { !blockedHosts.contains($0) }, allowedHosts)
+        all.blockedHosts = union(kept.blockedHosts.filter { !allowedHosts.contains($0) }, blockedHosts)
+        all.notes = notes + kept.notes.filter { !notes.contains($0) }
+        return all
+    }
+
     // MARK: The kit
 
     /// A kit name for `sandbox`'s changes: `<sandbox>-env`, in kit-name characters.
@@ -248,8 +336,17 @@ struct SandboxChanges: Equatable, Sendable {
         return String(cleaned).split(separator: "-").joined(separator: "-") + "-env"
     }
 
-    /// `spec.yaml` for a mixin kit that installs these changes again, for
-    /// `agent`'s sandboxes (`requires.agent`).
+    /// What an install step may see beside sbx's own few (a v3 kit's hooks get
+    /// no other variable unless they name it): sbx's proxy, the only way out,
+    /// and the certificates it's trusted by.
+    static let installEnvironment = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+                                     "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "NODE_USE_ENV_PROXY"]
+
+    /// `spec.yaml` for a v3 mixin kit that installs these changes again, for
+    /// `agent`'s sandboxes. No Dockerfile: packages have to go in on the
+    /// sandbox's own system, so it's all install steps, run once as it's made.
+    /// The hosts they fetch from are open only meanwhile; the agent gets the
+    /// ones it was allowed.
     func kitSpec(name: String, sandbox: String, agent: String, capturedAt: Date = .now) -> String {
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "''") + "'" }
         func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
@@ -298,27 +395,36 @@ struct SandboxChanges: Equatable, Sendable {
         }
 
         var yaml = """
-        schemaVersion: "2"
+        # syntax=docker/sandbox-kit:3
+        # \(name)
+        schemaVersion: "3"
         kind: mixin
-        name: \(name)
         displayName: \(q("What was added in \(sandbox)"))
         description: >-
           Captured by Sandshell from the sandbox \(sandbox) on \(ISO8601DateFormatter().string(from: capturedAt)):
-          installs again what was added there since it was made\(summary.isEmpty ? "" : " (\(summary))").
-        requires:
-          agent: \(agent)
+          puts back what was added there since it was made\(summary.isEmpty ? "" : " (\(summary))").
 
         """
-        if !hosts.isEmpty {
-            yaml += "permissions:\n  network:\n    allow:\n"
-            yaml += hosts.sorted().map { "      - \(q($0))\n" }.joined()
+        // Another agent's kit doesn't always provide the name it goes by here.
+        if AgentKind(rawValue: agent).isBuiltin { yaml += "requires: [\(q(agent))]\n" }
+        func list(_ key: String, _ hosts: [String]) -> String {
+            hosts.isEmpty ? "" : "        \(key):\n" + hosts.map { "          - \(q($0))\n" }.joined()
         }
-        yaml += "setup:\n  install:\n"
-        if steps.isEmpty {
-            yaml += "    - command: 'true'\n      user: \"1000\"\n      description: Nothing was added\n"
+        if !steps.isEmpty || !allowedHosts.isEmpty || !blockedHosts.isEmpty { yaml += "capabilities:\n" }
+        let install = list("allow", hosts.sorted())
+        let runtime = list("allow", allowedHosts) + list("deny", blockedHosts)
+        if !install.isEmpty || !runtime.isEmpty {
+            yaml += "  - type: com.docker.sandbox/network-policy@1\n    config:\n"
+            if !install.isEmpty { yaml += "      install:\n" + install }
+            if !runtime.isEmpty { yaml += "      runtime:\n" + runtime }
+        }
+        if !steps.isEmpty {
+            yaml += "  - type: com.docker.sandbox/lifecycle@1\n    config:\n      install:\n"
         }
         for step in steps {
-            yaml += "    - command: \(q(step.command))\n      user: \"\(step.user)\"\n      description: \(q(step.description))\n"
+            yaml += "        - command: \(q(step.command))\n          user: \"\(step.user)\"\n"
+                + "          env: [\(Self.installEnvironment.joined(separator: ", "))]\n"
+                + "          description: \(q(step.description))\n"
         }
         if !notes.isEmpty {
             yaml += "# Not captured (reinstall these by hand):\n" + notes.map { "#   \($0)\n" }.joined()

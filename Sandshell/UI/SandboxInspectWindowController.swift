@@ -59,6 +59,8 @@ final class SandboxInspectModel: ObservableObject {
     @Published private(set) var changes: SandboxChanges?
     @Published private(set) var changesError: String?
     @Published private(set) var checking = false
+    /// Keep as Kit is writing it and having sbx read it.
+    @Published private(set) var saving = false
     /// Where Keep as Kit saved the kit, once it has.
     @Published private(set) var savedKit: String?
     @Published private(set) var saveError: String?
@@ -83,18 +85,20 @@ final class SandboxInspectModel: ObservableObject {
     }
 
     func keepAsKit() {
-        guard let changes, let workspace else { return }
-        do {
-            savedKit = try workspace.captureChangesAsKit(changes, for: agent)
-            saveError = nil
-        } catch {
-            saveError = error.localizedDescription
+        guard let changes, let workspace, !saving else { return }
+        saving = true
+        saveError = nil
+        Task {
+            do { savedKit = try await workspace.captureChangesAsKit(changes, for: agent) } catch {
+                saveError = error.localizedDescription
+            }
+            saving = false
         }
     }
 
     func rebuild() {
         let kept = savedKit == nil ? (changes?.isEmpty == false ? " What was added in it and not kept as a kit is lost." : "")
-            : " It installs the kit just kept."
+            : " It gets the kit just kept."
         guard Alerts.confirm("Rebuild the sandbox “\(sandbox)”?",
                              "It’s made again from its image and the workspace’s kits; its sessions stop.\(kept)",
                              confirm: "Rebuild") else { return }
@@ -163,19 +167,21 @@ struct SandboxInspectView: View {
                 Text(error).foregroundStyle(.secondary)
             } else if let changes = model.changes {
                 if changes.isEmpty {
-                    Text("Nothing was installed in it since it was made.").foregroundStyle(.secondary)
+                    Text("Nothing was added in it since it was made.").foregroundStyle(.secondary)
                 } else {
                     changeList("apt", changes.aptPackages)
                     changeList("apt sources", changes.aptFiles.map(\.path))
                     changeList("Python", changes.python.map { "\($0.name) \($0.version)\($0.user ? " (user)" : "")" })
                     changeList("npm", changes.npm.map { "\($0.name) \($0.version)" })
                     changeList("Python tools", changes.uvTools + changes.pipxTools)
+                    changeList("Allowed hosts", changes.allowedHosts)
+                    changeList("Blocked hosts", changes.blockedHosts)
                 }
                 if !changes.notes.isEmpty {
                     changeList("Not capturable", changes.notes)
                 }
                 if let saved = model.savedKit {
-                    Text("Saved as the kit \(saved.tildeAbbreviated), on for this workspace: the next rebuild installs it all again.")
+                    Text("Saved as the kit \(saved.tildeAbbreviated), on for this workspace: the next rebuild has it all.")
                         .font(.role(.meta)).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if let error = model.saveError { Text(error).font(.role(.meta)).foregroundStyle(.red) }
@@ -185,11 +191,11 @@ struct SandboxInspectView: View {
                 Text("Added since it was made").lineLimit(1).layoutPriority(-1)
                 Spacer(minLength: 8)
                 Button("Check Again", action: model.refresh).disabled(model.checking).fixedSize()
-                Button(model.savedKit == nil ? "Keep as Kit" : "Kept", action: model.keepAsKit)
-                    .disabled(model.checking || model.changes?.isEmpty != false || model.savedKit != nil)
-                    .help("Save what was added as a kit in this workspace, so a rebuilt sandbox installs it again")
+                Button(model.saving ? "Keeping…" : model.savedKit == nil ? "Keep as Kit" : "Kept", action: model.keepAsKit)
+                    .disabled(model.checking || model.saving || model.changes?.isEmpty != false || model.savedKit != nil)
+                    .help("Save what was added as a kit in this workspace, so a rebuilt sandbox has it too")
                     .fixedSize()
-                Button("Rebuild…", action: model.rebuild).disabled(model.checking)
+                Button("Rebuild…", action: model.rebuild).disabled(model.checking || model.saving)
                     .help("Make the sandbox again from its image and the workspace’s kits")
                     .fixedSize()
             }

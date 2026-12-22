@@ -14,9 +14,24 @@ struct KitInspection: Decodable {
     /// `sandbox` (defines an agent; the create positional) or `mixin` (`--kit`).
     var kind: String?
     var sandbox: SandboxSpec?
-    /// A mixin made for one agent only (`requires: { agent: claude }`).
+    /// A mixin made for one agent only (v2's `requires: { agent: claude }`,
+    /// v3's `requires: ["claude"]`).
     var requires: Requires?
-    struct Requires: Decodable { var agent: String? }
+    struct Requires: Decodable {
+        var agent: String?
+
+        init(agent: String?) { self.agent = agent }
+        init(from decoder: Decoder) throws {
+            if let names = try? decoder.singleValueContainer().decode([String].self) {
+                // `name` or `name >= 1.2`; the rest are tools, not agents.
+                agent = names.map { String($0.prefix { !" @<>=~^".contains($0) }) }
+                    .first { AgentKind(rawValue: $0).isBuiltin }
+            } else {
+                agent = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .agent)
+            }
+        }
+        private enum CodingKeys: String, CodingKey { case agent }
+    }
 
     struct SandboxSpec: Decodable { var image: String?; var entrypoint: [String]? }
     struct Permissions: Decodable {

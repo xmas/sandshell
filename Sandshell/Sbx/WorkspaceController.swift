@@ -1130,16 +1130,39 @@ final class WorkspaceController: ObservableObject {
     /// (`.sandshell/kits/<sandbox>-env`) and turn it on, so a rebuilt sandbox
     /// gets it all again. The sandbox itself has it already: if it matched the
     /// workspace config before, it still counts as matching. Returns the kit's path.
+    ///
+    /// The changes are kept beside the spec (`changes.json`): a sandbox built
+    /// with the kit doesn't count the kit's own as added, so keeping again
+    /// adds to them. Throws, before anything is turned on, when sbx can't read
+    /// the kit: nothing may be removed on the strength of it.
     @discardableResult
-    func captureChangesAsKit(_ changes: SandboxChanges, for agent: AgentKind) throws -> String {
+    func captureChangesAsKit(_ added: SandboxChanges, for agent: AgentKind) async throws -> String {
         let sandbox = containerName(for: agent)
         let name = SandboxChanges.kitName(for: sandbox)
         let dir = workspace.rootURL.appending(path: ".sandshell/kits/\(name)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try changes.kitSpec(name: name, sandbox: sandbox, agent: agent.rawValue)
-            .write(to: dir.appending(path: "spec.yaml"), atomically: true, encoding: .utf8)
         var path = dir.path(percentEncoded: false)
         if path.hasSuffix("/") { path.removeLast() }
+        var changes = added
+        let record = dir.appending(path: "changes.json")
+        if let data = try? Data(contentsOf: record) {
+            // Built without it (kept, then not rebuilt; or turned off since): what's there now is all of it.
+            let builtWith = await SbxClient.shared.inspect(sandbox)?.kits
+            if builtWith?.contains(where: { URL(filePath: $0).realPath == URL(filePath: path).realPath }) ?? true {
+                changes = added.adding(to: try JSONDecoder().decode(SandboxChanges.self, from: data))
+            }
+        }
+        try changes.kitSpec(name: name, sandbox: sandbox, agent: agent.rawValue)
+            .write(to: dir.appending(path: "spec.yaml"), atomically: true, encoding: .utf8)
+        guard var info = await SbxClient.shared.kitInspect(path), !info.isLegacy else {
+            throw SbxError.command("sbx couldn’t read the kit made of what was added in “\(sandbox)” (\(path)), so nothing was changed.")
+        }
+        try JSONEncoder().encode(changes).write(to: record, options: .atomic)
+        // It's this agent's, whether or not its spec could say so — and no
+        // longer in the older format, as one kept by an earlier Sandshell was.
+        info.requires = .init(agent: agent.rawValue)
+        info.kind = "mixin"
+        KitStore.learn(path, from: info)
         let mounts = resolvedMounts()
         let wasInSync = state.appliedMountSignatures[sandbox] == configSignature(mounts: mounts, kits: resolvedKits(), agent: agent)
         KitStore.add(path)
@@ -1621,7 +1644,7 @@ final class WorkspaceController: ObservableObject {
                     case .rebuild:
                         break
                     case .keepAndRebuild(let changes):
-                        do { try captureChangesAsKit(changes, for: agent) } catch {
+                        do { try await captureChangesAsKit(changes, for: agent) } catch {
                             Log.error(.workspace, "couldn't keep what was added in '\(name)' as a kit: \(error.localizedDescription)")
                             keepAsIs()
                             throw error
@@ -1877,14 +1900,15 @@ final class WorkspaceController: ObservableObject {
         }
         switch added {
         case .success(let found) where !found.isEmpty:
-            info += "\n\nAdded in it since it was made: \(found.summary). Keep them as a kit, so the new sandbox (and any later rebuild) installs them again?"
+            info += "\n\nAdded in it since it was made: \(found.summary). Keep them as a kit, so the new sandbox (and any later rebuild) has them too?"
             if !found.notes.isEmpty { info += "\n\nNot capturable: \(found.notes.prefix(4).joined(separator: "; "))" }
-        case .success:
-            info += "\n\nNothing was installed in it since it was made."
+        case .success(let found):
+            info += "\n\nNothing was added in it since it was made."
+            if !found.notes.isEmpty { info += "\n\nNot capturable: \(found.notes.prefix(4).joined(separator: "; "))" }
         case .failure(let error):
-            info += "\n\nCouldn't check what was added in it (\(error.localizedDescription)); anything installed inside it is lost."
+            info += "\n\nCouldn't check what was added in it (\(error.localizedDescription)); anything installed inside it, and hosts allowed for it alone, are lost."
         case nil:
-            info += " Anything installed inside the sandbox is lost."
+            info += " Anything installed inside the sandbox, and hosts allowed for it alone, are lost."
         }
         if case .kitUpdate = reason {
             info += "\n\nNot now: it keeps working as it is, and you're asked again the next time this window opens."
