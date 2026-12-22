@@ -199,7 +199,7 @@ enum SubagentScanner {
             switch event {
             // Numbered by position, so rereading the growing transcript keeps
             // its id (the viewer updates in place instead of starting over).
-            case .user(let text):
+            case .user(let text, _):
                 let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012x", items.count))!
                 items.append(.user(id: id, text: text, attachments: []))
             case .text(let mid, let text):

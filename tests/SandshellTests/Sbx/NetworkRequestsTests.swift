@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 import Testing
 @testable import Sandshell
 
@@ -103,7 +104,9 @@ struct NetworkRequestsTests {
         #expect(requests.settled(by: .allowEverywhere, for: first).map(\.id) == ["a", "b"])
         #expect(requests.settled(by: .blockEverywhere, for: first).map(\.id) == ["a", "b"])
         #expect(requests.settled(by: .allow, for: first).map(\.id) == ["a"])
-        #expect(requests.settled(by: .dismiss, for: first).map(\.id) == ["a"])
+        requests.update(requests.pending + [Self.request("d")])
+        #expect(requests.settled(by: .block, for: first).map(\.id) == ["a", "d"], "its own sandbox's")
+        #expect(requests.settled(by: .allowForNow, for: first).map(\.id) == ["a", "d"])
     }
 
     @Test("Pending follows sbx's list, remembering when each was first seen")
@@ -121,6 +124,93 @@ struct NetworkRequestsTests {
     }
 }
 
+struct NetworkAnswerTests {
+    @Test("Each answer says where it holds")
+    func titles() {
+        #expect(NetworkAnswer.allCases.map { $0.title(sandbox: "agate") } == [
+            "Block in “agate”", "Allow in “agate”", "Allow in “agate” for 1 Hour", "Block in All Sandboxes", "Allow in All Sandboxes"])
+        #expect(NetworkAnswer.block.title() == "Block in This Sandbox")
+    }
+
+    @Test("Only answers that can be carried out are offered")
+    func offered() {
+        func answers(_ target: String, _ options: [String] = []) -> [NetworkAnswer] {
+            NetworkRequest(id: "x", sandbox: "s", target: target, detail: "", options: options.map { .init(id: $0, label: $0) }).answers
+        }
+        #expect(answers("a.com:443") == NetworkAnswer.allCases)
+        #expect(answers("a.com:443", ["dismiss"]) == [.block, .blockEverywhere, .allowEverywhere])
+        // An hour's rule would open the whole host, not the one path asked for.
+        #expect(!answers("GET a.com:443/v1").contains(.allowForNow))
+    }
+
+    @Test("An hour's allowance is kept until it's taken back")
+    func allowances() throws {
+        let suite = "network-allowances-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let allowances = NetworkAllowances(defaults: defaults)
+        let start = Date(timeIntervalSince1970: 1_000)
+        allowances.add(.init(sandbox: "agate", destination: "a.com:443", until: start))
+        allowances.add(.init(sandbox: "agate", destination: "b.com:443", until: start + 60))
+        allowances.add(.init(sandbox: "code", destination: "a.com:443", until: start + 60))
+        // Read again, as the next launch would.
+        let next = NetworkAllowances(defaults: defaults)
+        #expect(next.expired(at: start - 1).isEmpty)
+        #expect(next.expired(at: start).map(\.destination) == ["a.com:443"])
+        #expect(next.destinations(in: "agate") == ["a.com:443", "b.com:443"])
+        // Allowed again: one, with the later time.
+        next.add(.init(sandbox: "agate", destination: "a.com:443", until: start + 90))
+        #expect(next.all.count == 3 && next.expired(at: start).isEmpty)
+        #expect(next.remove(sandbox: "agate", destination: "a.com:443"))
+        #expect(!next.remove(sandbox: "agate", destination: "a.com:443"))
+        #expect(next.all.map(\.sandbox) == ["agate", "code"])
+    }
+}
+
+/// The window shows every line whole: it asks for the width of its longest one.
+@MainActor
+struct NetworkRequestsWindowTests {
+    /// What the view asks for with these waiting, laid out in a window `width` wide.
+    private func longestLine(_ pending: [NetworkRequest], width: CGFloat = 480) async throws -> CGFloat {
+        let requests = NetworkRequests()
+        requests.update(pending)
+        var asked: CGFloat = 0
+        let host = NSHostingView(rootView: NetworkRequestsView(requests: requests) { asked = $0 })
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 440), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        for _ in 0..<50 where asked == 0 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return asked
+    }
+
+    private func request(host: String, sandbox: String = "agate-app-debug") -> NetworkRequest {
+        NetworkRequest(id: host, sandbox: sandbox, target: "\(host):443",
+                       detail: "Protocol: TCP\nResource type: domain\nno matching allow rule (default deny)", options: [])
+    }
+
+    @Test("A long host, sandbox or reason makes the window wider, not the text shorter")
+    func asksForItsLongestLine() async throws {
+        let usual = try await longestLine([request(host: "http-intake.logs.us5.datadoghq.com")])
+        #expect(usual > 0)
+        let host = String(repeating: "a-long-label.", count: 10) + "example.com"
+        let text = (host as NSString).size(withAttributes: [.font: NSFont.role(.code)]).width
+        #expect(try await longestLine([request(host: host)]) >= text)
+        #expect(try await longestLine([request(host: "a.com", sandbox: host)]) > usual)
+        // The same whatever width it's laid out in.
+        #expect(try await longestLine([request(host: "http-intake.logs.us5.datadoghq.com")], width: 1200) == usual)
+    }
+
+    @Test("The window is as wide as its longest line, within its least size and the screen",
+          arguments: [(300, 1400, 480), (612.4, 1400, 613), (2000, 1400, 1400), (600, 400, 480)] as [(CGFloat, CGFloat, CGFloat)])
+    func width(lines: CGFloat, available: CGFloat, expected: CGFloat) {
+        #expect(NetworkRequestsWindowController.contentWidth(lines: lines, available: available) == expected)
+    }
+}
+
 @MainActor
 struct ChatNetworkRequestTests {
     @Test func theCardAsksAboutItsSandboxsFirstRequestAndAnswers() throws {
@@ -130,16 +220,19 @@ struct ChatNetworkRequestTests {
         let path = folder.path(percentEncoded: false)
         let chat = ChatSessionView(session: ChatSession(title: "Claude", containerName: "agate", workdir: path, home: path))
         let waiting = CurrentValueSubject<[NetworkRequest], Never>([])
-        chat.watchNetworkRequests(waiting.eraseToAnyPublisher())
+        chat.session.watchNetworkRequests(waiting.eraseToAnyPublisher())
         #expect(chat.askingForHost == nil)
         waiting.send([NetworkRequestsTests.request("a"), NetworkRequestsTests.request("b", host: "cdn-lfs.hf.co")])
         #expect(chat.askingForHost == "huggingface.co")
         var answers: [(String, NetworkAnswer)] = []
-        chat.onNetworkAnswer = { answers.append(($0.id, $1)) }
-        try #require(ChatBrowserQuestionTests.button("chat-network-allow-everywhere", in: chat)).performClick(nil)
-        try #require(ChatBrowserQuestionTests.button("chat-network-allow", in: chat)).performClick(nil)
-        #expect(answers.map(\.0) == ["a", "a"])
-        #expect(answers.map(\.1) == [.allowEverywhere, .allow])
+        chat.session.onNetworkAnswer = { answers.append(($0.id, $1)) }
+        for id in ["block", "allow-for-now", "allow"] {
+            try #require(ChatBrowserQuestionTests.button("chat-network-\(id)", in: chat)).performClick(nil)
+        }
+        #expect(answers.map(\.0) == ["a", "a", "a"])
+        #expect(answers.map(\.1) == [.block, .allowForNow, .allow])
+        let everywhere = try #require(ChatBrowserQuestionTests.button("chat-network-everywhere", in: chat) as? NSPopUpButton)
+        #expect(everywhere.itemTitles.contains("Allow in All Sandboxes") && everywhere.itemTitles.contains("Block in All Sandboxes"))
         waiting.send([])
         #expect(chat.askingForHost == nil)
     }

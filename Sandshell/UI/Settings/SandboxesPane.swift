@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Settings ▸ Sandboxes: every `sbx` sandbox on the machine, each expandable to
+/// Settings ▸ Sandboxes: every `sbx` sandbox on the machine (a folder's own
+/// sandbox settings are its Folder Settings ▸ Sandbox), each expandable to
 /// show what it was built with (agent + mounts), with run / stop / rebuild /
 /// delete actions.
 struct SandboxesPaneView: View {
@@ -16,28 +17,6 @@ struct SandboxesPaneView: View {
 
     var body: some View {
         Form {
-            Section {
-                Toggle(isOn: Binding(get: { controller.workspace.cloneRepo }, set: { controller.setCloneRepo($0) })) {
-                    Text("Agents work on a private clone of the repo")
-                    Text("sbx --clone: the folder stays read-only to agents; their commits come back through the "
-                         + "sandbox-<name> git remote. Takes effect when a sandbox is next rebuilt.")
-                }
-                .disabled(controller.isGitRepository == false && controller.workspace.cloneRepo == false)
-                .accessibilityIdentifier("sandboxes-clone-repo")
-                Toggle(isOn: Binding(get: { controller.usesXcode == true }, set: { controller.setUsesXcode($0) })) {
-                    Text("Agents can use this Mac’s Xcode")
-                    Text("They can build, test and run projects in Xcode, on this Mac and outside the sandbox. Xcode has to be "
-                         + "registered with sbx first. Takes effect when a sandbox is next made or rebuilt.")
-                }
-                .accessibilityIdentifier("sandboxes-xcode")
-                ClaudeAccountRow(controller: controller)
-            } header: {
-                Text("This folder")
-            } footer: {
-                if controller.isGitRepository == false {
-                    Text("Needs a git repository.").foregroundStyle(.secondary)
-                }
-            }
             Section {
                 if let error = controller.sandboxesError {
                     Text("Couldn’t list sandboxes: \(error)")
@@ -85,7 +64,7 @@ struct SandboxesPaneView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: InspectorMetrics.paneWidth, height: InspectorMetrics.paneHeight)
+        .settingsPaneFrame()
         .onAppear { controller.refreshSandboxes() }
         .confirmationDialog("Delete “\(pendingDelete?.name ?? "")”?", item: $pendingDelete) { sb in
             Button("Delete Sandbox", role: .destructive) { controller.deleteSandbox(sb.name) }
@@ -110,7 +89,7 @@ private extension Set {
     }
 }
 
-/// Settings ▸ Sandboxes ▸ This folder: which Claude account its sandboxes use
+/// Folder Settings ▸ Accounts: which Claude account the folder's sandboxes use
 /// — this Mac's `~/.claude`, or one of its own (`ClaudeAccounts`), say a
 /// personal one on a work Mac whose Claude is managed.
 struct ClaudeAccountRow: View {

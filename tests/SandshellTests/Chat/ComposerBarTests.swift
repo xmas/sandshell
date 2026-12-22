@@ -159,48 +159,51 @@ struct ComposerBarTests {
         return bar
     }
 
-    /// Three controls, whatever the width: `+`, the chooser, the ring. A
-    /// narrow pane shortens the chooser to the model; nothing leaves the bar.
-    @Test(arguments: [(CGFloat(700), "Opus 5.5 · Extra High"), (180, "Opus 5.5")])
-    func threeControlsAndTheChooserShortens(width: CGFloat, title: String) {
+    /// Four controls, whatever the width: `+`, the approval mode, the model,
+    /// the ring. A narrow pane shortens the model's; nothing leaves the bar.
+    @Test(arguments: [(CGFloat(700), "Opus 5.5 · Extra High"), (240, "Opus 5.5")])
+    func fourControlsAndTheChooserShortens(width: CGFloat, title: String) {
         let bar = claudeBar(width: width)
-        #expect(bar.debugShown == ["chat-attach", "chat-model", "chat-details"])
+        #expect(bar.debugShown == ["chat-attach", "chat-mode", "chat-model", "chat-details"])
+        #expect(bar.modeTitle == "Auto")
         #expect(bar.chooserTitle == title)
         #expect(bar.debugShownFrames.allSatisfy { $0.maxX <= width + 0.5 }, "\(bar.debugShownFrames)")
     }
 
     @Test func aFailingMCPServerShowsOnTheBar() {
-        #expect(claudeBar(width: 700, failing: ["github"]).debugShown == ["chat-attach", "chat-mcp", "chat-model", "chat-details"])
+        #expect(claudeBar(width: 700, failing: ["github"]).debugShown == ["chat-attach", "chat-mcp", "chat-mode", "chat-model", "chat-details"])
     }
 
-    /// Model, effort and approvals in one menu, each its own section, the current ones checked.
-    @Test func theChooserHasModelEffortAndApprovals() throws {
+    /// Model and effort in one menu, the approval modes in their own, the current ones checked.
+    @Test func theMenusHaveModelAndEffortAndTheModes() throws {
         let bar = claudeBar(width: 700)
         let menu = bar.chooserMenu()
         let headers = menu.items.filter(\.isSectionHeader).map(\.title)
-        #expect(headers == ["Model", "Effort", "Approvals"])
+        #expect(headers == ["Model", "Effort"])
         let checked = menu.items.filter { $0.state == .on }.map(\.title)
-        #expect(checked.contains("Auto"), "the current approval mode (\(checked))")
+        #expect(bar.modeMenu().items.map(\.title) == ["Approvals", "Ask", "Auto"])
+        #expect(bar.modeMenu().items.filter { $0.state == .on }.map(\.title) == ["Auto"])
         #expect(checked.contains("Extra High"), "the current effort (\(checked))")
     }
 
-    @Test func pickingAnApprovalModeInTheChooserSetsIt() throws {
+    @Test func pickingAnApprovalModeSetsIt() throws {
         let bar = claudeBar(width: 700)
         var picked: String?
         bar.modePopup.onPick = { picked = $0 }
-        let ask = try #require(bar.chooserMenu().items.first { $0.title == "Ask" })
+        let ask = try #require(bar.modeMenu().items.first { $0.title == "Ask" })
         _ = ask.target?.perform(ask.action, with: ask)
         #expect(picked == "default")
     }
 
-    @Test func anotherAgentsChooserIsModelAndMode() {
+    @Test func anotherAgentHasItsModelAndMode() {
         let bar = ComposerBar(frame: NSRect(x: 0, y: 0, width: 700, height: 24))
         bar.modelPopup.set([.init(id: "gpt-5", title: "GPT-5")], current: "gpt-5")
         bar.modePopup.set([.init(id: "read-only", title: "Read Only")], current: "read-only")
         bar.pieces = ComposerPieces(agentModel: true, mode: true)
         bar.choicesChanged()
-        #expect(bar.chooserTitle == "GPT-5 · Read Only")
-        #expect(bar.chooserMenu().items.filter(\.isSectionHeader).map(\.title) == ["Model", "Approvals"])
+        #expect(bar.chooserTitle == "GPT-5")
+        #expect(bar.modeTitle == "Read Only")
+        #expect(bar.chooserMenu().items.filter(\.isSectionHeader).map(\.title) == ["Model"])
     }
 
     #if DEBUG

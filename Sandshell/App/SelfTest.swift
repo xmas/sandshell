@@ -408,14 +408,14 @@ enum SelfTest {
         guard let view = tree.surfaces.chats[s.id] else { return check(false, "the chat's view") }
         log("composer controls: \(view.debugBarShown); model “\(view.debugModelTitle)”, effort “\(view.debugEffortTitle)”, "
             + "mode “\(view.debugModeTitle)”, readout “\(view.debugReadoutText)”")
-        check(view.debugBarShown == ["chat-attach", "chat-model", "chat-details"]
-                || view.debugBarShown == ["chat-attach", "chat-mcp", "chat-model", "chat-details"],
-              "under the composer: +, the one chooser, the ring (\(view.debugBarShown))")
+        let mode = chat.modes.isEmpty ? [] : ["chat-mode"]
+        check(view.debugBarShown == ["chat-attach"] + mode + ["chat-model", "chat-details"]
+                || view.debugBarShown == ["chat-attach", "chat-mcp"] + mode + ["chat-model", "chat-details"],
+              "under the composer: +, the approval mode, the model, the ring (\(view.debugBarShown))")
         check(view.debugChooserTitle == view.debugModelTitle + " · " + view.debugEffortTitle,
               "one chooser says the model and effort (“\(view.debugChooserTitle)”)")
-        check(view.debugChooserMenu.contains("Model") && view.debugChooserMenu.contains("Effort")
-                && (chat.modes.isEmpty || view.debugChooserMenu.contains("Approvals")),
-              "its menu has the model, the effort and the approval mode (\(view.debugChooserMenu.filter { !$0.isEmpty }.prefix(6)))")
+        check(view.debugChooserMenu.contains("Model") && view.debugChooserMenu.contains("Effort"),
+              "its menu has the model and the effort (\(view.debugChooserMenu.filter { !$0.isEmpty }.prefix(6)))")
         check(view.debugSendMode == .send && view.debugSendEnabled, "idle: the round button is Send")
         check(view.debugSendAccent == window.workspaceController.map {
                   ComposerSendButton.accent(sidebarHex: $0.rootProfile.sidebarHex, dark: $0.theme.colors.isDark).fill },

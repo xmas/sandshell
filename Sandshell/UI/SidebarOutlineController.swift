@@ -1042,8 +1042,9 @@ final class SidebarListController: NSViewController {
         NotificationCenter.default.publisher(for: InspectorView.openRequest)
             .sink { [weak self] note in
                 guard let self, note.object as? WorkspaceController === self.controller,
-                      let raw = note.userInfo?["pane"] as? String, let pane = InspectorPane(rawValue: raw) else { return }
-                self.presentInspector(pane: pane)
+                      let raw = note.userInfo?["pane"] as? String, let pane = FolderSettingsPane(rawValue: raw),
+                      let main = self.view.window?.windowController as? MainWindowController else { return }
+                main.setFolderSettingsShown(true, pane: pane)
             }
             .store(in: &cancellables)
         // Its colors are the folder's, in the theme's light or dark.
@@ -1563,6 +1564,9 @@ final class SidebarListController: NSViewController {
         here.state = .on
         here.isEnabled = false
         menu.addItem(here)
+        menu.addItem(NSMenuItem(window?.isFolderSettingsShown == true ? "Hide Folder Settings" : "Folder Settings…",
+                                action: #selector(folderSettingsFromMenu), target: self,
+                                symbol: "gearshape", key: ",", modifiers: [.command, .shift]))
 
         // Most recently opened folders (all of them live in the Open Workspace
         // browser, reachable via "See More…").
@@ -1590,6 +1594,8 @@ final class SidebarListController: NSViewController {
         guard let root = sender.representedObject as? URL else { return }
         (NSApp.delegate as? AppDelegate)?.openWorkspace(root)
     }
+
+    @objc private func folderSettingsFromMenu() { window?.toggleFolderSettings() }
 
     @objc private func openFolderFromMenu() {
         (NSApp.delegate as? AppDelegate)?.openFolder(nil)
@@ -1664,14 +1670,8 @@ final class SidebarListController: NSViewController {
         statusDebugWindow = nil
     }
 
-    /// Present the per-root settings inspector (⌘, and the app menu) as a
-    /// native macOS sheet — a fixed-size SwiftUI view; Close or Esc dismisses it.
-    /// No-op if a sheet is already up (so ⌘, doesn't stack inspectors).
-    @objc func presentInspector() { presentInspector(pane: nil) }
-
-    func presentInspector(pane: InspectorPane?) {
-        SettingsWindowController.show(for: controller, pane: pane, owner: view.window)
-    }
+    /// Sandshell Settings (⌘,).
+    @objc func presentInspector() { SettingsWindowController.show(folder: controller) }
 
     // MARK: New Session menu
 

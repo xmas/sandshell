@@ -1,5 +1,6 @@
 import AppKit
 #if DEBUG
+import Combine
 import Foundation
 import Testing
 @testable import Sandshell
@@ -414,6 +415,28 @@ struct ChatWebTranscriptTests {
         #expect(efforts == ["low"])
     }
 
+    /// The approval mode has its own control beside the model's, and follows the agent's.
+    @Test func thePageShowsAndPicksTheApprovalMode() async throws {
+        session.debugSetModes([.init(id: "default", name: "Manual"), .init(id: "plan", name: "Plan"), .init(id: "auto", name: "Auto")],
+                              current: "auto")
+        let (web, window) = try await showing(wholeChat: true)
+        defer { window.orderOut(nil); window.close() }
+        #expect(await until { await web.debugRun("""
+            const b = document.getElementById('mode');
+            return b.getBoundingClientRect().width > 0 && b.innerText.trim() === 'Auto' && !document.getElementById('chooser').innerText.includes('Auto')
+            """) == true })
+        #expect(await web.debugRun("""
+            document.getElementById('mode').click();
+            const items = [...document.querySelectorAll('.menu .menu-item')];
+            const right = items.map(b => b.textContent).join() === 'Manual,Plan,Auto' && document.querySelector('.menu .checked').textContent === 'Auto';
+            items[1].click();
+            return right
+            """) == true)
+        #expect(await web.debugRun("return !document.querySelector('.menu')") == true, "a pick closes it")
+        session.debugApply(["sessionUpdate": "current_mode_update", "currentModeId": "plan"])
+        #expect(await until { await web.debugRun("return document.getElementById('mode').innerText.trim() === 'Plan'") == true })
+    }
+
     /// Typing in the page's composer (the window's in debug builds, a device's):
     /// `/` and `@` complete from what the Mac finds, ↑ walks what was sent, Tab
     /// takes a suggestion, and the draft is the chat's own.
@@ -506,6 +529,7 @@ struct ChatWebTranscriptTests {
         _ = try await web.webView.evaluateJavaScript("typeText('look at this', 0, 0); submit(); true")
         try await eventually("it asks") { try await text("document.querySelector('dialog.choice')?.innerText || ''").contains("still working") }
         #expect(session.queue.items.isEmpty, "nothing sent")
+        #expect(try await text("String([...document.querySelectorAll('dialog.choice button')].filter(b => b.offsetHeight > 0).length)") == "3")
         #expect(try await text("el.input.value") == "look at this")
         try await eventually("the file's still there") { try await text("el.attachments.textContent").contains("notes.txt") }
         _ = try await web.webView.evaluateJavaScript("document.querySelectorAll('dialog.choice button')[1].click(); true")
@@ -513,6 +537,156 @@ struct ChatWebTranscriptTests {
         #expect(session.queue.items.first?.text == "look at this" && session.queue.items.first?.attachments == [file])
         try await eventually("its chip's gone") { try await text("el.attachments.textContent").isEmpty }
         #expect(web.takeAttachments().isEmpty && session.draft.text.isEmpty)
+    }
+
+    /// The agent's question in the page: options with their details and
+    /// preview, defaults, an Other box, the keys, and what it answers.
+    @Test func thePagesQuestionIsAnsweredAsTheWindowsIs() async throws {
+        let (web, window) = try await showing(size: NSSize(width: 760, height: 900), wholeChat: true)
+        defer { window.orderOut(nil); window.close() }
+        func js(_ script: String) async throws -> String { try await web.webView.evaluateJavaScript("String(\(script))") as? String ?? "" }
+        func eventually(_ what: Comment, _ done: () async throws -> Bool) async throws {
+            let end = Date().addingTimeInterval(5)
+            while Date() < end { if try await done() { return }; try await Task.sleep(for: .milliseconds(40)) }
+            Issue.record(what)
+        }
+        func key(_ key: String) async throws {
+            _ = try await js("document.querySelector('.card.question').dispatchEvent(new KeyboardEvent('keydown', { key: '\(key)', bubbles: true, cancelable: true }))")
+        }
+        let one = try #require(AgentQuestion.parse(id: 1, params: [
+            "message": "Which layout?", "requestedSchema": ["type": "object", "required": ["layout"], "properties": [
+                "layout": ["type": "string", "oneOf": [
+                    ["const": "rail", "title": "Rail", "description": "A slim column",
+                     "_meta": ["_claude/askUserQuestionOption": ["preview": "| | |"]]],
+                    ["const": "tabs", "title": "Tabs", "description": "Along the top"]]],
+                "layout_custom": ["type": "string", "description": "Something else"]]]]))
+        session.debugAsk(one)
+        try await eventually("the card") { try await js("document.querySelector('.card.question')?.innerText || ''").contains("A slim column") }
+        #expect(try await js("document.querySelector('.card.question .primary').disabled") == "true", "it needs an answer")
+        #expect(try await js("document.querySelector('.card.question .primary').offsetHeight > 0") == "true", "its buttons show")
+        try await key("1")
+        #expect(try await js("document.querySelector('.option-preview').textContent") == "| | |")
+        #expect(try await js("document.querySelector('.card.question .primary').disabled") == "false")
+        _ = try await js("document.querySelectorAll('.option')[0].click()")
+        #expect(try await js("document.querySelector('.card.question .primary').disabled") == "true", "a second click clears it")
+        _ = try await js("(() => { const i = document.querySelector('.card.question input'); i.value = ' A dial '; i.dispatchEvent(new Event('input')); })()")
+        #expect(try await js("document.querySelector('.card.question .primary').disabled") == "false", "Other answers it too")
+        // The status changing around it leaves the card, and what's in it, alone.
+        session.debugSuggest("try it")
+        try await eventually("the new status") { try await js("state.status.suggestion") == "try it" }
+        #expect(try await js("document.querySelector('.card.question input').value") == " A dial ")
+        try await key("Enter")
+        try await eventually("answered") { session.question == nil }
+        if case .notice(_, let text, _)? = session.items.last { #expect(text.contains("A dial")) } else { Issue.record("a notice") }
+
+        let several = try #require(AgentQuestion.parse(id: 2, params: [
+            "message": "A few things", "requestedSchema": ["type": "object", "required": ["a_count"], "properties": [
+                "a_count": ["type": "integer", "title": "How many", "default": 3],
+                "b_sizes": ["type": "array", "title": "Sizes", "items": ["enum": ["S", "M", "L"]], "default": ["M"]],
+                "c_dark": ["type": "boolean", "title": "Dark too", "default": true]]]]))
+        session.debugAsk(several)
+        try await eventually("the next card") { try await js("document.querySelector('.card.question')?.innerText || ''").contains("A few things") }
+        #expect(try await js("document.querySelector('.card.question input[type=number]').value") == "3")
+        #expect(try await js("document.querySelector('.card.question .primary').textContent") == "Submit Answers")
+        _ = try await js("(() => { const i = document.querySelector('.card.question input[type=number]'); i.value = '2.5'; i.dispatchEvent(new Event('input')); })()")
+        #expect(try await js("document.querySelector('.card.question .primary').disabled") == "true", "a whole number")
+        _ = try await js("(() => { const i = document.querySelector('.card.question input[type=number]'); i.value = '4'; i.dispatchEvent(new Event('input')); })()")
+        _ = try await js("[...document.querySelectorAll('.option')].find(o => o.textContent === 'L').click()")
+        _ = try await js("document.querySelector('.card.question .primary').click()")
+        try await eventually("answered") { session.question == nil }
+        if case .notice(_, let text, _)? = session.items.last {
+            #expect(text.contains("How many: 4") && text.contains("M, L") && text.contains("Dark too: Yes"), "\(text)")
+        } else { Issue.record("a notice") }
+
+        session.debugAsk(one)
+        try await eventually("asked again") { try await js("document.querySelector('.card.question')?.innerText || ''").contains("Which layout?") }
+        try await key("Escape")
+        try await eventually("skipped") { session.question == nil }
+    }
+
+    /// Everything else over the page's composer: a browser, a host, a refused
+    /// sign-in, the plan, queued messages, Reconnect — each drawn, and doing
+    /// what the window's own does.
+    @Test func thePagesCardsShowAndAct() async throws {
+        let session = ChatSession(title: "Claude", containerName: "agate", workdir: "/nonexistent/work", home: "/nonexistent/home")
+        let (web, window) = try await showing(session, size: NSSize(width: 760, height: 900), wholeChat: true)
+        defer { window.orderOut(nil); window.close() }
+        func js(_ script: String) async throws -> String { try await web.webView.evaluateJavaScript("String(\(script))") as? String ?? "" }
+        func eventually(_ what: Comment, _ done: () async throws -> Bool) async throws {
+            let end = Date().addingTimeInterval(5)
+            while Date() < end { if try await done() { return }; try await Task.sleep(for: .milliseconds(40)) }
+            Issue.record(what)
+        }
+        func card(_ kind: String) async throws -> String { try await js("document.querySelector('[data-card=\"\(kind)\"]')?.innerText || ''") }
+        /// Clicks a card's button by its label, if a person could.
+        func click(_ kind: String, _ label: String) async throws {
+            let found = "[...document.querySelectorAll('[data-card=\"\(kind)\"] button')].find(b => b.textContent === '\(label)' && b.offsetHeight > 0)"
+            #expect(try await js("!!\(found)") == "true", "\(label) in \(kind)")
+            _ = try await js("\(found)?.click()")
+        }
+        let browser = CurrentValueSubject<String?, Never>("Code"), network = CurrentValueSubject<[NetworkRequest], Never>([
+            NetworkRequest(id: "n1", sandbox: "agate", target: "huggingface.co:443", detail: "", options: []),
+            NetworkRequest(id: "n2", sandbox: "agate", target: "cdn-lfs.hf.co:443", detail: "", options: [])])
+        var allowed: [Bool] = [], answers: [NetworkAnswer] = [], signIns = 0, reconnects = 0
+        session.watchBrowserQuestion(browser.eraseToAnyPublisher())
+        session.watchNetworkRequests(network.eraseToAnyPublisher())
+        session.onBrowserAnswer = { allowed.append($0) }
+        session.onNetworkAnswer = { answers.append($1) }
+        session.onReconnect = { reconnects += 1; return true }
+        web.onSignIn = { signIns += 1 }
+        try await eventually("the browser question") { try await card("browser").contains("Let agents use browsers in “Code”?") }
+        try await click("browser", "Allow Full Control")
+        try await eventually("allowed") { allowed == [true] }
+        browser.send(nil)
+        try await eventually("gone") { try await card("browser").isEmpty }
+        #expect(try await card("network").contains("wants to reach huggingface.co"))
+        #expect(try await card("network").contains("Also waiting: cdn-lfs.hf.co"))
+        try await click("network", "Allow in This Sandbox")
+        try await click("network", "Allow in All Sandboxes")
+        try await eventually("answered") { answers == [.allow, .allowEverywhere] }
+        network.send([])
+
+        session.debugAddMessage("say hi", attachments: [ChatAttachment(kind: .file(URL(filePath: "/nonexistent/a.txt")))])
+        session.debugApply(chunk("Not logged in · Please run /login", messageID: "m1"))
+        session.debugNoticeSignInRefusal()
+        try await eventually("the sign-in card") { try await card("sign-in").contains("sign in") }
+        try await click("sign-in", "Sign In…")
+        try await eventually("a terminal to sign in from") { signIns == 1 }
+        try await click("sign-in", "Send Again")
+        try await eventually("it had a file: its text comes back") { try await js("el.input.value") == "say hi" }
+        #expect(session.signInHelp == nil)
+
+        session.debugSetPhase(.running)
+        session.debugApply(["sessionUpdate": "plan", "entries": [
+            ["content": "Read the code", "status": "completed", "priority": "medium"],
+            ["content": "Write the cards", "status": "in_progress", "priority": "medium"],
+            ["content": "Test them", "status": "pending", "priority": "medium"]]])
+        try await eventually("the plan's line") { try await card("plan").contains("Write the cards") }
+        #expect(try await card("plan").contains("1 of 3"))
+        #expect(!(try await card("plan").contains("Test them")), "closed")
+        _ = try await js("document.querySelector('.plan-pin > button').click()")
+        #expect(try await card("plan").contains("Test them"))
+
+        let png = ChatAttachment(kind: .image(data: Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png", name: "shot.png"))
+        session.debugQueue("first one", attachments: [png])
+        session.debugQueue("second one", attachments: [])
+        try await eventually("what waits") { try await card("queue").contains("second one") }
+        #expect(try await card("queue").contains("shot.png"))
+        _ = try await js("document.querySelectorAll('.queue li')[1].querySelector('button:last-child').click()")
+        try await eventually("removed") { session.queue.items.map(\.text) == ["first one"] }
+        try await eventually("and off the list") { try await js("document.querySelectorAll('.queue li').length") == "1" }
+        try await click("queue", "Edit")
+        try await eventually("back in the field, first") { try await js("el.input.value") == "first one\n\nsay hi" }
+        #expect(session.queue.isEmpty)
+        try await eventually("its picture with it") { try await js("state.held.length") == "1" }
+        #expect(web.takeAttachments() == [png])
+
+        session.debugAgentStopped()
+        try await eventually("Reconnect") { try await js("el.send.dataset.mode") == "reconnect" }
+        #expect(try await js("el.input.placeholder").contains("Reconnect to keep going"))
+        _ = try await js("el.send.click()")
+        try await eventually("reconnecting") { reconnects == 1 }
+        #expect(try await card("plan").isEmpty, "the turn's plan went with it")
     }
 
     /// Debug builds show the page's composer; the setting wins, and the tests
@@ -553,6 +727,34 @@ struct ChatWebTranscriptTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(width == 300, "the picture, loaded from the chat")
+    }
+
+    /// One pasted in the page (called just "Pasted image"), one from a
+    /// conversation opened again, and one sent from another app: pictures all.
+    @Test func everyMessagesPicturesShow() async throws {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 300, pixelsHigh: 200, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let jpeg = try #require(rep.representation(using: .jpeg, properties: [:]))
+        let base64 = jpeg.base64EncodedString()
+        session.debugApply(["sessionUpdate": "user_message_chunk", "content": ["type": "text", "text": "opened again"]])
+        session.debugApply(["sessionUpdate": "user_message_chunk",
+                            "content": ["type": "image", "data": .string(base64), "mimeType": "image/jpeg"]])
+        session.debugApply(chunk("I see it.", messageID: "m1"))
+        session.debugAddMessage("from the page", attachments: [ChatAttachment(kind: .image(data: jpeg, mimeType: "image/jpeg", name: "Pasted image"))])
+        let line = #"{"type":"user","entrypoint":"cli","message":{"role":"user","content":[{"type":"text","text":"from a terminal"},{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"\#(base64)"}}]}}"#
+        session.applyExternal(ClaudeTranscriptTail.parse(line))
+        #expect(session.items.compactMap { if case .user(_, let text, let names) = $0 { "\(text): \(names.count)" } else { nil } }
+                == ["opened again: 1", "from the page: 1", "from a terminal: 1"])
+        let (web, window) = try await showing()
+        defer { window.orderOut(nil); window.close() }
+        #expect(try await transcript(web, contains: "from a terminal"))
+        let end = Date().addingTimeInterval(5)
+        var widths = ""
+        while widths != "300,300,300", Date() < end {
+            widths = try await web.webView.evaluateJavaScript("[...document.querySelectorAll('.chips .thumb')].map(i => i.naturalWidth).join()") as? String ?? ""
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(widths == "300,300,300")
     }
 
     @Test func aCanvasLinkInAReplyShowsWhatItNames() async throws {
@@ -737,6 +939,103 @@ struct ChatWebTranscriptTests {
             """) == true)
         // Chat commands aren't the transcript's to send.
         #expect(await web.debugRun("return (await tellMac('cancel', {})).status === 200") != true)
+    }
+
+    /// ⌘F from wherever the keyboard is: the bar opens, keeps the keyboard as
+    /// you type, counts and goes through the matches (unfolding what hides
+    /// one), follows the chat, and Esc gives the keyboard back.
+    @Test func findGoesThroughTheChat() async throws {
+        session.debugApply(chunk("The **answer** is here. Another Answer, too.", messageID: "m1"))
+        session.debugApply(["sessionUpdate": "agent_thought_chunk", "messageId": "t1",
+                            "content": ["type": "text", "text": "Is it the answer?"]])
+        session.debugApply(chunk((1...80).map { "Line \($0)." }.joined(separator: "\n\n") + "\n\nThe last answer.", messageID: "m2"))
+        let (web, window) = try await showing()
+        defer { window.orderOut(nil); window.close() }
+        #expect(try await transcript(web, contains: "The last answer."))
+        let before = NSTextView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        window.contentView?.addSubview(before)
+        window.makeFirstResponder(before)
+        func count() async -> String { await web.debugValue("return document.querySelector('#find .count')?.textContent ?? ''") as? String ?? "" }
+        func menu(_ action: NSTextFinder.Action) -> NSMenuItem {
+            let item = NSMenuItem()
+            item.tag = action.rawValue
+            return item
+        }
+        web.performFind(menu(.showFindInterface))
+        #expect(window.firstResponder === web.webView)
+        #expect(await until { await web.debugRun("return document.activeElement === document.querySelector('#find.shown input')") == true })
+        func type(_ text: String) async {
+            _ = await web.debugRun("const i = document.querySelector('#find input'); i.value = '\(text)'; i.dispatchEvent(new Event('input')); return true")
+            #expect(await web.debugRun("return document.activeElement === document.querySelector('#find input')") == true, "still typing")
+        }
+        // It starts from what shows, here the chat's end (once it's scrolled there).
+        #expect(await until { await web.debugRun("return el.transcript.scrollTop > 100 && nearBottom()") == true })
+        await type("ans")
+        await type("answer")
+        #expect(await count() == "4 of 4")
+        // Nothing further on: round to the first, a phrase that's partly bold.
+        await type("the answer")
+        #expect(await count() == "1 of 2")
+        // Other words: from the place you're at. Upper case or lower.
+        await type("ANSWER")
+        #expect(await count() == "1 of 4")
+        #expect(await web.debugRun("return CSS.highlights.get('find').size === 4 && CSS.highlights.get('find-here').size === 1") == true)
+        #expect(await web.debugRun("""
+            const r = [...CSS.highlights.get('find-here')][0].getBoundingClientRect(), t = el.transcript.getBoundingClientRect();
+            return r.height > 0 && r.top >= t.top && r.bottom <= t.bottom
+            """) == true, "scrolled into view")
+        // From the page itself the menu's action climbs to the transcript; past the first is the last.
+        #expect(window.firstResponder?.tryToPerform(#selector(NSResponder.performTextFinderAction(_:)), with: menu(.previousMatch)) == true)
+        #expect(await until { await count() == "4 of 4" })
+        web.performFind(menu(.nextMatch))
+        #expect(await until { await count() == "1 of 4" })
+        #expect(await web.debugRun("return document.querySelector('.item.thought details').open") == false)
+        // The third is in folded thinking: it opens.
+        web.performFind(menu(.nextMatch))
+        web.performFind(menu(.nextMatch))
+        #expect(await until { await count() == "3 of 4" })
+        #expect(await web.debugRun("return document.querySelector('.item.thought details').open") == true)
+        web.performFind(menu(.previousMatch))
+        #expect(await until { await count() == "2 of 4" })
+
+        // The chat goes on: counted, and your place stays.
+        session.debugApply(chunk("One more answer.", messageID: "m3"))
+        #expect(await until { await count() == "2 of 5" })
+        _ = await web.debugRun("const i = document.querySelector('#find input'); i.value = 'a(b'; i.dispatchEvent(new Event('input')); return true")
+        #expect(await count() == "Not found")
+
+        _ = await web.debugRun("document.querySelector('#find input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); return true")
+        #expect(await web.debugRun("return !document.querySelector('#find.shown') && !CSS.highlights.has('find')") == true)
+        #expect(await until { window.firstResponder === before }, "the keyboard goes back")
+    }
+
+    /// A long chat starts at its latest messages; finding asks for the rest.
+    @Test func findLooksInEarlierMessagesToo() async throws {
+        session.debugApply(chunk("The needle.", messageID: "first"))
+        for n in 1...320 {   // apart: a reply's own next piece would join it
+            session.debugApply(["sessionUpdate": "tool_call", "toolCallId": .string("t\(n)"), "title": "git status", "status": "completed"])
+            session.debugApply(chunk("Hay \(n).", messageID: "m\(n)"))
+        }
+        let (web, window) = try await showing()
+        defer { window.orderOut(nil); window.close() }
+        #expect(try await transcript(web, contains: "Hay 320."))
+        #expect(await web.debugRun("return state.omitted > 0 && !el.transcript.innerText.includes('needle')") == true)
+        web.performFind(nil)
+        #expect(await until { await web.debugRun("return !!document.querySelector('#find.shown input')") == true })
+        _ = await web.debugRun("const i = document.querySelector('#find input'); i.value = 'needle'; i.dispatchEvent(new Event('input')); return true")
+        #expect(await until { await web.debugRun("""
+            const here = [...(CSS.highlights.get('find-here') || [])][0]?.getBoundingClientRect(), t = el.transcript.getBoundingClientRect();
+            return document.querySelector('#find .count').textContent === '1 of 1' && here.top >= t.top && here.bottom <= t.bottom
+            """) == true })
+        #expect(await web.debugRun("return document.activeElement === document.querySelector('#find input')") == true, "still typing")
+    }
+
+    /// The sidebar's search field passes ⌘F on to the window rather than end it there.
+    @Test func theSearchFieldsEditorPassesFindOn() {
+        let find = #selector(NSResponder.performTextFinderAction(_:))
+        #expect(!FindPassingFieldEditor(frame: .zero).responds(to: find))
+        #expect(FindPassingFieldEditor(frame: .zero).responds(to: #selector(NSText.selectAll(_:))))
+        #expect(MainWindowController.instancesRespond(to: find))
     }
 
     /// Copy, Fork and Undo reach the window; a file link opens the file.

@@ -41,14 +41,13 @@ struct MountConfigView: View {
             }
         }
         // Embedded sizes to the host's step area; otherwise the fixed pane size.
-        .frame(width: embedded ? nil : InspectorMetrics.paneWidth,
-               height: embedded ? nil : InspectorMetrics.paneHeight)
+        .settingsPaneFrame(unless: embedded)
     }
 }
 
 /// The mounts, by group: the workspace root, the suggested and other folders,
 /// and the managed agent mounts.
-private struct MountList: View {
+struct MountList: View {
     @Bindable var model: MountConfigModel
     let requireChanges: Bool
 
@@ -130,7 +129,7 @@ private struct MountList: View {
 }
 
 /// The mount count against the sbx limit, unsaved changes, and the actions.
-private struct MountConfigFooter: View {
+struct MountConfigFooter: View {
     let model: MountConfigModel
     let confirmTitle: String
     let confirmInfo: String

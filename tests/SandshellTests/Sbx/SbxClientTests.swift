@@ -146,7 +146,7 @@ struct SbxClientRecreateTests {
         let message = try #require(error.errorDescription)
         #expect(message.contains("“ws-custom”"))
         #expect(message.contains("“\(agent.rawValue)”"))
-        #expect(message.contains("Settings ▸ Agents"), "Says where to register the kit")
+        #expect(message.contains("Folder Settings ▸ Kits ▸ Custom Agents"), "Says where to register the kit")
     }
 }
 

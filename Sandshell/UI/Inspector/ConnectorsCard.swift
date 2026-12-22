@@ -34,7 +34,7 @@ struct ConnectorsCard: View {
                     .help(server.error ?? server.detail ?? server.status)
                 }
             } else if model.hasExtras == false {
-                Text("Shows with the sandshell-claude kit (Settings ▸ Kits).").foregroundStyle(.secondary)
+                Text("Shows with the sandshell-claude kit (Folder Settings ▸ Kits).").foregroundStyle(.secondary)
             } else {
                 ProgressView().controlSize(.small)
             }

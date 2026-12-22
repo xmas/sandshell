@@ -1,80 +1,78 @@
 import AppKit
 import SwiftUI
 
-/// A folder's Settings (⌘,): its own window, not a sheet — it doesn't block
-/// the workspace, it can sit beside it while you watch a sandbox rebuild, and
-/// it opens on the pane you used last. One per workspace window.
+/// Sandshell Settings (⌘,): one window for the app, whichever folder is in
+/// front — the HIG's Settings item is for app-level settings only; a folder's
+/// are its Folder Settings (File ▸ Folder Settings…, ⇧⌘,). Titled with the
+/// pane shown, it opens on the pane used last; it can't be minimized or zoomed.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    private static var open: [ObjectIdentifier: SettingsWindowController] = [:]
+    private static var shared: SettingsWindowController?
     private static let lastPaneKey = "settingsLastPane"
 
-    /// The workspace window it belongs to (closed with it).
-    private(set) weak var workspaceWindow: NSWindow?
-    private let controller: WorkspaceController
     /// The pane shown; the view is built once, so showing the window again
     /// keeps a pane's unapplied edits (and any confirmation it has up).
     private let selection: InspectorSelection
+    /// The folder whose window lists this Mac's sandboxes (Settings ▸ Sandboxes).
+    private weak var sandboxes: WorkspaceController?
 
-    /// Show `controller`'s settings: an open window as it is, or on `pane`
-    /// when one is asked for; a new one on `pane`, else the last one used.
-    static func show(for controller: WorkspaceController, pane: InspectorPane? = nil, owner: NSWindow?) {
-        let key = ObjectIdentifier(controller)
-        let settings: SettingsWindowController
-        if let existing = open[key] {
-            settings = existing
-            if let pane { settings.selection.select(pane) }
-        } else {
-            settings = SettingsWindowController(controller: controller, pane: pane ?? lastPane, owner: owner)
-            open[key] = settings
+    /// Show Settings: on `pane` when one is asked for, else as it is (a new
+    /// window on the pane used last). `folder` is the front folder, if any.
+    static func show(pane: InspectorPane? = nil, folder: WorkspaceController?) {
+        let settings = shared ?? SettingsWindowController(pane: pane ?? lastPane)
+        shared = settings
+        if let pane { settings.selection.select(pane) }
+        if let folder, settings.sandboxes !== folder {
+            settings.sandboxes = folder
+            settings.rebuild()
         }
         settings.showWindow(nil)
         settings.window?.makeKeyAndOrderFront(nil)
     }
 
-    /// The open Settings window of a workspace window, if any.
+    /// The Settings window while it's open (the same for every folder's window).
     static func window(for owner: NSWindow) -> NSWindow? {
-        open.values.first { $0.workspaceWindow === owner }?.window
+        guard let window = shared?.window, window.isVisible else { return nil }
+        return window
     }
 
-    /// The open Settings window of `controller`'s workspace, if any — for a
-    /// pane's alert to come up as a sheet on it.
-    static func window(for controller: WorkspaceController) -> NSWindow? {
-        open[ObjectIdentifier(controller)]?.window
-    }
-
-    /// Close the Settings window of `owner` (its workspace window is closing).
+    /// A folder's window is closing: Settings stops listing sandboxes through it.
     static func close(for owner: NSWindow) {
-        for settings in open.values where settings.workspaceWindow === owner { settings.close() }
+        guard let settings = shared, let folder = settings.sandboxes,
+              (owner.windowController as? MainWindowController)?.workspaceController === folder else { return }
+        settings.sandboxes = nil
+        settings.rebuild()
     }
 
     static var lastPane: InspectorPane {
         UserDefaults.standard.string(forKey: lastPaneKey).flatMap(InspectorPane.init(rawValue:)) ?? .general
     }
 
-    private init(controller: WorkspaceController, pane: InspectorPane, owner: NSWindow?) {
-        self.controller = controller
-        self.workspaceWindow = owner
+    private init(pane: InspectorPane) {
         self.selection = InspectorSelection(pane)
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable],
+        // Not miniaturizable or resizable: its minimize and zoom buttons are dimmed.
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable],
                               backing: .buffered, defer: true)
-        window.title = "\(controller.rootURL.lastPathComponent) Settings"
         window.isReleasedWhenClosed = false
         window.setFrameAutosaveName("SettingsWindow")
         super.init(window: window)
         window.delegate = self
-        let key = Self.lastPaneKey
-        let remember: (InspectorPane) -> Void = { p in UserDefaults.standard.set(p.rawValue, forKey: key) }
-        let view = InspectorView(controller: controller, selection: selection,
-                                 onClose: { [weak self] in self?.close() }, onPaneChange: remember)
-        window.contentViewController = NSHostingController(rootView: view)
-        remember(selection.pane)
+        rebuild()
         if !window.setFrameUsingName("SettingsWindow") { window.center() }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func windowWillClose(_ notification: Notification) {
-        Self.open[ObjectIdentifier(controller)] = nil
+    private func rebuild() {
+        let key = Self.lastPaneKey
+        let view = InspectorView(selection: selection, sandboxes: sandboxes,
+                                 onClose: { [weak self] in self?.close() },
+                                 onPaneChange: { [weak self] p in
+                                     UserDefaults.standard.set(p.rawValue, forKey: key)
+                                     self?.window?.title = p.title
+                                 })
+        window?.contentViewController = NSHostingController(rootView: view)
+        window?.title = selection.pane.title
+        UserDefaults.standard.set(selection.pane.rawValue, forKey: key)
     }
 }

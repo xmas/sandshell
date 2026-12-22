@@ -3,6 +3,7 @@ import ImageIO
 import Combine
 import Foundation
 import Synchronization
+import UniformTypeIdentifiers
 
 /// One transcript entry, transport-agnostic: an ACP adapter (or any future
 /// engine) is folded into these, and the transcript view only renders these.
@@ -93,7 +94,10 @@ struct ChatAttachment: Equatable {
     var displayName: String {
         switch kind {
         case .file(let url): url.lastPathComponent
-        case .image(_, _, let name): name
+        // A pasted one can be called just "Pasted image": the ending is how
+        // the transcript tells a picture from a file (`ImageThumbnail.isImage`).
+        case .image(_, let type, let name):
+            ImageThumbnail.isImage(name) ? name : name + "." + (UTType(mimeType: type)?.preferredFilenameExtension ?? "png")
         }
     }
 }
@@ -113,7 +117,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             // A turn's plan is its own: none yet as one starts, gone when it ends.
             if (oldValue == .running) != (phase == .running), turnPlan != nil { turnPlan = nil }
             if phase != .starting { isCatchingUp = false; SbxClient.launchSettled(ownSessionID) }
+            if (oldValue == .starting) != (phase == .starting) { timeStart() }
             if phase == .ready, oldValue != .ready { onSettled?() }
+            if !retryingTurn { workingOn.phaseChanged(from: oldValue, to: phase) }
             if oldValue == .running, phase == .ready, let next = afterTurn {
                 afterTurn = nil
                 Task { next() }
@@ -215,6 +221,37 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     private(set) var startBegan: Date?
     @Published private(set) var startedOnce = false
 
+    /// A start this long says how it's going; a quick one shows nothing.
+    static let slowStart: Duration = .seconds(8)
+    /// It has been starting for `slowStart`.
+    @Published private(set) var isSlowToStart = false
+    private var slowStartTimer: Task<Void, Never>?
+
+    private func timeStart() {
+        slowStartTimer?.cancel()
+        if isSlowToStart { isSlowToStart = false }
+        guard phase == .starting else { return }
+        slowStartTimer = Task { [weak self] in
+            try? await Task.sleep(for: Self.slowStart)
+            guard !Task.isCancelled, let self, self.phase == .starting else { return }
+            self.isSlowToStart = true
+        }
+    }
+
+    /// The start's steps are worth showing: it's slow, or it failed before it was ever ready.
+    var showsStartDetails: Bool {
+        switch phase {
+        case .starting: isSlowToStart
+        case .closed: !startedOnce && !startSteps.isEmpty
+        case .ready, .running: false
+        }
+    }
+
+    /// The start details' heading.
+    var startTitle: String {
+        if case .closed = phase { "\(title) didn’t start" } else { "\(title) is taking a while to start" }
+    }
+
     private func step(_ text: String, detail: String? = nil, error: Bool = false) {
         guard startSteps.count < 80 else { return }
         startSteps.append(StartStep(at: .now, text: text, detail: detail, isError: error))
@@ -287,6 +324,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// This chat for pages (its transcript, Remote Control's devices).
     private(set) lazy var feed = ChatFeed(self)
 
+    /// What you're working on here, above the chat bar.
+    private(set) lazy var workingOn = WorkingOnNote(self)
+
     /// The agent's conversation id (the Claude session UUID) once known —
     /// persisted as the sidebar session's `transcriptID`.
     var onSessionID: ((String) -> Void)?
@@ -306,6 +346,51 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     private(set) var canReconnect = false
     /// Down, and a relaunch would bring it back.
     var needsReconnect: Bool { if case .closed = phase { canReconnect } else { false } }
+    /// Relaunches it, resuming its conversation (the pane showing it does);
+    /// false when no pane shows it.
+    var onReconnect: (() -> Bool)?
+
+    // MARK: Asked about this chat, not by its agent's turn
+
+    /// Its agent wants a browser in a folder that hasn't allowed agents one:
+    /// the folder's name while it's asked (`BrowserHub`).
+    @Published private(set) var browserAsk: String?
+    /// The answer (Allow Full Control: true).
+    var onBrowserAnswer: ((Bool) -> Void)?
+    /// Hosts its sandbox is waiting to reach, oldest first (`NetworkRequests`).
+    @Published private(set) var networkRequests: [NetworkRequest] = []
+    var onNetworkAnswer: ((NetworkRequest, NetworkAnswer) -> Void)?
+    private var asks: Set<AnyCancellable> = []
+
+    /// Follow `asking` (the folder's name while this chat's browser asks).
+    func watchBrowserQuestion(_ asking: AnyPublisher<String?, Never>) {
+        asking.removeDuplicates().sink { [weak self] in self?.browserAsk = $0 }.store(in: &asks)
+    }
+
+    /// Follow `requests` (this chat's sandbox's waiting requests).
+    func watchNetworkRequests(_ requests: AnyPublisher<[NetworkRequest], Never>) {
+        requests.removeDuplicates().sink { [weak self] in self?.networkRequests = $0 }.store(in: &asks)
+    }
+
+    /// The browser question's title and what allowing it means.
+    func browserQuestion(folder: String) -> (title: String, detail: String) {
+        ("\(agent.displayName) wants to use a browser. Let agents use browsers in “\(folder)”?",
+         "It wants to open a page beside this chat. Agents here could go to any website, "
+            + "click, type and run scripts, and act as you on sites you sign in to in that browser. It has its own cookies, "
+            + "can’t reach this Mac’s other servers or your network, and you can take over at any time.")
+    }
+
+    /// The network question about the first of `requests`, naming the others.
+    func networkQuestion(_ requests: [NetworkRequest]) -> (title: String, detail: String)? {
+        guard let request = requests.first else { return nil }
+        var detail = "“\(request.sandbox)” only lets through hosts a rule allows, so it was refused. "
+            + "Allow it and the agent gets through the next time it tries."
+        if requests.count > 1 {
+            let others = requests.dropFirst().map(\.host)
+            detail += " Also waiting: " + others.prefix(3).joined(separator: ", ") + (others.count > 3 ? "…" : "") + "."
+        }
+        return ("\(agent.displayName) wants to reach \(request.host)", detail)
+    }
 
     let title: String
     /// Which agent's ACP entry point runs (`SbxCommand.acpAgents`).
@@ -449,6 +534,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         startBegan = .now
         startSteps = []
         startedOnce = false
+        timeStart()
         stopped = false   // a reload after a stopped turn replays every reply
         if let unavailable {
             notice(unavailable, isError: true)
@@ -899,6 +985,21 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         !onMac && !taken && modes.contains("auto") && current != "auto"
     }
 
+    /// How to ask Claude one thing apart from the conversation (`WorkingOn`):
+    /// where this chat runs, signed in as it is. Nil when there's no Claude to ask.
+    func sideQuestion(instructions: String) -> MacAgent.Launch? {
+        guard agent == .claude, launchOverride == nil, unavailable == nil, signInHelp == nil, !isClosed else { return nil }
+        let directory = URL.temporaryDirectory.path(percentEncoded: false)
+        guard let mac = macLaunch else {
+            return .init(executable: PathFixer.sbxPath(),
+                         arguments: SbxCommand.askArguments(containerName: containerName, home: home, sbxProxyAuth: sbxProxyAuth,
+                                                            instructions: instructions),
+                         environment: ProcessInfo.processInfo.environment, directory: directory)
+        }
+        guard let claude = mac.environment["CLAUDE_CODE_EXECUTABLE"] else { return nil }
+        return .init(executable: claude, arguments: SbxCommand.askOptions(instructions), environment: mac.environment, directory: directory)
+    }
+
     /// Have the next chat like this one start warm.
     private func warmSpare() {
         guard launchOverride == nil, macLaunch == nil else { return }
@@ -929,6 +1030,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
 
     private func shutDown(reap: Bool) {
         isClosed = true
+        workingOn.stop()
         SbxClient.launchSettled(ownSessionID)
         // Nothing it does from here on is news to anyone (a send or a start
         // still finishing would otherwise report "finished" or "stopped").
@@ -954,6 +1056,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// then the attachment's place), for the transcript to show: the message
     /// itself keeps only their names.
     private(set) var sentPictures: [String: [Int: Data]] = [:]
+    /// The same for messages replayed as the chat opened, whole: a long
+    /// conversation has many, so each is made small when a page first shows it.
+    private var replayedPictures: [String: [Int: ChatAttachment]] = [:]
 
     private func keepPictures(of attachments: [ChatAttachment], for message: UUID) {
         var pictures: [Int: Data] = [:]
@@ -965,7 +1070,23 @@ final class ChatSession: ObservableObject, ChatFeedSource {
 
     /// An image a page asks for: one sent with a message, or one in the items.
     func image(item: String, index: Int) -> Data? {
-        sentPictures[item]?[index] ?? RemoteWire.image(in: items, item: item, index: index)
+        if let small = sentPictures[item]?[index] { return small }
+        if let whole = replayedPictures[item]?.removeValue(forKey: index), let small = ImageThumbnail.png(whole) {
+            sentPictures[item, default: [:]][index] = small
+            return small
+        }
+        return RemoteWire.image(in: items, item: item, index: index)
+    }
+
+    /// More of the message of yours at the end of the items: one replayed as
+    /// the chat opens, or sent from another app.
+    private func addToLastMessage(text: String, pictures: [ChatAttachment]) {
+        guard case .user(let id, let said, var names)? = items.last, let item = items.last?.id else { return }
+        for picture in pictures {
+            replayedPictures[item, default: [:]][names.count] = picture
+            names.append(picture.displayName)
+        }
+        items[items.count - 1] = .user(id: id, text: said + text, attachments: names)
     }
 
     func send(text: String, attachments: [ChatAttachment]) {
@@ -1192,8 +1313,9 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     }
 
     /// Answer the agent's question (and keep the exchange in the transcript).
-    func answerQuestion(_ q: AgentQuestion, _ answer: AgentQuestion.Answer) {
-        if case .url(let url, _) = q.mode, case .accept = answer { NSWorkspace.shared.open(url) }
+    /// `opensLink`: a sign-in link opens on this Mac (a device has opened it itself).
+    func answerQuestion(_ q: AgentQuestion, _ answer: AgentQuestion.Answer, opensLink: Bool = true) {
+        if opensLink, case .url(let url, _) = q.mode, case .accept = answer { NSWorkspace.shared.open(url) }
         connection?.respond(id: q.rpcID, result: answer.result)
         notice(q.summary(of: answer), isError: false)
         waitingQuestions.removeAll { $0 == q }
@@ -1207,7 +1329,18 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     func debugApply(_ update: JSONValue) { apply(update) }
     /// Tests: a turn starts (`.running`) or ends (`.ready`) without the agent.
     func debugSetPhase(_ phase: Phase) { self.phase = phase }
+    func debugSetModes(_ modes: [Choice], current: String) { self.modes = modes; currentMode = current }
     func debugNoticeSignInRefusal() { noticeSignInRefusal() }
+    /// Tests: a message waits for the turn; the agent stops on its own.
+    func debugQueue(_ text: String, attachments: [ChatAttachment]) { queue.append(text: text, attachments: attachments) }
+    func debugFailStart(_ why: String) {
+        step("It didn’t start", detail: why, error: true)
+        phase = .closed("Agent failed to start: \(why)")
+    }
+    func debugAgentStopped() {
+        canReconnect = true
+        phase = .closed("Agent exited (1)")
+    }
     /// A message of yours as sending makes it (its pictures kept), without an agent.
     func debugAddMessage(_ text: String, attachments: [ChatAttachment]) {
         let id = UUID()
@@ -1792,9 +1925,10 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         }
         for event in batch.events {
             switch event {
-            case .user(let text):
-                items.append(.user(id: UUID(), text: text, attachments: []))
-                lastExternalPrompt = text
+            case .user(let text, let images):
+                items.append(.user(id: UUID(), text: "", attachments: []))
+                addToLastMessage(text: text, pictures: images.map { ChatAttachment(kind: .image(data: $0, mimeType: "image/png", name: "Image")) })
+                if !text.isEmpty { lastExternalPrompt = text }
             case .text(let mid, let text):
                 let message = "ext-" + mid
                 if case .agentText(let id, let t)? = items.last, ChatItem.id(id, isOfMessage: message) {
@@ -1856,6 +1990,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         connection = nil
         resumeID = sid
         items = []
+        sentPictures = [:]   // the replay brings them again
+        replayedPictures = [:]
         phase = .starting
         let container = containerName, match = tag.pairs[1]
         newLaunchTag()   // the reap below can't reach the relaunch
@@ -1975,12 +2111,16 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         case "user_message_chunk":
             // Our own prompts are shown when sent (and echoed mid-turn); outside a
             // turn these are a `session/load` history replay.
-            guard phase != .running, let text = u["content"]?["text"]?.string else { return }
-            if previousKind == "user_message_chunk", case .user(let id, let t, let a)? = items.last {
-                items[items.count - 1] = .user(id: id, text: t + text, attachments: a)
-            } else {
-                items.append(.user(id: UUID(), text: text, attachments: []))
+            guard phase != .running, let content = u["content"] else { return }
+            var picture: ChatAttachment?
+            if content["type"]?.string == "image", let data = content["data"]?.string.flatMap({ Data(base64Encoded: $0) }), !data.isEmpty {
+                picture = ChatAttachment(kind: .image(data: data, mimeType: content["mimeType"]?.string ?? "image/png", name: "Image"))
             }
+            let text = content["text"]?.string
+            guard text != nil || picture != nil else { return }
+            let continues = if previousKind == "user_message_chunk", case .user? = items.last { true } else { false }
+            if !continues { items.append(.user(id: UUID(), text: "", attachments: [])) }
+            addToLastMessage(text: text ?? "", pictures: picture.map { [$0] } ?? [])
         case "session_info_update":
             // A turn's file-change report (AIR): which files it changed.
             if hasExtras, let report = u["_meta"]?["jetbrains"]?["air"]?["agentFileChangeReport"],

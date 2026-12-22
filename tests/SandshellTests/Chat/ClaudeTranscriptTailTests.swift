@@ -431,9 +431,9 @@ extension ClaudeTranscriptTailTests {
             #expect(ClaudeTranscriptTail.parse(line).events == [.user("First line\nsecond line")])
         }
 
-        @Test func imagesInAPromptAreLeftOut() {
+        @Test func imagesInAPromptComeWithIt() {
             let line = TailLine.user(blocks: [TailBlock.image(base64: "AQID"), TailBlock.text("What is this?")])
-            #expect(ClaudeTranscriptTail.parse(line).events == [.user("What is this?")])
+            #expect(ClaudeTranscriptTail.parse(line).events == [.user("What is this?", images: [Data([1, 2, 3])])])
         }
 
         @Test func metaLinesShowNothingAndLeaveTheTurnStateAlone() {

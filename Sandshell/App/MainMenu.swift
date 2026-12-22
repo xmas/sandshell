@@ -67,6 +67,10 @@ enum MainMenu {
                                                action: #selector(AppDelegate.duplicateWindow(_:)), keyEquivalent: "n")
         duplicateWindow.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: "Add Account…", action: #selector(AppDelegate.addSection(_:)), keyEquivalent: "")
+        // The folder's own settings (the HIG: document settings in the File
+        // menu; ⌘, is the app's).
+        fileMenu.addItem(NSMenuItem("Folder Settings…", action: #selector(AppDelegate.toggleFolderSettings(_:)),
+                                    key: ",", modifiers: [.command, .shift]))
         fileMenu.addItem(withTitle: "Open…",
                          action: #selector(AppDelegate.openWorkspaceBrowser(_:)), keyEquivalent: "o")
         // Rebuilt each time it opens (see RecentRootsMenu): recently opened
@@ -232,6 +236,7 @@ enum MainMenu {
         viewMenu.addItem(NSMenuItem("Hide Sidebar", action: #selector(AppDelegate.toggleSessionSidebar(_:)),
                                     key: "s", modifiers: [.command, .control]))
         viewMenu.addItem(SidebarRailMenu.shared.item())
+        viewMenu.addItem(WorkingOnMenu.shared.item())
         viewMenu.addItem(SidebarSortingMenu.shared.item())
         // The sidebar's rows' density (checked: the current one).
         for item in SidebarDensityMenu.shared.items() { viewMenu.addItem(item) }

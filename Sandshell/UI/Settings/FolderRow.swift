@@ -82,7 +82,7 @@ struct FolderRow: View {
             name = Self.leaf(folder)
             if reportingFailure {
                 Alerts.inform("Couldn’t rename “\(Self.leaf(folder))”", error.localizedDescription,
-                              style: .warning, in: SettingsWindowController.window(for: controller))
+                              style: .warning, in: NSApp.keyWindow)
             }
             return
         }

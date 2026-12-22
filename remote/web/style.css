@@ -175,12 +175,12 @@ select#mode {
 .inbox .asking { margin: 0 0 10px; }
 .inbox .from { display: block; margin: 6px 0 0; font-weight: 600; font-size: var(--t-ui); color: inherit; text-decoration: none; }
 .inbox .from:hover { text-decoration: underline; }
-.inbox .card { margin-top: 4px; box-shadow: none; }
+.inbox .card { margin-top: 4px; }
 
 /* Your message on its way to the Mac (or queued behind the turn) */
 .item.sending .bubble { opacity: 0.6; }
-.item.sending.queued { flex-direction: column; align-items: flex-end; }
-.item.sending.queued::after { content: "Queued"; color: var(--muted); font-size: var(--t-small); margin-top: 2px; }
+
+
 
 /* Transcript */
 .transcript {
@@ -247,7 +247,7 @@ details[open] > summary::after { transform: rotate(90deg); }
 .diff-path { font-size: var(--t-small); color: var(--muted); margin: 4px 0 2px; font-family: var(--mono); }
 .diff .add { background: var(--add); display: block; }
 .diff .del { background: var(--del); display: block; }
-.plan { background: var(--code-bg); border-radius: 12px; padding: 8px 12px; }
+.item > .plan { background: var(--code-bg); border-radius: 12px; padding: 8px 12px; }
 .plan h4 { margin: 0 0 4px; font-size: var(--t-ui); color: var(--muted); }
 .plan ul { list-style: none; margin: 0; padding: 0; }
 .plan li { padding: 2px 0 2px 22px; position: relative; }
@@ -272,29 +272,107 @@ details[open] > summary::after { transform: rotate(90deg); }
 .image img, .tool img { max-width: 100%; border-radius: 10px; display: block; border: 1px solid var(--line); }
 .changes { font-size: var(--t-small); color: var(--muted); }
 
-/* Cards: a permission or a question waiting on you */
-#cards { padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
+/* Cards over the composer, as wide as its pill: what waits on you, a slow
+   start, the turn's plan, queued messages (ChatSessionView's stack). */
+#cards {
+  flex: none; max-height: 60%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+  padding: 0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+}
+#cards > * { flex: none; width: 100%; max-width: 800px; margin: 0 auto; }
+#cards:not(:empty) { padding-top: 6px; padding-bottom: 2px; }
 .card {
-  max-width: 760px; margin: 8px auto 0; background: var(--panel);
-  border: 1px solid color-mix(in srgb, var(--working) 45%, var(--line)); border-radius: var(--radius);
-  padding: 12px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+  --tint: var(--accent); --card-edge: transparent;
+  background: color-mix(in srgb, var(--tint) 12%, var(--panel)); border: 1px solid var(--card-edge);
+  border-radius: 10px; padding: 10px 12px; outline: none;
 }
-.card h3 { margin: 0 0 8px; font-size: var(--t-ui); }
-.card .hint { color: var(--muted); font-size: var(--t-small); margin: 0 0 8px; }
-.card .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.card button {
-  border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
-  padding: 8px 14px; min-height: 40px;
+.card.question { --card-edge: color-mix(in srgb, var(--tint) 35%, transparent); }
+.card.question:focus { --card-edge: color-mix(in srgb, var(--tint) 70%, transparent); }
+.card.asks { --tint: #ffcc00; }
+.card.warns { --tint: var(--ring-high); }
+.card.quiet { --tint: var(--muted); }
+.card.failed { --tint: var(--danger); }
+.card h3 { margin: 0; font-size: var(--t-ui); overflow-wrap: anywhere; }
+.card-detail { color: var(--muted); margin: 4px 0 0; }
+.card-detail.address { font-size: var(--t-small); overflow-wrap: anywhere; }
+.card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.card.question .card-actions { justify-content: flex-end; }
+.card-actions button {
+  border-radius: 6px; border: 1px solid var(--line); background: var(--panel); padding: 3px 12px; min-height: 24px;
 }
-.card button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
-.card button.danger { color: var(--danger); }
-.field { margin: 8px 0; }
-.field > .label { font-weight: 600; font-size: var(--t-ui); display: block; margin-bottom: 4px; }
-.field .detail { color: var(--muted); font-size: var(--t-small); }
-.option { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.card-actions button:hover { background: color-mix(in srgb, var(--text) 5%, var(--panel)); }
+.card-actions button:disabled { opacity: 0.5; cursor: default; }
+.card-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.card-actions button.danger { color: var(--danger); }
+.card-actions button.link { border-color: transparent; background: none; color: var(--accent); padding: 3px 4px; }
+.field { margin: 10px 0 0; }
+.field > .label { font-weight: 600; font-size: var(--t-small); color: var(--muted); display: block; margin-bottom: 2px; }
+.field > .label.several { text-transform: uppercase; }
+.field > .detail { display: block; margin-bottom: 4px; }
+.option {
+  display: flex; align-items: flex-start; gap: 8px; width: calc(100% + 12px); padding: 4px 6px; margin: 1px -6px;
+  border: 0; border-radius: 6px; background: transparent; text-align: left;
+}
+.option:hover { background: var(--hover); }
+.option[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.option-text { flex: 1; min-width: 0; }
+.option-text > span { display: block; }
+.option .detail { color: var(--muted); font-size: var(--t-small); }
+.option .digit { color: var(--faint); font: var(--t-small) var(--mono); line-height: 1.65; }
+.option-mark { flex: none; width: 14px; height: 14px; margin-top: 2px; border: 1px solid var(--faint); background: var(--panel); border-radius: 50%; }
+.option[role="checkbox"] .option-mark { border-radius: 4px; }
+.option[aria-checked="true"] .option-mark { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 3px var(--panel); }
+.option-preview {
+  margin: 6px 0; padding: 8px; max-height: 160px; overflow: auto; border-radius: 6px;
+  background: var(--panel); font: var(--t-small)/1.5 var(--mono);
+}
+.toggle { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.start-steps { list-style: none; margin: 8px 0 0; padding: 0; max-height: 150px; overflow-y: auto; -webkit-user-select: text; user-select: text; }
+.start-steps li { display: grid; grid-template-columns: 56px 1fr; gap: 0 8px; padding: 2px 0; font-size: var(--t-small); }
+.start-steps .at { color: var(--muted); font-family: var(--mono); text-align: right; }
+.start-steps .why { grid-column: 2; color: var(--muted); font-family: var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.start-steps .error .what { color: var(--danger); }
+
+/* The turn's plan and the queued messages: the pill's look, lighter. */
+.plan-pin, .queue li { background: var(--pill); border: 1px solid var(--pill-border); border-radius: 12px; }
+.plan-pin > button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 14px; border: 0; background: none; text-align: left; }
+.plan-pin .what, .queue .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-pin .heading { font-size: var(--t-small); font-weight: 600; color: var(--muted); }
+.plan-pin .count { font-size: var(--t-small); color: var(--muted); }
+.plan-pin .chevron { color: var(--muted); }
+.plan-pin ul { list-style: none; margin: 0; padding: 0 14px 8px; max-height: 184px; overflow-y: auto; }
+.plan-pin li { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.plan-pin li.completed .what { color: var(--muted); text-decoration: line-through; }
+.plan-mark { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--faint); }
+.plan-mark.in_progress { border-color: color-mix(in srgb, var(--working) 30%, transparent); border-top-color: var(--working); animation: turn 1.2s linear infinite; }
+.plan-mark.completed { border-color: var(--ok); background: var(--ok); }
+.plan-mark.completed::after { content: "✓"; display: block; color: var(--panel); font: 700 9px/11px var(--font); /* a glyph */ text-align: center; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .plan-mark.in_progress { animation: none; } }
+.queue { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.queue li { display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 14px; }
+.queue .tag { flex: none; font-size: var(--t-small); color: var(--muted); }
+.queue button { flex: none; border: 0; background: none; padding: 2px 6px; border-radius: 6px; font-size: var(--t-small); color: var(--accent); }
+.queue button:last-child { color: var(--muted); font-size: var(--t-read); line-height: 1; }
+.queue button:hover { background: var(--hover); }
+/* Under a finger: room to hit them. */
+@media (pointer: coarse) {
+  .card-actions button { padding: 8px 14px; min-height: 40px; border-radius: 10px; }
+  .option { padding: 8px 6px; }
+  .queue button { min-width: 36px; min-height: 36px; }
+  .plan-pin > button { min-height: 40px; }
+}
 .field input[type=text], .field input[type=number], .field input[type=password] {
-  width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg);
+  width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel);
 }
+
+/* What you're working on, over the chat bar: plain bullets, in line with what you type. */
+.working-on {
+  list-style: none; margin: 0 auto; width: 100%; max-width: 832px; flex: none;
+  padding: 8px max(37px, env(safe-area-inset-right)) 4px max(37px, env(safe-area-inset-left));
+  font-size: var(--t-ui); line-height: 1.5;
+}
+.working-on li { position: relative; padding-left: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.working-on li::before { content: "•"; position: absolute; left: 0; color: var(--muted); }
 
 /* Composer: the pill (what you type, Send/Stop inside) and the bar under it
    — the window's and a device's, one look (ChatComposerView, ComposerBar). */
@@ -496,15 +574,15 @@ details[open] > summary::after { transform: rotate(90deg); }
 .in-window .item { position: relative; }
 /* Above the reply, not over its first line: you're reading the row you hover.
    (Touching its top, so the pointer can move onto it without letting go.) */
-.in-window .actions {
+.in-window .item > .actions {
   position: absolute; bottom: calc(100% - 2px); right: 0; display: none; gap: 2px; padding: 2px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
 }
 .in-window .item:hover > .actions { display: flex; }
-.in-window .actions button, .in-window .copy-code, .in-window .act-undo {
+.in-window .item > .actions button, .in-window .copy-code, .in-window .act-undo {
   border: 0; background: transparent; color: var(--muted); font-size: var(--t-small); padding: 2px 8px; border-radius: 6px;
 }
-.in-window .actions button:hover, .in-window .copy-code:hover, .in-window .act-undo:hover { background: var(--hover); color: var(--text); }
+.in-window .item > .actions button:hover, .in-window .copy-code:hover, .in-window .act-undo:hover { background: var(--hover); color: var(--text); }
 .in-window button.done { color: var(--ok); }
 .in-window:not(.can-fork) .act-fork, .in-window:not(.can-undo) .act-undo { display: none; }
 .in-window .code { position: relative; }
@@ -544,13 +622,17 @@ details[open] > summary::after { transform: rotate(90deg); }
 #find input { width: 200px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 #find button { border: 0; background: transparent; color: var(--muted); padding: 2px 8px; border-radius: 6px; }
 #find button:hover { background: var(--hover); color: var(--text); }
-#find .count { color: var(--danger); font-size: var(--t-small); }
+#find .count { color: var(--muted); font-size: var(--t-small); padding: 0 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#find .count.none { color: var(--danger); }
+/* The matches, and the one you're at (as the Mac's own find marks it). */
+::highlight(find) { background-color: rgb(255 214 10 / 0.35); }
+::highlight(find-here) { background-color: #ffd60a; color: #000; }
 
 /* File ▸ Print: the whole conversation, not the part scrolled to. */
 @media print {
   html, body, #app, #chat-pane { height: auto !important; overflow: visible !important; display: block !important; background: #fff; color: #000; }
   .transcript { overflow: visible !important; height: auto !important; }
-  .actions, .copy-code, .cmd-actions, .run-cmd, .jump, #find, .act-undo { display: none !important; }
+  .actions, .copy-code, .cmd-actions, .run-cmd, .jump, #find, .act-undo, .working-on { display: none !important; }
   details:not([open]) > :not(summary) { display: none; }
 }
 

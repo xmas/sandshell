@@ -36,6 +36,15 @@ enum UITestAX {
             guard let controller = window.windowController as? MainWindowController else { return "missing" }
             controller.showSettings()
             return "ok"
+        case "open-folder-settings":
+            // Folder Settings, beside the desk, on the pane named (else the one used last).
+            guard let controller = window.windowController as? MainWindowController else { return "missing" }
+            controller.setFolderSettingsShown(true, pane: FolderSettingsPane(rawValue: target))
+            return "ok"
+        case "close-folder-settings":
+            guard let controller = window.windowController as? MainWindowController else { return "missing" }
+            controller.setFolderSettingsShown(false)
+            return "ok"
         case "close-settings":
             guard let settings = SettingsWindowController.window(for: window) else { return "missing" }
             settings.performClose(nil)

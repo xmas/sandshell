@@ -231,6 +231,22 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         pane.reemitChrome()
     }
 
+    /// The keys back to the focused pane (something beside the desk, Folder
+    /// Settings, is closing with them).
+    func focusActivePane() {
+        guard let focused else { return }
+        giveKeyboard(to: focused)
+    }
+
+    /// The chat Edit ▸ Find looks in: the focused pane's, or the one the
+    /// focused canvas or browser is beside. Nil while it isn't showing (its
+    /// terminal is) or has nothing in it yet.
+    var chatToSearch: ChatSessionView? {
+        guard let focused, let id = focused.shownSession ?? focused.boardOwner, let chat = surfaces.chats[id],
+              chat.isDescendant(of: view), !chat.isHiddenOrHasHiddenAncestor, !chat.session.items.isEmpty else { return nil }
+        return chat
+    }
+
     /// Focus `pane` from the keyboard (Next/Previous Pane): the keys go with
     /// the ring.
     private func focusWithKeyboard(_ pane: TerminalStackController) {

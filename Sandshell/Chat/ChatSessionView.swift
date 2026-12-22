@@ -47,18 +47,19 @@ final class ChatSessionView: NSView {
     /// when another chat, or another window, is in front).
     private let browserCard = NSStackView()
     private let browserTitle = NSTextField(labelWithString: "")
-    /// The answer to the browser question (Allow Full Control: true).
-    var onBrowserAnswer: ((Bool) -> Void)?
     /// A host its sandbox is waiting to reach (`NetworkRequests`), asked above the composer.
     private let networkCard = NSStackView()
     private let networkTitle = NSTextField(labelWithString: "")
     private let networkDetail = NSTextField(wrappingLabelWithString: "")
     private let networkAllow = NSButton(title: "Allow", target: nil, action: nil)
-    private let networkDismiss = NSButton(title: "Don’t Allow", target: nil, action: nil)
+    private let networkBlock = NSButton(title: NetworkAnswer.block.title(), target: nil, action: nil)
+    private let networkForNow = NSButton(title: NetworkAnswer.allowForNow.verb, target: nil, action: nil)
     private var networkRequest: NetworkRequest?
-    var onNetworkAnswer: ((NetworkRequest, NetworkAnswer) -> Void)?
     /// The rest of the requests waiting: the Network Requests window.
-    var onShowNetworkRequests: (() -> Void)?
+    var onShowNetworkRequests: (() -> Void)? {
+        get { transcript.onShowNetworkRequests }
+        set { transcript.onShowNetworkRequests = newValue }
+    }
     /// How the start's going, when it's slow or failed (`ChatStartDetailsView`).
     private lazy var startDetails: NSView = {
         let host = NSHostingView(rootView: ChatStartDetailsView(session: session) {
@@ -67,7 +68,6 @@ final class ChatSessionView: NSView {
         host.isHidden = true
         return host
     }()
-    private var startDetailsTimer: Task<Void, Never>?
     private let permissionLabel = NSTextField(wrappingLabelWithString: "")
     private let permissionButtons = NSStackView()
     /// The controls under the composer.
@@ -175,7 +175,7 @@ final class ChatSessionView: NSView {
     var onReconnect: (() -> Void)?
 
     /// Open the window where this chat's Claude signs in (the pane wires it).
-    var onSignIn: (() -> Void)?
+    var onSignIn: (() -> Void)? { didSet { transcript.onSignIn = onSignIn } }
 
     /// The session's name, as the sidebar shows it (the pane wires it).
     var sessionName: (() -> String?)?
@@ -316,7 +316,7 @@ final class ChatSessionView: NSView {
             self.composer.edit(prompt)
         }
         queuedView.onRemove = { [weak self] prompt in self?.session.unqueue(prompt.id) }
-        composer.onFind = { [weak self] sender in self?.transcript.performFind(sender) }
+        composer.onFind = { [weak self] sender in self?.performTextFinderAction(sender) }
         composer.fileRoot = session.workdir
         transcript.workdir = session.workdir
         composer.onEscape = { [weak self] in
@@ -445,6 +445,15 @@ final class ChatSessionView: NSView {
             if case .running = self.session.phase { self.showPhase(.running) }
         }.store(in: &bag)
         session.$turnPlan.sink { [weak self] in self?.showPlan($0) }.store(in: &bag)
+        session.$browserAsk.sink { [weak self] in self?.showBrowserQuestion(folder: $0) }.store(in: &bag)
+        session.$networkRequests.sink { [weak self] in self?.showNetworkRequests($0) }.store(in: &bag)
+        // Published before they're stored: read next turn.
+        session.$phase.map { _ in }.merge(with: session.$isSlowToStart.map { _ in }).sink { [weak self] in
+            Task { [weak self] in
+                guard let self else { return }
+                self.startDetails.isHidden = !self.session.showsStartDetails
+            }
+        }.store(in: &bag)
         session.$hasExtras.dropFirst().sink { [weak self] on in
             // Published before it's stored: the pieces read it next turn.
             Task { [weak self] in self?.updatePieces() }
@@ -455,7 +464,6 @@ final class ChatSessionView: NSView {
             if self.emptyModel.phase != phase { self.emptyModel.phase = phase }
             if case .starting = phase {} else { self.showEmptyState(self.session.items.isEmpty) }
             self.showPhase(phase)
-            self.updateStartDetails(phase)
         }.store(in: &bag)
         // Usage (and, for Claude, the model it answered with) → the readout.
         session.$usage.dropFirst().sink { [weak self] _ in
@@ -577,27 +585,6 @@ final class ChatSessionView: NSView {
                 ? "\(composer.agentName) stopped. Reconnect to keep going" : "This chat has ended")
         }
         statusLabel.toolTip = statusLabel.stringValue.isEmpty ? nil : statusLabel.stringValue
-    }
-
-    // MARK: A slow or failed start
-
-    /// The start's steps show once it's been starting 8 s (a quick start
-    /// shows nothing), and stay if it fails before it was ever ready.
-    private func updateStartDetails(_ phase: ChatSession.Phase) {
-        startDetailsTimer?.cancel()
-        switch phase {
-        case .starting:
-            startDetails.isHidden = true
-            startDetailsTimer = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(8))
-                guard !Task.isCancelled, let self, self.session.phase == .starting else { return }
-                self.startDetails.isHidden = false
-            }
-        case .closed:
-            startDetails.isHidden = session.startedOnce || session.startSteps.isEmpty
-        case .ready, .running:
-            startDetails.isHidden = true
-        }
     }
 
     // MARK: MCP
@@ -948,9 +935,7 @@ final class ChatSessionView: NSView {
 
     private func buildBrowserCard() {
         browserTitle.font = .role(.bodyEmphasis)
-        let detail = NSTextField(wrappingLabelWithString: "It wants to open a page beside this chat. Agents here could go to any website, "
-            + "click, type and run scripts, and act as you on sites you sign in to in that browser. It has its own cookies, "
-            + "can’t reach this Mac’s other servers or your network, and you can take over at any time.")
+        let detail = NSTextField(wrappingLabelWithString: session.browserQuestion(folder: "").detail)
         detail.font = .role(.body)
         detail.textColor = .secondaryLabelColor
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -977,19 +962,14 @@ final class ChatSessionView: NSView {
     func showBrowserQuestion(folder: String?) {
         browserCard.isHidden = folder == nil
         guard let folder else { return }
-        browserTitle.stringValue = "\(session.agent.displayName) wants to use a browser. Let agents use browsers in “\(folder)”?"
+        browserTitle.stringValue = session.browserQuestion(folder: folder).title
     }
 
     /// Whether the browser question is up (tests).
     var isAskingForBrowser: Bool { !browserCard.isHidden }
 
-    @objc private func browserAllow() { onBrowserAnswer?(true) }
-    @objc private func browserNotNow() { onBrowserAnswer?(false) }
-
-    /// Follow `asking` (the folder's name while this chat's browser asks).
-    func watchBrowserQuestion(_ asking: AnyPublisher<String?, Never>) {
-        asking.removeDuplicates().sink { [weak self] in self?.showBrowserQuestion(folder: $0) }.store(in: &bag)
-    }
+    @objc private func browserAllow() { session.onBrowserAnswer?(true) }
+    @objc private func browserNotNow() { session.onBrowserAnswer?(false) }
 
     // MARK: A host, asked for
 
@@ -1003,17 +983,24 @@ final class ChatSessionView: NSView {
         networkAllow.target = self
         networkAllow.action = #selector(networkAllowClicked)
         networkAllow.keyEquivalent = ""
-        networkDismiss.target = self
-        networkDismiss.action = #selector(networkDismissClicked)
-        let everywhere = NSButton(title: "Allow Everywhere", target: self, action: #selector(networkEverywhereClicked))
-        let all = NSButton(title: "Network Requests…", target: self, action: #selector(networkShowAllClicked))
-        all.isBordered = false
-        all.contentTintColor = .linkColor
+        networkBlock.target = self
+        networkBlock.action = #selector(networkBlockClicked)
+        networkForNow.target = self
+        networkForNow.action = #selector(networkForNowClicked)
+        // The rest behind one button, so the card fits a narrow pane.
+        let everywhere = NSPopUpButton(frame: .zero, pullsDown: true)
+        everywhere.addItem(withTitle: "All Sandboxes")
+        for answer in [NetworkAnswer.allowEverywhere, .blockEverywhere] {
+            everywhere.menu?.addItem(NSMenuItem(answer.title()) { [weak self] in self?.answerNetwork(answer) })
+        }
+        everywhere.menu?.addItem(.separator())
+        everywhere.menu?.addItem(NSMenuItem("Network Requests…") { [weak self] in self?.onShowNetworkRequests?() })
         networkAllow.setAccessibilityIdentifier("chat-network-allow")
-        everywhere.setAccessibilityIdentifier("chat-network-allow-everywhere")
-        networkDismiss.setAccessibilityIdentifier("chat-network-dismiss")
-        for b in [networkDismiss, everywhere, networkAllow, all] { b.bezelStyle = .rounded; b.controlSize = .small }
-        let buttons = NSStackView(views: [networkDismiss, everywhere, networkAllow, all])
+        everywhere.setAccessibilityIdentifier("chat-network-everywhere")
+        networkBlock.setAccessibilityIdentifier("chat-network-block")
+        networkForNow.setAccessibilityIdentifier("chat-network-allow-for-now")
+        for b in [networkBlock, networkForNow, networkAllow, everywhere] { b.bezelStyle = .rounded; b.controlSize = .small }
+        let buttons = NSStackView(views: [networkBlock, networkForNow, networkAllow, everywhere])
         buttons.spacing = 8
         networkCard.orientation = .vertical
         networkCard.alignment = .leading
@@ -1032,37 +1019,26 @@ final class ChatSessionView: NSView {
     func showNetworkRequests(_ requests: [NetworkRequest]) {
         networkRequest = requests.first
         networkCard.isHidden = requests.isEmpty
-        guard let request = requests.first else { return }
-        networkTitle.stringValue = "\(session.agent.displayName) wants to reach \(request.host)"
+        guard let request = requests.first, let question = session.networkQuestion(requests) else { return }
+        networkTitle.stringValue = question.title
         networkTitle.toolTip = request.target
-        var detail = "“\(request.sandbox)” only lets through hosts a rule allows, so it was refused. "
-            + "Allow it and the agent gets through the next time it tries."
-        if requests.count > 1 {
-            let others = requests.dropFirst().map(\.host)
-            detail += " Also waiting: " + others.prefix(3).joined(separator: ", ") + (others.count > 3 ? "…" : "") + "."
+        networkDetail.stringValue = question.detail
+        for (button, answer) in [(networkBlock, NetworkAnswer.block), (networkForNow, .allowForNow), (networkAllow, .allow)] {
+            button.isHidden = !request.answers.contains(answer)
+            button.toolTip = answer.explanation(request)
         }
-        networkDetail.stringValue = detail
-        networkAllow.title = "Allow in “\(request.sandbox)”"
-        networkAllow.isHidden = !request.offers("allow")
-        networkDismiss.isHidden = !request.offers("dismiss")
     }
 
     /// The host the card asks about (tests).
     var askingForHost: String? { networkCard.isHidden ? nil : networkRequest?.host }
 
     @objc private func networkAllowClicked() { answerNetwork(.allow) }
-    @objc private func networkEverywhereClicked() { answerNetwork(.allowEverywhere) }
-    @objc private func networkDismissClicked() { answerNetwork(.dismiss) }
-    @objc private func networkShowAllClicked() { onShowNetworkRequests?() }
+    @objc private func networkForNowClicked() { answerNetwork(.allowForNow) }
+    @objc private func networkBlockClicked() { answerNetwork(.block) }
 
     private func answerNetwork(_ answer: NetworkAnswer) {
         guard let request = networkRequest else { return }
-        onNetworkAnswer?(request, answer)
-    }
-
-    /// Follow `requests` (this chat's sandbox's waiting requests).
-    func watchNetworkRequests(_ requests: AnyPublisher<[NetworkRequest], Never>) {
-        requests.removeDuplicates().sink { [weak self] in self?.showNetworkRequests($0) }.store(in: &bag)
+        session.onNetworkAnswer?(request, answer)
     }
 
     @objc private func sendAgainClicked() {
@@ -1191,6 +1167,9 @@ final class ChatSessionView: NSView {
 
 extension ChatSessionView {
     @objc func printDocument(_ sender: Any?) { transcript.printTranscript() }
+
+    /// Edit ▸ Find (⌘F…), from a card here or anywhere in the window.
+    override func performTextFinderAction(_ sender: Any?) { transcript.performFind(sender) }
 
     /// What File ▸ Export Conversation… calls the conversation (its heading)
     /// and the file it suggests: the session's own name, whichever session the

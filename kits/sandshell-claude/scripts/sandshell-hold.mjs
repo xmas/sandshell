@@ -232,9 +232,12 @@ function daemon(sock, cmd) {
   /// What the person said, as a `session/load` would replay it.
   function recordPrompt(sessionId, blocks) {
     for (const b of blocks ?? []) {
-      if (b?.type !== "text" || typeof b.text !== "string" || b.text.startsWith("[Sandshell:")) continue;
+      let content;
+      if (b?.type === "text" && typeof b.text === "string" && !b.text.startsWith("[Sandshell:")) content = { type: "text", text: b.text };
+      else if (b?.type === "image" && b.data) content = { type: "image", data: b.data, mimeType: b.mimeType };
+      else continue;
       log.push({ jsonrpc: "2.0", method: "session/update",
-                 params: { sessionId, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: b.text } } } });
+                 params: { sessionId, update: { sessionUpdate: "user_message_chunk", content } } });
     }
   }
 

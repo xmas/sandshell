@@ -20,6 +20,11 @@ import Foundation
 ///     POST /api/sessions/<id>/cancel
 ///     POST /api/sessions/<id>/permission  {permission, option (null: cancel)}
 ///     POST /api/sessions/<id>/question    {question, action: accept|decline|cancel, content}
+///     POST /api/sessions/<id>/browser     {allow}: a device may only say no
+///     POST /api/sessions/<id>/network     {request, answer: allow | dismiss} for the chat's own sandbox
+///     POST /api/sessions/<id>/sendAgain   after a refused sign-in → {text} when it had files (finish it by hand)
+///     POST /api/sessions/<id>/reconnect   a chat whose agent stopped
+///     POST /api/sessions/<id>/unqueue     {id, edit} → {text, files, images} to edit, {} when just removed
 ///     POST /api/sessions/<id>/mode        {mode}
 ///     POST /api/check                     a device's /check results; GET /api/checks lists them
 ///
@@ -213,6 +218,9 @@ final class RemoteRoutes {
     private struct CompleteBody: Decodable { let token: String }
     private struct PermissionBody: Decodable { let permission: String; let option: String? }
     private struct QuestionBody: Decodable { let question: String; let action: String; let content: [String: JSONValue]? }
+    private struct BrowserBody: Decodable { let allow: Bool }
+    private struct NetworkBody: Decodable { let request: String; let answer: String }
+    private struct UnqueueBody: Decodable { let id: String; let edit: Bool? }
     private struct ModeBody: Decodable { let mode: String }
     private struct ModelBody: Decodable { let model: String }
     private struct EffortBody: Decodable { let effort: String }
@@ -262,7 +270,20 @@ final class RemoteRoutes {
                 guard let b = decode(QuestionBody.self), let answer = RemoteWire.answer(b.action, content: b.content) else {
                     return .error(400, "Expected {question, action, content}")
                 }
-                try RemoteHub.answerQuestion(chat, question: b.question, answer: answer)
+                try RemoteHub.answerQuestion(chat, question: b.question, answer: answer, onMac: onMac)
+            case "browser":
+                guard let b = decode(BrowserBody.self) else { return .error(400, "Expected {allow}") }
+                try RemoteHub.answerBrowser(chat, allow: b.allow, onMac: onMac)
+            case "network":
+                guard let b = decode(NetworkBody.self) else { return .error(400, "Expected {request, answer}") }
+                try RemoteHub.answerNetwork(chat, request: b.request, answer: b.answer, onMac: onMac)
+            case "sendAgain":
+                return .json(try RemoteHub.sendAgain(chat))
+            case "reconnect":
+                try RemoteHub.reconnect(chat)
+            case "unqueue":
+                guard let b = decode(UnqueueBody.self) else { return .error(400, "Expected {id, edit}") }
+                return .json(try RemoteHub.unqueue(chat, id: b.id, editing: b.edit ?? false, onMac: onMac))
             case "mode":
                 guard let b = decode(ModeBody.self) else { return .error(400, "Expected {mode}") }
                 try RemoteHub.setMode(chat, mode: b.mode)

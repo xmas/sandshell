@@ -17,6 +17,9 @@ final class MainWindowController: NSWindowController {
     /// Files pane (tree + editor) on the trailing edge; follows the active session.
     private var filesPane: FilesPaneController?
     private var filesItem: NSSplitViewItem?
+    /// Folder Settings (⇧⌘,): a tray carved into the desk after Files.
+    var folderSettings: FolderSettingsTrayController?
+    var folderSettingsItem: NSSplitViewItem?
     private var selectionObserver: AnyCancellable?
     /// The sandbox section follows its sandbox (running, stopped, busy).
     private var sandboxObserver: AnyCancellable?
@@ -229,6 +232,20 @@ final class MainWindowController: NSWindowController {
         filesItem.isCollapsed = !UserDefaults.standard.bool(forKey: filesVisibleKey)
         self.filesItem = filesItem
         split.addSplitViewItem(filesItem)
+        // Folder Settings: the desk's last piece, closed until asked for.
+        let tray = FolderSettingsTrayController(workspace: controller)
+        tray.onClose = { [weak self] in self?.setFolderSettingsShown(false) }
+        self.folderSettings = tray
+        let trayItem = NSSplitViewItem(viewController: tray)
+        trayItem.holdingPriority = .init(270)
+        trayItem.minimumThickness = FolderSettingsTrayController.minimumWidth
+        trayItem.maximumThickness = 620
+        trayItem.canCollapse = true
+        trayItem.allowsFullHeightLayout = true
+        trayItem.titlebarSeparatorStyle = .none
+        trayItem.isCollapsed = true
+        self.folderSettingsItem = trayItem
+        split.addSplitViewItem(trayItem)
         // Follow the active session's folder (the workspace root otherwise).
         selectionObserver = controller.$selection.sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.syncFilesRoot() }
@@ -258,6 +275,8 @@ final class MainWindowController: NSWindowController {
             MainActor.assumeIsolated { self?.updateRail(sidebarHidden: self?.isSidebarCollapsed ?? false) }
         }
         filesVisibilityChanged()
+        // (A saved split may remember it open: it opens only when asked.)
+        trayItem.isCollapsed = true
         installDebugTapeIfNeeded()
         window.setContentSize(NSSize(width: 1240, height: 780))
         if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames MainSplit-" + thisWindow) == nil {
@@ -324,6 +343,7 @@ final class MainWindowController: NSWindowController {
         if window?.backgroundColor != desk.side { window?.backgroundColor = desk.side }
         splitView?.ground.colors = desk
         filesPane?.setDesk(desk)
+        folderSettings?.setDesk(desk)
         placeFiles()
     }
 
@@ -387,7 +407,7 @@ final class MainWindowController: NSWindowController {
             model: model,
             confirmTitle: "Create Workspace",
             confirmInfo: "Creates this workspace’s sandbox container with the selected mounts. "
-                + "You can change mounts later in Settings ▸ Mounts.",
+                + "You can change mounts later in Folder Settings ▸ Sandbox.",
             onConfirm: { [weak controller] policy in
                 sheet?.dismiss(nil)
                 controller?.applyConfiguration(policy: policy)
@@ -410,6 +430,13 @@ final class MainWindowController: NSWindowController {
     func newChat(agent: AgentKind = .claude) {
         workspace?.newChatInCurrentContext(agent: agent)
     }
+
+    private(set) lazy var searchFieldEditor: FindPassingFieldEditor = {
+        let editor = FindPassingFieldEditor(frame: .zero)
+        editor.isFieldEditor = true
+        editor.allowsUndo = true
+        return editor
+    }()
 
     // The window's parts, for the app's menu commands (and the self-tests).
     var paneTree: PaneTreeController? { detail }
@@ -518,6 +545,48 @@ final class MainWindowController: NSWindowController {
     /// the selected session's folder.
     func toggleFiles() { setFilesShown(!isFilesShown) }
 
+    // MARK: Folder Settings
+
+    /// File ▸ Folder Settings… (⇧⌘,): the folder's settings, in a tray beside the desk.
+    var isFolderSettingsShown: Bool { folderSettingsItem.map { !$0.isCollapsed } ?? false }
+
+    func toggleFolderSettings() { setFolderSettingsShown(!isFolderSettingsShown) }
+
+    /// Open the tray (on `pane`, else the one used last) or close it: the
+    /// desk narrows as it comes and grows back as it goes.
+    func setFolderSettingsShown(_ show: Bool, pane: FolderSettingsPane? = nil) {
+        guard let item = folderSettingsItem, let tray = folderSettings else { return }
+        if show { tray.attach(on: pane) }
+        guard item.isCollapsed == show else {
+            if show { tray.focus() }
+            return
+        }
+        // Focus in the tray goes back to the desk's pane as it closes.
+        if !show, tray.hasFocus { detail?.focusActivePane() }
+        if AutomatedRun.isActive || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            item.isCollapsed = !show
+            folderSettingsMoved()
+        } else {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.3
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                item.animator().isCollapsed = !show
+            }, completionHandler: { [weak self] in MainActor.assumeIsolated { self?.folderSettingsMoved() } })
+        }
+    }
+
+    /// The tray has opened (into the window, the keys in it) or closed (its
+    /// panes put away).
+    private func folderSettingsMoved() {
+        guard let tray = folderSettings else { return }
+        if isFolderSettingsShown {
+            fitInWindow(tray.view)
+            tray.focus()
+        } else {
+            tray.detach()
+        }
+    }
+
     func setFilesShown(_ show: Bool) {
         guard let item = filesItem, item.isCollapsed == show else { return }
         // Scripted runs (an offscreen window) don't animate: the split there
@@ -532,9 +601,16 @@ final class MainWindowController: NSWindowController {
     /// it out past the window's edge. Widen the window by what's missing (as
     /// far as the screen allows) so the sidebar shows.
     private func fitFilesInWindow() {
-        guard isFilesShown, let window, let files = filesPane?.view else { return }
+        guard isFilesShown, let files = filesPane?.view else { return }
+        fitInWindow(files)
+    }
+
+    /// Widen the window (as far as the screen allows) until `piece`, the
+    /// split's last shown piece, is inside it.
+    private func fitInWindow(_ piece: NSView) {
+        guard let window else { return }
         window.contentView?.layoutSubtreeIfNeeded()
-        let overflow = files.convert(files.bounds, to: nil).maxX - window.frame.width
+        let overflow = piece.convert(piece.bounds, to: nil).maxX - window.frame.width
         guard overflow > 0.5 else { return }
         var frame = window.frame
         frame.size.width += ceil(overflow)
@@ -543,6 +619,13 @@ final class MainWindowController: NSWindowController {
             if frame.maxX > screen.maxX { frame.origin.x = max(screen.minX, screen.maxX - frame.width) }
         }
         window.setFrame(frame, display: true, animate: !AutomatedRun.isActive)
+    }
+
+    /// The divider before Files (the split's items: sidebar, desk, Files, Folder Settings).
+    private var filesDivider: Int? {
+        guard let split = window?.contentViewController as? NSSplitViewController, let filesItem,
+              let index = split.splitViewItems.firstIndex(of: filesItem), index > 0 else { return nil }
+        return index - 1
     }
 
     /// Where Files is on the desk (nil: it's hidden).
@@ -567,9 +650,11 @@ final class MainWindowController: NSWindowController {
 
     /// Files takes this much of the desk (as far as the panes can give it).
     private func setFilesShare(_ share: CGFloat) {
-        guard isFilesShown, let splitView, let detail, splitView.arrangedSubviews.count > 2 else { return }
-        let desk = splitView.bounds.width - splitView.convert(detail.view.bounds, from: detail.view).minX
-        splitView.setPosition(splitView.bounds.width - desk * share, ofDividerAt: splitView.arrangedSubviews.count - 2)
+        guard isFilesShown, let splitView, let detail, let divider = filesDivider else { return }
+        let tray = isFolderSettingsShown ? folderSettings?.view : nil
+        let end = tray.map { splitView.convert($0.bounds, from: $0).minX } ?? splitView.bounds.width
+        let desk = end - splitView.convert(detail.view.bounds, from: detail.view).minX
+        splitView.setPosition(end - desk * share, ofDividerAt: divider)
     }
 
     /// View ▸ File Tree / Diff Column: that column of the Files sidebar,
@@ -595,7 +680,8 @@ final class MainWindowController: NSWindowController {
         guard isFilesShown, let files = filesPane?.view, files.frame.width < width - 0.5,
               let split = window?.contentViewController as? NSSplitViewController else { return }
         let view = split.splitView
-        view.setPosition(view.bounds.width - width - view.dividerThickness, ofDividerAt: split.splitViewItems.count - 2)
+        guard let divider = filesDivider else { return }
+        view.setPosition(files.convert(files.bounds, to: view).maxX - width - view.dividerThickness, ofDividerAt: divider)
         fitFilesInWindow()
     }
 
@@ -668,9 +754,9 @@ final class MainWindowController: NSWindowController {
     }
 
 
-    /// ⌘, — open the per-root settings inspector sheet (all settings live there).
+    /// ⌘, — Sandshell Settings (the app's; this folder's are its Folder Settings, ⇧⌘,).
     func showSettings() {
-        sidebar?.presentInspector()
+        SettingsWindowController.show(folder: workspace)
     }
 
     /// Cycle the selected session (`+1` next / `-1` previous) through the ones
@@ -758,15 +844,14 @@ final class MainWindowController: NSWindowController {
     /// starting); another window on the folder only shows it's open elsewhere.
     func isRunning(_ id: UUID) -> Bool { detail?.surfaces.isRunning(id) ?? false }
 
-    /// Whether `window` is this window or one opened for it — its Settings,
-    /// Search or Background Tasks window, or a sheet or popover on one —
+    /// Whether `window` is this window or one opened for it — its Search or
+    /// Background Tasks window, or a sheet or popover on one —
     /// so the app's menus act on this workspace while it is key.
     func owns(_ window: NSWindow) -> Bool {
         guard let main = self.window else { return false }
         var window = window
         while let parent = window.sheetParent ?? window.parent { window = parent }
         return window === main || window === searchWindow?.window || window === backgroundTasksPanel?.window
-            || window === SettingsWindowController.window(for: main)
     }
 
     var sidebarController: SidebarListController? { sidebar }
@@ -998,10 +1083,37 @@ class FileDropForwardingWebView: WKWebView {
     }
 }
 
+// MARK: - Edit ▸ Find (⌘F) in the open chat
+
+/// The window answers Find for whatever in it doesn't (the page's composer,
+/// the transcript, the sidebar, a canvas); the Files editor, a terminal and a
+/// subagent's window have their own.
+extension MainWindowController: NSMenuItemValidation {
+    override func performTextFinderAction(_ sender: Any?) {
+        paneTree?.chatToSearch?.performTextFinderAction(sender)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action != #selector(performTextFinderAction(_:)) || paneTree?.chatToSearch != nil
+    }
+}
+
+/// The sidebar search field's editor. A text view says it does Find even as a
+/// field's editor, where it can't, and ⌘F would end there: it passes it on.
+final class FindPassingFieldEditor: NSTextView {
+    override func responds(to selector: Selector!) -> Bool {
+        selector != #selector(performTextFinderAction(_:)) && super.responds(to: selector)
+    }
+}
+
 extension MainWindowController: NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmUnsavedFiles() }
 
     func windowDidBecomeKey(_ notification: Notification) { onBecomeKey?() }
+
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        (client as? NSView)?.superview is SidebarSearchField ? searchFieldEditor : nil
+    }
 
     /// Unsaved edits in the Files inspector: Save / Discard /
     /// Cancel for each (false = the person cancelled).

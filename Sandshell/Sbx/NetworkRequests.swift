@@ -26,7 +26,7 @@ struct NetworkRequest: Equatable, Identifiable, Sendable {
         var label: String
     }
 
-    /// `host:port`, without an HTTP method or path: what an Allow Everywhere rule names.
+    /// `host:port`, without an HTTP method or path: what a rule for it names.
     var destination: String {
         var text = target.trimmingCharacters(in: .whitespaces)
         if let space = text.firstIndex(of: " "), text[..<space].allSatisfy({ $0.isUppercase }) {
@@ -184,18 +184,118 @@ extension NetworkRequest {
     }
 }
 
-/// How a person answered a network request.
-enum NetworkAnswer: Equatable, Sendable {
-    /// This sandbox, this destination (sbx's `allow`).
+/// How a person answered a network request: allow or block, in the sandbox
+/// that asked or in all of them. Every place that asks offers these, in these words.
+enum NetworkAnswer: String, Codable, CaseIterable, Sendable {
+    /// The sandbox that asked, from now on (a `sbx policy deny network --sandbox` rule).
+    case block
+    /// The sandbox that asked, from now on (sbx's `allow`, which records a rule for it).
     case allow
-    /// Every sandbox on this Mac: a global `sbx policy allow network` rule,
-    /// then each sandbox's request for it answered `allow`.
-    case allowEverywhere
-    /// No sandbox, ever: a global `sbx policy deny network` rule, then each
-    /// sandbox's request for it dismissed (telemetry, ads).
+    /// The sandbox that asked, for `NetworkAllowance.duration`. sbx has no such
+    /// allow, and refuses a request before anyone is asked, so there's no
+    /// letting just that one through: Sandshell adds a rule and takes it back.
+    case allowForNow
+    /// Every sandbox on this Mac: a global `sbx policy deny network` rule (telemetry, ads).
     case blockEverywhere
-    /// Still blocked; sbx asks again on its next try (`dismiss`).
-    case dismiss
+    /// Every sandbox on this Mac: a global `sbx policy allow network` rule.
+    case allowEverywhere
+
+    /// Whether it's for every sandbox, not just the one that asked.
+    var isEverywhere: Bool { self == .allowEverywhere || self == .blockEverywhere }
+
+    /// The answer in full: "Block in “agate”", or "Block in This Sandbox" with no name.
+    func title(sandbox: String? = nil) -> String {
+        let here = sandbox.map { "“\($0)”" } ?? "This Sandbox"
+        return switch self {
+        case .block: "Block in \(here)"
+        case .allow: "Allow in \(here)"
+        case .allowForNow: "Allow in \(here) for 1 Hour"
+        case .blockEverywhere: "Block in All Sandboxes"
+        case .allowEverywhere: "Allow in All Sandboxes"
+        }
+    }
+
+    /// The answer beside its scope.
+    var verb: String {
+        switch self {
+        case .block, .blockEverywhere: "Block"
+        case .allow, .allowEverywhere: "Allow"
+        case .allowForNow: "Allow for 1 Hour"
+        }
+    }
+
+    /// What it does, for a tooltip.
+    func explanation(_ request: NetworkRequest) -> String {
+        switch self {
+        case .block: "“\(request.sandbox)” can’t reach \(request.destination), and doesn’t ask again"
+        case .allow: "“\(request.sandbox)” can reach \(request.destination) from now on"
+        case .allowForNow: "“\(request.sandbox)” can reach \(request.destination) for an hour, then has to ask again"
+        case .blockEverywhere: "No sandbox on this Mac can reach \(request.destination), and none asks again"
+        case .allowEverywhere: "Every sandbox on this Mac can reach \(request.destination) from now on"
+        }
+    }
+}
+
+extension NetworkRequest {
+    /// The answers it can be given, the sandbox's own first. Not allowing it
+    /// there when sbx won't (an organization's rule); and an hour only for a
+    /// whole host, since that's what its rule would open.
+    var answers: [NetworkAnswer] {
+        let wholeHost = target.trimmingCharacters(in: .whitespaces) == destination
+        return NetworkAnswer.allCases.filter { answer in
+            switch answer {
+            case .allow: offers("allow")
+            case .allowForNow: offers("allow") && wholeHost
+            case .block, .blockEverywhere, .allowEverywhere: true
+            }
+        }
+    }
+}
+
+/// A host a sandbox may reach for now: a rule of Sandshell's, to be taken back.
+struct NetworkAllowance: Codable, Equatable, Sendable {
+    var sandbox: String
+    /// `host:port`.
+    var destination: String
+    var until: Date
+
+    static let duration: TimeInterval = 60 * 60
+}
+
+/// The allowances still to take back, kept across launches so one always is
+/// (at the next launch, when Sandshell wasn't running at the time).
+struct NetworkAllowances {
+    var defaults: UserDefaults = .standard
+    private static let key = "networkAllowances"
+
+    var all: [NetworkAllowance] {
+        defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([NetworkAllowance].self, from: $0) } ?? []
+    }
+
+    func expired(at now: Date = .now) -> [NetworkAllowance] { all.filter { $0.until <= now } }
+
+    /// The hosts `sandbox` may reach only for now.
+    func destinations(in sandbox: String) -> Set<String> {
+        Set(all.filter { $0.sandbox == sandbox }.map(\.destination))
+    }
+
+    /// Note one, in place of an earlier one for the same host.
+    func add(_ allowance: NetworkAllowance) {
+        save(all.filter { !($0.sandbox == allowance.sandbox && $0.destination == allowance.destination) } + [allowance])
+    }
+
+    /// Forget one; whether there was one.
+    @discardableResult
+    func remove(sandbox: String, destination: String) -> Bool {
+        let before = all
+        let left = before.filter { !($0.sandbox == sandbox && $0.destination == destination) }
+        if left.count != before.count { save(left) }
+        return left.count != before.count
+    }
+
+    private func save(_ allowances: [NetworkAllowance]) {
+        defaults.set(try? JSONEncoder().encode(allowances), forKey: Self.key)
+    }
 }
 
 /// Every sandbox's pending network requests on this Mac, for the chats in
@@ -226,6 +326,7 @@ final class NetworkRequests: ObservableObject {
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 let ok = await self?.refresh() ?? false
+                if ok { await self?.endAllowances() }
                 try? await Task.sleep(for: ok ? Self.interval : Self.failedInterval)
             }
         }
@@ -265,13 +366,16 @@ final class NetworkRequests: ObservableObject {
 
     func request(id: String) -> NetworkRequest? { pending.first { $0.id == id } }
 
-    /// The requests an answer settles: an everywhere answer, every sandbox's
-    /// for the same destination; else just this one.
+    /// The requests an answer settles: every one for the same destination, in
+    /// all sandboxes or the one that asked; sbx's `allow`, just this one.
     func settled(by answer: NetworkAnswer, for request: NetworkRequest) -> [NetworkRequest] {
         switch answer {
-        case .allow, .dismiss: [request]
-        case .allowEverywhere, .blockEverywhere:
-            [request] + pending.filter { $0.id != request.id && $0.destination == request.destination }
+        case .allow: [request]
+        case .block, .allowForNow, .allowEverywhere, .blockEverywhere:
+            [request] + pending.filter {
+                $0.id != request.id && $0.destination == request.destination
+                    && (answer.isEverywhere || $0.sandbox == request.sandbox)
+            }
         }
     }
 
@@ -284,12 +388,36 @@ final class NetworkRequests: ObservableObject {
         pending.removeAll { ids.contains($0.id) }
         for id in ids { NotificationManager.shared.withdrawNetworkRequest(id: id) }
         defer { answering.subtract(ids) }
+        let allowances = NetworkAllowances()
+        // Once a rule decides it, dismissing only takes the request off sbx's
+        // list (its `allow` would record a rule that lasts).
+        func dismissAll() async {
+            for each in settled { try? await SbxClient.shared.respondToNetworkRequest(each.id, option: "dismiss") }
+        }
         do {
             switch answer {
             case .allow:
                 try await SbxClient.shared.respondToNetworkRequest(request.id, option: "allow")
-            case .dismiss:
-                try await SbxClient.shared.respondToNetworkRequest(request.id, option: "dismiss")
+                allowances.remove(sandbox: request.sandbox, destination: request.destination)   // it lasts now
+            case .allowForNow:
+                // Noted first: a rule nobody remembers would last.
+                allowances.add(NetworkAllowance(sandbox: request.sandbox, destination: request.destination,
+                                                until: .now + NetworkAllowance.duration))
+                do {
+                    try await SbxClient.shared.allowNetwork(request.destination, sandbox: request.sandbox)
+                } catch {
+                    allowances.remove(sandbox: request.sandbox, destination: request.destination)
+                    throw error
+                }
+                await dismissAll()
+            case .block:
+                // sbx refuses a rule while the sandbox has the opposite one.
+                if allowances.destinations(in: request.sandbox).contains(request.destination),
+                   await SbxClient.shared.endNetworkAllowance(request.destination, sandbox: request.sandbox) {
+                    allowances.remove(sandbox: request.sandbox, destination: request.destination)
+                }
+                try await SbxClient.shared.denyNetwork(request.destination, sandbox: request.sandbox)
+                await dismissAll()
             case .allowEverywhere:
                 try await SbxClient.shared.allowNetwork(request.destination, sandbox: nil)
                 // The rule lets their next tries through; answering takes them off sbx's list.
@@ -298,7 +426,7 @@ final class NetworkRequests: ObservableObject {
                 }
             case .blockEverywhere:
                 try await SbxClient.shared.denyNetwork(request.destination, sandbox: nil)
-                for each in settled { try? await SbxClient.shared.respondToNetworkRequest(each.id, option: "dismiss") }
+                await dismissAll()
             }
             Log.info(.sbx, "network request \(request.target) from '\(request.sandbox)': \(answer)")
             await refresh()
@@ -308,6 +436,22 @@ final class NetworkRequests: ObservableObject {
             return error.localizedDescription
         }
     }
+
+    /// Take back the allowances whose time is up; one sbx won't take back now
+    /// is tried again a minute later.
+    private func endAllowances(now: Date = .now) async {
+        guard now >= nextEnding else { return }
+        let allowances = NetworkAllowances()
+        for each in allowances.expired(at: now) {
+            if await SbxClient.shared.endNetworkAllowance(each.destination, sandbox: each.sandbox) {
+                allowances.remove(sandbox: each.sandbox, destination: each.destination)
+                Log.info(.sbx, "the hour's allowance for \(each.destination) in '\(each.sandbox)' is over")
+            } else {
+                nextEnding = now + 60
+            }
+        }
+    }
+    private var nextEnding = Date.distantPast
 
     /// `answer`, telling the person if sbx wouldn't take it.
     func answerAndTell(_ request: NetworkRequest, _ answer: NetworkAnswer, in window: NSWindow? = nil) {

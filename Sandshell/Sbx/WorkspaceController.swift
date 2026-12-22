@@ -1724,7 +1724,7 @@ final class WorkspaceController: ObservableObject {
     /// Whether this folder's sandboxes get the Mac's Xcode; nil: not answered yet.
     var usesXcode: Bool? { config.usesXcode }
 
-    /// Settings ▸ Sandboxes, or the question's answer: from the next sandbox made or rebuilt.
+    /// Folder Settings ▸ Sandbox, or the question's answer: from the next sandbox made or rebuilt.
     func setUsesXcode(_ on: Bool) {
         guard on != config.usesXcode else { return }
         config.usesXcode = on
@@ -1758,7 +1758,7 @@ final class WorkspaceController: ObservableObject {
             let answer = await Alerts.choose(
                 "Let “\(name)” use this Mac’s Xcode?",
                 "Its agents can then build, test and run projects in Xcode. That happens on this Mac, outside the sandbox."
-                    + "\n\nThis is for every sandbox made or rebuilt for this folder. You can change it in Settings ▸ Sandboxes.",
+                    + "\n\nThis is for every sandbox made or rebuilt for this folder. You can change it in Folder Settings ▸ Sandbox.",
                 buttons: ["Allow Xcode", "Not Now", "Don’t Ask for This Folder"], style: .informational, in: nil)
             switch answer {
             case 0: self.setUsesXcode(true)
@@ -1816,7 +1816,7 @@ final class WorkspaceController: ObservableObject {
         let answer = await Alerts.choose(
             "Add \(list) to “\(name)”?",
             what + "\n\nIt’s built into the sandbox, and this folder’s other sandboxes get it too. "
-                + "You can turn it off in Settings ▸ Kits.",
+                + "You can turn it off in Folder Settings ▸ Kits.",
             buttons: ["Add \(list)", "Not Now", "Don’t Ask for This Folder"], style: .informational, in: nil)
         let refs = offers.map(\.ref)
         switch answer {

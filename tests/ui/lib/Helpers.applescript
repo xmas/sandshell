@@ -86,6 +86,17 @@ on axCloseSettings(windowTitle)
 	return my axCommand("close-settings", windowTitle, "")
 end axCloseSettings
 
+-- Open the workspace window's Folder Settings (as ⇧⌘, does), on a pane
+-- (general, accounts, sandbox, kits, terminal, folders).
+on axOpenFolderSettings(windowTitle, pane)
+	return my axCommand("open-folder-settings", windowTitle, pane)
+end axOpenFolderSettings
+
+-- Close the workspace window's Folder Settings.
+on axCloseFolderSettings(windowTitle)
+	return my axCommand("close-folder-settings", windowTitle, "")
+end axCloseFolderSettings
+
 on axWaitForSheet(windowTitle, timeoutSeconds)
 	set deadline to (current date) + timeoutSeconds
 	repeat

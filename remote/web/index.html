@@ -42,6 +42,8 @@
     </header>
     <div id="transcript" class="transcript" aria-live="polite"></div>
     <div id="cards"></div>
+    <!-- What you're working on in this chat (WorkingOn), a plain line each. -->
+    <ul id="working-on" class="working-on" aria-label="What you’re working on" hidden></ul>
     <form id="composer" class="composer" autocomplete="off">
       <!-- The pill: what you type, Send/Stop inside (ChatComposerView's look). -->
       <div class="composer-pill">
@@ -62,13 +64,18 @@
           </button>
         </div>
       </div>
-      <!-- Under it (ComposerBar): +, what's out of the ordinary, the chooser, the context ring. -->
+      <!-- Under it (ComposerBar): +, what's out of the ordinary, the approval mode, the model, the context ring. -->
       <div class="composer-bar">
         <button id="plus" class="bar-button plus" type="button" aria-label="Attach and more" title="Attach and more" aria-haspopup="menu">
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
         <span id="place" class="place" hidden></span>
         <span id="status" class="status" role="status"></span>
+        <!-- How much it asks first: Auto, Ask, Plan… (what the agent offers). -->
+        <button id="mode" class="bar-button chooser" type="button" aria-haspopup="menu" hidden>
+          <span id="mode-title"></span>
+          <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
         <button id="chooser" class="bar-button chooser" type="button" aria-haspopup="menu" hidden>
           <span id="chooser-title"></span>
           <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>

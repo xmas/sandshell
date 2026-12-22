@@ -367,7 +367,7 @@ final class HoverChip: NSView {
 
 /// The plain text controls under the composer's pill. Left: `+` (attach a
 /// file, or mention one with `@`) and MCP with its server count. Right: the
-/// model, the effort, the approval mode, and the readout that opens Session
+/// approval mode, the model and effort, and the readout that opens Session
 /// details. In a narrow pane the least needed give way first.
 @MainActor
 final class ComposerBar: NSView {
@@ -387,9 +387,11 @@ final class ComposerBar: NSView {
             apply()
         }
     }
-    /// The one chooser: "Opus 5.5 · High" — model, effort and approvals in one menu.
+    /// How much the agent asks first ("Auto", "Plan"): always in sight, its menu the modes.
+    let modeButton = NSButton()
+    /// The model chooser: "Opus 5.5 · High" — model and effort in one menu.
     let chooserButton = NSButton()
-    /// Where the choices live (and their titles): the chooser's menu is built from them.
+    /// Where the choices live (and their titles): the two menus are built from them.
     let claude = ClaudeChoosers(font: .role(.body))
     let modelPopup = ChoicePopUp(tip: "Model", font: .role(.body))
     let modePopup = ChoicePopUp(tip: "Approval mode", font: .role(.body))
@@ -400,6 +402,7 @@ final class ComposerBar: NSView {
     private let stack = NSStackView()
     private lazy var attachChip = HoverChip(attachButton)
     private lazy var mcpChip = HoverChip(mcpButton)
+    private lazy var modeChip = HoverChip(modeButton, inset: 2)
     private lazy var chooserChip = HoverChip(chooserButton, inset: 2)
     private lazy var readoutChip = HoverChip(readoutButton)
     private var mcpFailing = false
@@ -455,20 +458,23 @@ final class ComposerBar: NSView {
         placeLabel.setAccessibilityIdentifier("chat-place")
         placeLabel.isHidden = true
 
-        chooserButton.isBordered = false
-        chooserButton.imagePosition = .imageTrailing
-        chooserButton.imageHugsTitle = true
-        chooserButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.role(.meta, weight: .semibold))
-        chooserButton.contentTintColor = .secondaryLabelColor
-        chooserButton.target = self
-        chooserButton.action = #selector(chooserClicked)
-        chooserButton.setAccessibilityIdentifier("chat-model")
-        chooserButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for (button, action, id) in [(modeButton, #selector(modeClicked), "chat-mode"),
+                                     (chooserButton, #selector(chooserClicked), "chat-model")] {
+            button.isBordered = false
+            button.imagePosition = .imageTrailing
+            button.imageHugsTitle = true
+            button.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.role(.meta, weight: .semibold))
+            button.contentTintColor = .secondaryLabelColor
+            button.target = self
+            button.action = action
+            button.setAccessibilityIdentifier(id)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         claude.modelButton.setAccessibilityIdentifier("chat-model-choices")
         claude.effortButton.setAccessibilityIdentifier("chat-effort")
         modelPopup.setAccessibilityIdentifier("chat-model-choices")
-        modePopup.setAccessibilityIdentifier("chat-mode")
+        modePopup.setAccessibilityIdentifier("chat-mode-choices")
 
         readoutButton.isBordered = false
         readoutButton.imagePosition = .imageOnly
@@ -480,7 +486,7 @@ final class ComposerBar: NSView {
         stack.spacing = 2
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.setViews([attachChip, mcpChip, placeLabel, statusLabel, chooserChip, readoutChip], in: .leading)
+        stack.setViews([attachChip, mcpChip, placeLabel, statusLabel, modeChip, chooserChip, readoutChip], in: .leading)
         stack.setCustomSpacing(8, after: mcpChip)
         stack.setCustomSpacing(8, after: placeLabel)
         stack.setCustomSpacing(8, after: statusLabel)
@@ -520,15 +526,17 @@ final class ComposerBar: NSView {
 
     // MARK: The chooser
 
-    /// The chooser's title: the model, and the effort (Claude) or the
-    /// approval mode (other agents) — just the model in a narrow pane.
+    /// The approval mode's name (empty: the agent has none).
+    var modeTitle: String { pieces.mode && !modePopup.choices.isEmpty ? modelTitle(of: modePopup) : "" }
+
+    /// The chooser's title: the model, and Claude's effort — just the model
+    /// in a narrow pane.
     var chooserTitle: String {
         var parts: [String] = []
         if pieces.claudeChoosers {
             parts = [claude.modelTitle, claude.effortTitle]
         } else {
             if pieces.agentModel, !modelPopup.choices.isEmpty { parts.append(modelTitle(of: modelPopup)) }
-            if pieces.mode, !modePopup.choices.isEmpty { parts.append(modelTitle(of: modePopup)) }
         }
         parts = parts.filter { !$0.isEmpty }
         return (compact ? Array(parts.prefix(1)) : parts).joined(separator: " · ")
@@ -540,13 +548,15 @@ final class ComposerBar: NSView {
 
     /// A model, effort or mode was shown (or the pieces changed): the chooser's title follows.
     func choicesChanged() {
-        let title = chooserTitle
-        chooserButton.attributedTitle = NSAttributedString(string: title + " ", attributes: [
-            .font: NSFont.role(.body), .foregroundColor: NSColor.labelColor])
-        let mode = pieces.mode && !modePopup.choices.isEmpty ? modelTitle(of: modePopup) : nil
-        chooserButton.toolTip = [pieces.claudeChoosers ? "Model: \(claude.modelTitle)" : nil,
-                                 pieces.claudeChoosers ? "Effort: \(claude.effortTitle)" : nil,
-                                 mode.map { "Approvals: \($0)" }].compactMap { $0 }.joined(separator: "\n")
+        let title = chooserTitle, mode = modeTitle
+        for (button, title) in [(modeButton, mode), (chooserButton, title)] {
+            button.attributedTitle = NSAttributedString(string: title + " ", attributes: [
+                .font: NSFont.role(.body), .foregroundColor: NSColor.labelColor])
+        }
+        modeButton.toolTip = "Approvals: \(mode)"
+        modeButton.setAccessibilityLabel("Approvals: \(mode)")
+        chooserButton.toolTip = pieces.claudeChoosers ? "Model: \(claude.modelTitle)\nEffort: \(claude.effortTitle)"
+            : "Model: \(title)"
         chooserButton.setAccessibilityLabel("Model and options: \(title)")
         apply()
         needsLayout = true
@@ -572,7 +582,7 @@ final class ComposerBar: NSView {
         return items
     }
 
-    /// Account, model, effort and approvals in one menu, each its own section.
+    /// Account, model and effort in one menu, each its own section.
     func chooserMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -589,8 +599,20 @@ final class ComposerBar: NSView {
         } else if pieces.agentModel {
             section("Model", modelPopup.menuItems())
         }
-        if pieces.mode { section("Approvals", modePopup.menuItems()) }
         return menu
+    }
+
+    /// The approval modes the agent offers, the current one checked.
+    func modeMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(.sectionHeader(title: "Approvals"))
+        modePopup.menuItems().forEach(menu.addItem)
+        return menu
+    }
+
+    @objc private func modeClicked() {
+        modeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: modeButton.bounds.height + 4), in: modeButton)
     }
 
     @objc private func chooserClicked() {
@@ -644,6 +666,7 @@ final class ComposerBar: NSView {
         func show(_ chip: NSView, _ on: Bool) { if chip.isHidden == on { chip.isHidden = !on } }
         show(mcpChip, pieces.mcp && mcpFailing)
         show(placeLabel, place != nil && !compact)
+        show(modeChip, !modeTitle.isEmpty)
         show(chooserChip, !chooserTitle.isEmpty)
         show(readoutChip, pieces.readout && (pieces.readoutOpensDetails || contextFraction != nil || !readoutText.isEmpty))
         readoutChip.isInteractive = pieces.readoutOpensDetails
@@ -671,6 +694,7 @@ final class ComposerBar: NSView {
     }
     /// The chooser's menu: its section headers and items ("" for a separator).
     var debugChooserMenu: [String] { chooserMenu().items.map { $0.isSeparatorItem ? "" : $0.title } }
+    var debugModeMenu: [String] { modeMenu().items.map(\.title) }
     #endif
 }
 

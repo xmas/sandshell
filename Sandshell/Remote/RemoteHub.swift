@@ -402,9 +402,84 @@ final class RemoteHub: ObservableObject {
         try Self.answerQuestion(chat(id), question: question, answer: answer)
     }
 
-    static func answerQuestion(_ chat: ChatSession, question: String, answer: AgentQuestion.Answer) throws(CommandError) {
+    /// `onMac`: from Sandshell's own window; a device has opened a sign-in link itself.
+    static func answerQuestion(_ chat: ChatSession, question: String, answer: AgentQuestion.Answer,
+                               onMac: Bool = false) throws(CommandError) {
         guard let q = chat.question, q.id == question else { throw .stale }
-        chat.answerQuestion(q, answer)
+        chat.answerQuestion(q, answer, opensLink: onMac)
+    }
+
+    /// Whether this folder's agents may use browsers. A device can say not now;
+    /// a yes lasts, and lets agents act as you on sites, so it's the Mac's.
+    static func answerBrowser(_ chat: ChatSession, allow: Bool, onMac: Bool) throws(CommandError) {
+        guard chat.browserAsk != nil, let answer = chat.onBrowserAnswer else { throw .stale }
+        guard onMac || !allow else { throw .invalid("Allow browsers from Sandshell on the Mac") }
+        answer(allow)
+    }
+
+    /// A host the chat's own sandbox waits for. For that sandbox a device may
+    /// answer; a rule for every sandbox is the Mac's to make.
+    static func answerNetwork(_ chat: ChatSession, request id: String, answer: String, onMac: Bool) throws(CommandError) {
+        guard let request = chat.networkRequests.first(where: { $0.id == id }), let respond = chat.onNetworkAnswer else {
+            throw .stale
+        }
+        guard let answer = NetworkAnswer(rawValue: answer), request.answers.contains(answer) else { throw .invalid("No such answer") }
+        guard onMac || !answer.isEverywhere else { throw .invalid("Answer for all sandboxes from Sandshell on the Mac") }
+        respond(request, answer)
+    }
+
+    /// The message Claude refused the sign-in for, once more; its text back
+    /// instead when it had files (they aren't kept).
+    static func sendAgain(_ chat: ChatSession) throws(CommandError) -> RemoteWire.Unqueued {
+        guard chat.signInHelp != nil else { throw .stale }
+        return RemoteWire.Unqueued(text: chat.sendLastAgain())
+    }
+
+    static func reconnect(_ chat: ChatSession) throws(CommandError) {
+        guard chat.needsReconnect, let reconnect = chat.onReconnect else { throw .stale }
+        guard reconnect() else { throw .invalid("Open this chat in Sandshell on the Mac to reconnect it") }
+    }
+
+    /// Take a waiting message out: dropped, or (`editing`) back to the page.
+    /// What it had attached goes with it: pictures to a device, all of it to
+    /// the window (`unmentioned`, which holds it there).
+    static func unqueue(_ chat: ChatSession, id: String, editing: Bool, onMac: Bool) throws(CommandError) -> RemoteWire.Unqueued {
+        guard let prompt = chat.queue.items.first(where: { $0.id.uuidString == id }) else {
+            throw .invalid("That message has already gone")
+        }
+        guard editing else {
+            chat.unqueue(prompt.id)
+            return RemoteWire.Unqueued()
+        }
+        let rest = unmentioned(prompt, in: chat)
+        var images: [RemoteWire.Unqueued.Image] = []
+        if !onMac {
+            for attachment in rest {
+                guard case .image(let data, let type, let name) = attachment.kind else {
+                    throw .invalid("It has files from the Mac with it: edit it in Sandshell there")
+                }
+                images.append(.init(name: name, mimeType: type, data: data.base64EncodedString()))
+            }
+        }
+        chat.unqueue(prompt.id)
+        return RemoteWire.Unqueued(text: prompt.text, files: prompt.attachments.compactMap { mention($0, by: prompt, in: chat) },
+                                   images: images.isEmpty ? nil : images)
+    }
+
+    /// What a queued message has attached beyond the files its text mentions.
+    static func unmentioned(_ prompt: QueuedPrompt, in chat: ChatSession) -> [ChatAttachment] {
+        prompt.attachments.filter { mention($0, by: prompt, in: chat) == nil }
+    }
+
+    /// The path in the chat's folder a message mentions this file by (`mentioned`'s other way round).
+    private static func mention(_ attachment: ChatAttachment, by prompt: QueuedPrompt, in chat: ChatSession) -> String? {
+        guard case .file(let url) = attachment.kind else { return nil }
+        let folder = URL(filePath: chat.workdir, directoryHint: .isDirectory).standardizedFileURL.path(percentEncoded: false)
+        let base = folder.hasSuffix("/") ? folder : folder + "/"
+        let path = url.standardizedFileURL.path(percentEncoded: false)
+        guard path.hasPrefix(base) else { return nil }
+        let relative = String(path.dropFirst(base.count))
+        return prompt.text.contains("@" + relative) ? relative : nil
     }
 
     func setMode(_ id: UUID, mode: String) throws(CommandError) {

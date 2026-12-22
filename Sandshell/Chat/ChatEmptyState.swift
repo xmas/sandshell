@@ -286,7 +286,7 @@ struct ChatStartDetailsView: View {
             HStack(spacing: 8) {
                 Image(systemName: failed ? "exclamationmark.triangle.fill" : "hourglass")
                     .foregroundStyle(failed ? Color.red : Color.orange)
-                Text(failed ? "\(session.title) didn’t start" : "\(session.title) is taking a while to start")
+                Text(session.startTitle)
                     .font(.role(.bodyEmphasis))
                 Spacer()
                 Button(copied ? "Copied" : "Copy Details") {

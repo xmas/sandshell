@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import Testing
 import WebKit
@@ -14,7 +15,8 @@ fileprivate enum Wire {
 
     static func status(_ phase: RemoteWire.Phase = .ready, queued: Int = 0) -> RemoteWire.Status {
         RemoteWire.Status(phase: phase, closedReason: nil, permission: nil, question: nil, modes: [],
-                          currentMode: nil, usage: nil, queued: queued)
+                          currentMode: nil, usage: nil,
+                          queue: (0..<queued).map { .init(id: "q\($0)", text: "later", files: []) })
     }
 
     static func patch(_ old: [RemoteWire.Item], _ new: [RemoteWire.Item],
@@ -421,6 +423,66 @@ struct RemoteSendTests {
         let reply = RemoteRoutes.command("send", body: Data(#"{"text": "& ls"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }
         #expect(reply.status == 400)
         #expect(chat.items.isEmpty, "nothing ran")
+    }
+
+    /// A device answers for the chat's own sandbox; what outlasts the chat — a
+    /// browser for the folder's agents, a host for every sandbox — is the Mac's.
+    @Test func aDeviceAnswersForItsChatOnly() throws {
+        let chat = try chat()
+        defer { chat.close() }
+        func post(_ name: String, _ json: String, onMac: Bool = false) -> Int {
+            RemoteRoutes.command(name, body: Data(json.utf8), onMac: onMac) { () throws(RemoteHub.CommandError) in chat }.status
+        }
+        #expect(post("browser", #"{"allow": false}"#) == 409, "nobody asked")
+        #expect(post("reconnect", "{}") == 409 && post("sendAgain", "{}") == 409)
+        var browser: [Bool] = [], network: [NetworkAnswer] = []
+        chat.onBrowserAnswer = { browser.append($0) }
+        chat.onNetworkAnswer = { network.append($1) }
+        chat.watchBrowserQuestion(Just("Code").eraseToAnyPublisher())
+        chat.watchNetworkRequests(Just([NetworkRequest(id: "n1", sandbox: "agate", target: "a.com:443", detail: "", options: [])]).eraseToAnyPublisher())
+        #expect(post("browser", #"{"allow": true}"#) == 400 && browser.isEmpty)
+        #expect(post("browser", #"{"allow": false}"#) == 200 && browser == [false])
+        #expect(post("browser", #"{"allow": true}"#, onMac: true) == 200 && browser == [false, true])
+        #expect(post("network", #"{"request": "n1", "answer": "allowEverywhere"}"#) == 400)
+        #expect(post("network", #"{"request": "n1", "answer": "blockEverywhere"}"#) == 400)
+        #expect(post("network", #"{"request": "other", "answer": "allow"}"#) == 409, "another sandbox's isn't this chat's")
+        #expect(network.isEmpty)
+        #expect(post("network", #"{"request": "n1", "answer": "allow"}"#) == 200 && network == [.allow])
+        #expect(post("network", #"{"request": "n1", "answer": "allowForNow"}"#) == 200)
+        #expect(post("network", #"{"request": "n1", "answer": "block"}"#) == 200)
+        #expect(post("network", #"{"request": "n1", "answer": "allowEverywhere"}"#, onMac: true) == 200)
+        #expect(network == [.allow, .allowForNow, .block, .allowEverywhere])
+    }
+
+    /// A queued message edited from a device comes back whole, or stays queued.
+    @Test func aQueuedMessageComesBackWithWhatItHad() throws {
+        let chat = try chat()
+        defer { chat.close() }
+        func edit(_ i: Int) -> HTTPServer.Response {
+            let body = Data(#"{"id": "\#(chat.queue.items[i].id.uuidString)", "edit": true}"#.utf8)
+            return RemoteRoutes.command("unqueue", body: body) { () throws(RemoteHub.CommandError) in chat }
+        }
+        let mentioned = ChatAttachment(kind: .file(URL(filePath: chat.workdir).appending(path: "docs/a.md")))
+        chat.debugQueue("read @docs/a.md", attachments: [mentioned, ChatAttachment(kind: .image(data: Data("p".utf8), mimeType: "image/png", name: "p.png"))])
+        chat.debugQueue("and this", attachments: [ChatAttachment(kind: .file(URL(filePath: "/nonexistent/mac.pdf")))])
+        #expect(RemoteWire.Status(chat).queue.map(\.files) == [["a.md", "p.png"], ["mac.pdf"]])
+        #expect(edit(1).status == 400, "a device can't hold the Mac's files")
+        #expect(chat.queue.items.count == 2, "so it stays")
+        let back = try JSONDecoder().decode(RemoteWire.Unqueued.self, from: edit(0).body)
+        #expect(back.text == "read @docs/a.md" && back.files == ["docs/a.md"])
+        #expect(back.images == [.init(name: "p.png", mimeType: "image/png", data: Data("p".utf8).base64EncodedString())])
+        #expect(chat.queue.items.map(\.text) == ["and this"])
+    }
+
+    /// A start that failed says how far it got; one that's going, nothing yet.
+    @Test func aFailedStartIsOnTheWire() {
+        let chat = ChatSession(title: "Claude", containerName: "agate", workdir: "/nonexistent/work", home: "/nonexistent/home")
+        #expect(RemoteWire.Status(chat).start == nil)
+        chat.debugFailStart("no such sandbox")
+        let start = RemoteWire.Status(chat).start
+        #expect(start?.failed == true && start?.title == "Claude didn’t start")
+        #expect(start?.steps.last?.detail == "no such sandbox" && start?.steps.last?.isError == true)
+        #expect(start?.details.contains("no such sandbox") == true)
     }
 
     /// `@` mentions from a page go as files only from inside the chat's folder.

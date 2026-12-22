@@ -150,7 +150,7 @@ final class ItemsTranscript: ObservableObject, ChatFeedSource {
     let feedID = UUID()
     var feedStatus: RemoteWire.Status {
         RemoteWire.Status(phase: .ready, closedReason: nil, permission: nil, question: nil, modes: [],
-                          currentMode: nil, usage: nil, queued: 0)
+                          currentMode: nil, usage: nil)
     }
     var isReplaying: Bool { false }
     var willChange: ObservableObjectPublisher { objectWillChange }

@@ -620,6 +620,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// File ▸ Add Account…: another Claude account, or the other place, in the active folder.
     @MainActor @objc func addSection(_ sender: Any?) { activeController?.addSection() }
 
+    /// ⇧⌘, — File ▸ Folder Settings…: the front folder's settings, in a tray beside its desk.
+    @MainActor @objc func toggleFolderSettings(_ sender: Any?) { activeController?.toggleFolderSettings() }
+
     /// ⌘O / File ▸ Open… — the Open palette: folders opened before, or any
     /// folder by its path.
     @MainActor @objc func openWorkspaceBrowser(_ sender: Any?) { showOpenPalette() }
@@ -660,16 +663,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The palette's Choose a Folder…: the Open panel, then that folder as from the palette.
     @MainActor private func chooseFolderToOpen() {
+        guard let url = pickFolder(message: "Choose the folder you want to work in.", prompt: "Open") else { return }
+        openFromPalette(url, .open)
+    }
+
+    @MainActor private func pickFolder(message: String, prompt: String) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Open"
-        panel.message = "Choose the folder you want to work in."
+        panel.prompt = prompt
+        panel.message = message
         NSApp.activate()
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        openFromPalette(url, .open)
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     /// Whether `controller`'s window is up, on screen or minimized. Another
@@ -706,6 +713,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let welcome = welcomeWindow, isUp(welcome) { return welcome.present() }
         let wc = WelcomeWindowController(
             onStartChatting: { [weak self] in self?.startChatting() },
+            onChatInFolder: { [weak self] in self?.startChattingInFolder() ?? false },
             onSetUpSandboxes: { [weak self] in self?.setUpSandboxes() })
         welcomeWindow = wc
         wc.present()
@@ -717,6 +725,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor private func startChatting(draft: String = "") {
         guard let window = openChats() else { return }
         if draft.isEmpty { window.newChat() } else { window.newChat(draft: draft, urls: [], send: false) }
+    }
+
+    /// The Welcome's In a Folder…: a folder you pick, a chat started in it on
+    /// this Mac. False if none was picked.
+    @MainActor private func startChattingInFolder() -> Bool {
+        guard let url = pickFolder(message: "Choose the folder to chat in. Claude runs on this Mac, and asks before it changes anything.",
+                                   prompt: "Start Chatting") else { return false }
+        if !RootFolderStore.isKnown(url.path(percentEncoded: false)) {
+            createWorkspace(url, profile: RootProfile.makeDefault(path: SetupWizardView.plainPath(url)),
+                            policy: .makeDefault(home: URL.homeDirectory),
+                            kits: KitStore.defaultRefs, makeDefault: false, runner: .mac)
+        }
+        guard let window = openWorkspace(url), let workspace = window.workspaceController else { return false }
+        window.newChat(draft: "", urls: [], send: false, place: workspace.place(in: .mac))
+        return true
     }
 
     /// Window ▸ Chats: the window of chats not tied to a folder you opened
@@ -819,6 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     switch chars {
                     case "q": NSApp.terminate(nil); return true
                     case ",": app.openSettings(nil); return true
+                    case "<" where shift: app.toggleFolderSettings(nil); return true
                     case "n" where opt: app.openFolder(nil); return true
                     case "n" where ctrl: app.newChat(nil); return true
                     case "n" where shift: app.duplicateWindow(nil); return true
@@ -877,12 +901,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// ⌘, — open the Settings window (for the front folder; with no window
-    /// open, the most recent folder's).
+    /// ⌘, — Sandshell Settings: the app's, whatever folder is in front (or none).
     @MainActor @objc func openSettings(_ sender: Any?) {
-        if let controller = activeController ?? windows.first { return controller.showSettings() }
-        showMainWindow(nil)
-        activeController?.showSettings()
+        SettingsWindowController.show(folder: (activeController ?? windows.first)?.workspaceController)
     }
 
     /// New Claude chat seeded with text/files in the front workspace (Services,
@@ -1286,6 +1307,9 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(makeChatTextSmaller(_:)): return ChatTextZoom.canZoomOut
         case #selector(makeChatTextActualSize(_:)): return !ChatTextZoom.isActualSize
         case #selector(addSection(_:)):
+            return controller != nil
+        case #selector(toggleFolderSettings(_:)):
+            item.title = controller?.isFolderSettingsShown == true ? "Hide Folder Settings" : "Folder Settings…"
             return controller != nil
         case #selector(toggleFiles(_:)):
             item.title = controller?.isFilesShown == true ? "Hide Files" : "Show Files"

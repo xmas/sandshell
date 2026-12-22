@@ -58,6 +58,10 @@ final class ChatWebTranscript: NSView {
     var onRunCommand: ((_ command: String) -> Void)? { didSet { sendConfig() } }
     /// "Attach Files…" in the page's +: an Open panel (its picks come to `attach`).
     var onAttachFiles: (() -> Void)?
+    /// Sign In… on the page's sign-in card.
+    var onSignIn: (() -> Void)?
+    /// Network Requests… on its network card: the rest of them.
+    var onShowNetworkRequests: (() -> Void)?
     /// Maps files to paths the agent can read (`ChatSessionView.resolveFileURLs`).
     var resolveFileURLs: (([URL]) -> [URL])?
     /// Files and pictures the window attached (dropped, pasted, chosen), held
@@ -227,6 +231,10 @@ final class ChatWebTranscript: NSView {
         let canRunOnMac: Bool
         /// Any file can be attached (the Mac holds it: `attach`), not only pictures.
         let canAttachFiles: Bool
+        /// What only the Mac's own window does is offered: Sign In…, Show Log,
+        /// Network Requests…, and answers that outlast the chat (a browser for
+        /// the folder's agents, a host for every sandbox).
+        let canUseMac: Bool
         /// Send's fill and ink (`#RRGGBB`), the folder's sidebar color; nil: the page's ink.
         let sendFill: String?
         let sendInk: String?
@@ -247,7 +255,8 @@ final class ChatWebTranscript: NSView {
         send("config", Config(canFork: onFork != nil, canUndo: onUndo != nil, canRun: onRunCommand != nil,
                               artboards: artboardStrip.map { "#" + $0.color.hexString },
                               replyFont: Self.cssFamily(ChatFonts.reply), messageFont: Self.cssFamily(ChatFonts.message),
-                              sizes: .app, canRunOnMac: wholeChat, canAttachFiles: wholeChat, sendFill: sendAccent?.fill, sendInk: sendAccent?.ink))
+                              sizes: .app, canRunOnMac: wholeChat, canAttachFiles: wholeChat, canUseMac: wholeChat,
+                              sendFill: sendAccent?.fill, sendInk: sendAccent?.ink))
     }
 
     /// A Settings font family as CSS.
@@ -310,19 +319,39 @@ final class ChatWebTranscript: NSView {
 
     // MARK: Find, print
 
-    /// ⌘F / ⌘G / ⇧⌘G (the composer passes them on): the page's find bar.
+    /// Edit ▸ Find from anywhere in the page (a subagent's window has only this).
+    override func performTextFinderAction(_ sender: Any?) { performFind(sender) }
+
+    /// ⌘F / ⌘G / ⇧⌘G / ⌘E, wherever the keyboard is in the window
+    /// (`MainWindowController.performTextFinderAction`): the page's find bar.
     func performFind(_ sender: Any?) {
         let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSControl)?.tag ?? NSTextFinder.Action.showFindInterface.rawValue
         let action = switch NSTextFinder.Action(rawValue: tag) {
         case .nextMatch?: "next"
         case .previousMatch?: "previous"
         case .hideFindInterface?: "hide"
+        case .setSearchString?: "selection"
         default: "show"
         }
-        if action == "show" { window?.makeFirstResponder(webView) }
-        // Finding searches the whole chat: its earlier messages too.
-        if action == "show", !showsEarlier { showEarlier() }
+        if action == "show", let window, window.firstResponder !== webView {
+            keyboardBeforeFind = window.firstResponder
+            window.makeFirstResponder(webView)
+        }
         webView.evaluateJavaScript("window.sandshellFind?.(\"\(action)\")", completionHandler: nil)
+    }
+
+    /// What had the keyboard when ⌘F took it for the find bar (nil: the page).
+    private weak var keyboardBeforeFind: NSResponder?
+
+    /// The find bar closed: the keyboard goes back, unless it's moved on since.
+    private func findDone() {
+        defer { keyboardBeforeFind = nil }
+        guard let window, window.firstResponder === webView else { return }
+        // A field being edited holds the window's shared editor: the field, then.
+        let before = (keyboardBeforeFind as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate as? NSView : $0 }
+            ?? keyboardBeforeFind as? NSView
+        guard let before, before.window === window, !before.isHiddenOrHasHiddenAncestor else { return }
+        window.makeFirstResponder(before)
     }
 
     /// File ▸ Print: the whole transcript, paginated.
@@ -360,6 +389,7 @@ final class ChatWebTranscript: NSView {
         // It missed a patch, or one didn't apply: everything again.
         case "resync": sendState()
         case "showEarlier": showEarlier()
+        case "findDone": findDone()
         case "fileLinks":
             guard let workdir, let text = body["text"] as? String else { return ok(["links": [FileLinks.Link]()]) }
             let code = body["code"] as? [String] ?? []
@@ -388,6 +418,9 @@ final class ChatWebTranscript: NSView {
             pasteboard.setString(text, forType: .string)
             onRunCommand?(text)
         case "attachFiles": if wholeChat { onAttachFiles?() }
+        case "signIn": if wholeChat { onSignIn?() }
+        case "showLog": if wholeChat { NSApp.sendAction(#selector(AppDelegate.showSandshellLog(_:)), to: nil, from: nil) }
+        case "showNetworkRequests": if wholeChat { onShowNetworkRequests?() }
         case "pasteFiles": if wholeChat { attach(ComposerTextView.attachments(from: pasteboard)) }
         case "detach":
             held.removeAll { $0.id == body["id"] as? String }
@@ -432,8 +465,15 @@ final class ChatWebTranscript: NSView {
             // Its message takes what the window attached (put back if it didn't go).
             let ids = name == "send" ? body["held"] as? [String] ?? [] : []
             let taken = held.filter { ids.contains($0.id) }
+            // One taken off the queue to edit: what it had attached is held here again.
+            let editing = name == "unqueue" && body["edit"] as? Bool == true
+                ? chat.queue.items.first { $0.id.uuidString == body["id"] as? String } : nil
             let response = RemoteRoutes.command(name, body: data, sends: sends, onMac: true,
                                                 attached: taken.map(\.attachment)) { chat }
+            if let editing, response.status == 200 {
+                held += RemoteHub.unmentioned(editing, in: chat).map { Held(id: UUID().uuidString, attachment: $0) }
+                sendHeld()
+            }
             if !ids.isEmpty {
                 if response.status == 200 { held.removeAll { ids.contains($0.id) } }
                 sendHeld()

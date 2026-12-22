@@ -22,18 +22,16 @@ final class NotificationManager: NSObject {
     // MARK: Network requests
 
     private static let networkCategoryID = "network-request"
-    private static let networkAllow = "network-allow"
-    private static let networkEverywhere = "network-allow-everywhere"
-    private static let networkDismiss = "network-dismiss"
-    private static let networkBlock = "network-block-everywhere"
+    private static let networkActionPrefix = "network-"
 
-    /// A network request's answers, on its notification.
+    /// A network request's answers, on its notification (one it can't be given
+    /// opens the window: a category's are the same for every request).
     private static let networkCategory = UNNotificationCategory(
         identifier: networkCategoryID,
-        actions: [UNNotificationAction(identifier: networkAllow, title: "Allow", options: []),
-                  UNNotificationAction(identifier: networkEverywhere, title: "Allow Everywhere", options: []),
-                  UNNotificationAction(identifier: networkDismiss, title: "Don’t Allow", options: []),
-                  UNNotificationAction(identifier: networkBlock, title: "Block Everywhere", options: [.destructive])],
+        actions: [NetworkAnswer.allow, .allowForNow, .block, .allowEverywhere, .blockEverywhere].map {
+            UNNotificationAction(identifier: networkActionPrefix + $0.rawValue, title: $0.title(),
+                                 options: $0 == .blockEverywhere ? [.destructive] : [])
+        },
         intentIdentifiers: [], options: [])
 
     /// Called when a network request's notification is clicked (not one of its
@@ -64,13 +62,8 @@ final class NotificationManager: NSObject {
 
     /// A network request's notification answered or clicked.
     private func handleNetworkResponse(id: String, action: String) {
-        let answer: NetworkAnswer? = switch action {
-        case Self.networkAllow: .allow
-        case Self.networkEverywhere: .allowEverywhere
-        case Self.networkDismiss: .dismiss
-        case Self.networkBlock: .blockEverywhere
-        default: nil
-        }
+        let answer = action.hasPrefix(Self.networkActionPrefix)
+            ? NetworkAnswer(rawValue: String(action.dropFirst(Self.networkActionPrefix.count))) : nil
         guard let answer else {
             NSApp.activate()
             onNetworkRequestTap?(id)
@@ -81,6 +74,11 @@ final class NotificationManager: NSObject {
             // Gone meanwhile (answered elsewhere): nothing to do.
             if requests.request(id: id) == nil { await requests.refresh() }
             guard let request = requests.request(id: id) else { return }
+            guard request.answers.contains(answer) else {
+                NSApp.activate()
+                onNetworkRequestTap?(id)
+                return
+            }
             requests.answerAndTell(request, answer)
         }
     }

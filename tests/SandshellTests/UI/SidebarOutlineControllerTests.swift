@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Foundation
 import Testing
 @testable import Sandshell
@@ -559,10 +560,10 @@ struct SidebarAccountHeaderTests {
     }
 }
 
-/// The top band's two toggles.
+/// The top band's two toggles, and the folder's menu.
 @MainActor
 struct SidebarHeaderControlsTests {
-    @Test func filesHasAToggle() throws {
+    @Test func filesHasAToggleAndTheMenuHasFolderSettings() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "sidebar-header-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -580,6 +581,8 @@ struct SidebarHeaderControlsTests {
         sidebar.filesShown = true
         #expect(files.accessibilityLabel() == "Hide Files")
         #expect(files.frame.maxX <= sidebar.view.bounds.maxX && files.frame.minX > PaneStripView.trafficLightsWidth)
+        let menu = sidebar.debugWorkspaceMenu()
+        #expect(menu.items.count > 1 && menu.items[1].title == "Folder Settings…" && menu.items[1].action != nil)
     }
 }
 
@@ -611,6 +614,21 @@ struct DeskColorsTests {
         #expect(contrast(d.ink, d.side) >= 7 && contrast(d.ink, d.rail) >= 7)
         #expect(contrast(d.dim, d.side) >= 4.5)
         #expect(contrast(d.workInk, d.workBar) >= 4.5 && contrast(d.ink, d.workBar) >= 7)
+    }
+
+    @Test("A theme's sidebar is its own color, and text reads on it", arguments: SidebarTheme.all, [true, false])
+    func themes(_ theme: SidebarTheme, dark: Bool) {
+        let d = DeskColors(sidebarHex: theme.deep, dark: dark)
+        #expect(contrast(d.ink, d.side) >= 7 && contrast(d.ink, d.rail) >= 7 && contrast(d.dim, d.side) >= 4.5)
+        let picked = NSColor.hex(theme.deep).hslComponents, side = d.side.hslComponents
+        if dark, picked.saturation > 0.42 { #expect(abs(side.saturation - picked.saturation) < 0.02, "\(theme.name) isn't greyed") }
+    }
+
+    @Test func cosmicIsOrange() {
+        let side = DeskColors(sidebarHex: SidebarTheme.cosmic.deep, dark: true).side
+        #expect(side.hslComponents.saturation > 0.95 && side.hslComponents.lightness > 0.24)
+        // A muted pick stays the quiet background it was.
+        #expect(DeskColors(sidebarHex: "2B3550", dark: true).side.hslComponents.saturation < 0.31)
     }
 
     @Test func theColorFadesOutAcrossTheDesk() {

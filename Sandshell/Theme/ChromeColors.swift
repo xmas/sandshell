@@ -59,22 +59,23 @@ struct DeskColors: Equatable {
 
     init(sidebarHex: String, dark: Bool) {
         let (h, picked, lightness) = NSColor.hex(sidebarHex).hslComponents
-        // A grey stays grey; anything else is a tone, never a vivid wall of color.
+        // The pick's own color (a grey stays grey), as light as text on it allows.
         let grey = picked < 0.04
-        let s = grey ? picked : min(max(picked, 0.12), 0.42)
+        let s = grey ? picked : max(picked, 0.12)
         func c(_ saturation: CGFloat, _ l: CGFloat, _ alpha: CGFloat = 1) -> NSColor {
             .hsl(h, grey ? picked : min(saturation, 1), l, alpha)
         }
         isDark = dark
         if dark {
-            // A dark pick is used as it is; a brighter one comes down to a background.
-            let l = min(max(lightness, 0.13), 0.24)
-            rail = c(s, l * 0.68)
-            side = c(s, l)
-            end = c(0.07, 0.12)
+            // A dark pick is used as it is; a brighter one comes down until text
+            // reads on it, a muted one to a quiet background.
+            let vivid = max(0, (s - 0.42) / 0.58)
             ink = .hex("EEF1F7")
-            dim = c(0.18, 0.74)
-            faint = c(0.12, 0.56)
+            side = Self.bar(under: ink, from: min(max(lightness, 0.13), 0.24 + 0.16 * vivid), by: -0.005) { c(s, $0) }
+            rail = c(s, side.hslComponents.lightness * 0.68)
+            end = c(0.07, 0.12)
+            dim = Self.bar(under: side, from: 0.74, by: 0.01, contrast: 4.6) { c(0.18, $0) }
+            faint = Self.bar(under: side, from: 0.56, by: 0.01, contrast: 3) { c(0.12, $0) }
             selected = .white.withAlphaComponent(0.11)
             open = .white.withAlphaComponent(0.06)
             field = .black.withAlphaComponent(0.24)
@@ -88,11 +89,12 @@ struct DeskColors: Equatable {
             workEdge = c(0.45, 0.58, 0.6)
             glowOpacity = 0.36
         } else {
-            rail = c(s, 0.82)
-            side = c(s + 0.14, 0.89)
+            let soft = min(s, 0.8)
+            rail = c(soft, 0.82)
+            side = c(soft + 0.14, 0.89)
             end = .hex("FAFAFB")
             ink = c(0.30, 0.15)
-            dim = c(0.16, 0.38)
+            dim = Self.bar(under: side, from: 0.38, by: -0.01, contrast: 4.6) { c(0.16, $0) }
             faint = c(0.12, 0.50)
             selected = .white.withAlphaComponent(0.77)
             open = .white.withAlphaComponent(0.49)
@@ -109,10 +111,12 @@ struct DeskColors: Equatable {
         }
     }
 
-    /// A bar that text reads on: some hues (yellow, green) need a step or more.
-    private static func bar(under ink: NSColor, from lightness: CGFloat, by step: CGFloat, _ color: (CGFloat) -> NSColor) -> NSColor {
+    /// A color that `ink` reads on (or that reads on it, as text): some hues
+    /// (yellow, green) need a step or more.
+    private static func bar(under ink: NSColor, from lightness: CGFloat, by step: CGFloat, contrast: Double = 7.05,
+                            _ color: (CGFloat) -> NSColor) -> NSColor {
         var l = lightness
-        while color(l).contrast(with: ink) < 7.05, (0.05...0.97).contains(l + step) { l += step }
+        while color(l).contrast(with: ink) < contrast, (0.05...0.97).contains(l + step) { l += step }
         return color(l)
     }
 

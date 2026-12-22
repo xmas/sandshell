@@ -339,6 +339,22 @@ enum SbxCommand {
         return args
     }
 
+    /// `claude` options for one question answered from stdin and forgotten:
+    /// Sonnet, no tools, no settings, hooks or MCP servers, no transcript.
+    static func askOptions(_ instructions: String) -> [String] {
+        ["-p", "--model", "sonnet", "--tools", "", "--no-session-persistence", "--setting-sources", "",
+         "--strict-mcp-config", "--disable-slash-commands", "--system-prompt", instructions]
+    }
+
+    /// `sbx` argv that asks a sandbox's Claude (`askOptions`), signed in as its
+    /// chats are. In /tmp, so nothing of the project's is read.
+    static func askArguments(containerName: String, home: String, sbxProxyAuth: Bool, instructions: String) -> [String] {
+        let auth = useProxyAuth(sbxProxyAuth) ? proxyAuthSetup + " " : ""
+        return ["exec", "-i", "-w", "/tmp", containerName, "env", "-u", "MCP_GATEWAY_URL"]
+            + envPairs(home: home, claude: nil)
+            + ["bash", "-c", "\(pathSetup) \(auth)exec claude " + askOptions(instructions).map(shellQuote).joined(separator: " ")]
+    }
+
     /// POSIX single-quote a token. Mirrors sbx.rs `shell_escape`.
     static func shellQuote(_ s: String) -> String {
         let safe = !s.isEmpty && s.unicodeScalars.allSatisfy { sc in

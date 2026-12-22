@@ -6,7 +6,8 @@ import Synchronization
 actor SbxClient {
     static let shared = SbxClient()
 
-    private let sbx: String
+    /// Looked up each time: the Welcome can install sbx while the app is open.
+    private var sbx: String { PathFixer.sbxPath() }
     /// `hasServiceSecret` result per service + scope, briefly cached (checked per launch).
     private var secretCache: [String: (Bool, Date)] = [:]
     /// Whether the log says yet if sbx's exec inspection includes what an exec runs.
@@ -20,11 +21,14 @@ actor SbxClient {
     /// Source kits build one at a time (sbx's builder can't take two).
     let kitBuilds = KitBuildQueue()
 
-    init() {
-        self.sbx = PathFixer.sbxPath()
-    }
-
     // MARK: - Listing
+
+    /// What `sbx diagnose` found, as JSON; nil if it said nothing. It fails when
+    /// a check does, so its exit status isn't asked. (`SbxSetup.isSignedIn`)
+    func diagnosis() async -> String? {
+        guard let out = try? await run(["--no-input", "diagnose", "--json"], routine: true, timeout: 20) else { return nil }
+        return out.stdout.isEmpty ? nil : out.stdout
+    }
 
     /// A sandbox's network policy in brief: hosts allowed and denied
     /// (`sbx policy ls <name> --json`); nil if sbx can't say.
@@ -79,6 +83,20 @@ actor SbxClient {
         let out = try await run(["--no-input", "policy", "deny", "network"] + (sandbox.map { ["--sandbox", $0] } ?? []) + [resources],
                                 timeout: 30)
         if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+    }
+
+    /// Take back `allowNetwork` for one sandbox; whether the rule is gone
+    /// (with its sandbox, or by hand, counts).
+    func endNetworkAllowance(_ destination: String, sandbox: String) async -> Bool {
+        let out = try? await run(["--no-input", "policy", "rm", "network", "--sandbox", sandbox, "--resource", destination, "--force"],
+                                 timeout: 30)
+        if out?.ok == true { return true }
+        if let rules = await sandboxNetworkRules(sandbox) {
+            let host = destination.split(separator: ":").first.map(String.init)
+            return !rules.allowed.contains { $0 == destination || $0 == host }
+        }
+        guard let sandboxes = try? await list(within: 0) else { return false }
+        return !sandboxes.contains { $0.name == sandbox }
     }
 
     /// The last `sbx ls`: when, and the `changes` count it was read at.
@@ -303,7 +321,7 @@ actor SbxClient {
     nonisolated static func cannotRecreate(_ agent: AgentKind, sandbox name: String) -> SbxError? {
         guard !agent.isBuiltin, AgentProfileStore.profile(for: agent)?.kitRef == nil else { return nil }
         return SbxError.command("“\(name)” runs the custom agent “\(agent.rawValue)”, whose kit isn’t "
-            + "registered here, so it can’t be recreated. Add the agent’s kit under Settings ▸ Agents, then rebuild.")
+            + "registered here, so it can’t be recreated. Add the agent’s kit under Folder Settings ▸ Kits ▸ Custom Agents, then rebuild.")
     }
 
     // MARK: - Workspace container lifecycle (Phase 1)
@@ -920,7 +938,10 @@ actor SbxClient {
     /// Starts the sandbox if it's stopped (`sbx exec` does). Whichever of the
     /// two can't be read is said in the notes, so it's never lost unsaid.
     func readChanges(inSandbox name: String) async throws -> SandboxChanges {
-        let rules = await sandboxNetworkRules(name)
+        var rules = await sandboxNetworkRules(name)
+        // Hosts allowed for an hour aren't to be kept for good in a kit.
+        let forNow = NetworkAllowances().destinations(in: name)
+        rules?.allowed.removeAll { forNow.contains($0) }
         var changes: SandboxChanges
         do { changes = try await readInstalled(inSandbox: name) } catch {
             guard let rules, !(rules.allowed.isEmpty && rules.blocked.isEmpty) else { throw error }

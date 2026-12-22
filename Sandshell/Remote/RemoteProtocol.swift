@@ -147,10 +147,21 @@ enum RemoteWire {
             let title: String?
             let detail: String?
             let required: Bool
-            let options: [Choice]?
+            let options: [Option]?
             let secret: Bool?
             /// For a choice's "Other…": the text field it goes with.
             let companionOf: String?
+            /// A number that must be whole.
+            var integer: Bool? = nil
+            /// What it's filled in with.
+            var defaultValue: JSONValue? = nil
+        }
+        struct Option: Codable, Equatable, Sendable {
+            let id: String
+            let name: String
+            let detail: String?
+            /// A mockup or snippet, shown while it's picked or pointed at.
+            let preview: String?
         }
         let id: String
         let message: String
@@ -174,8 +185,8 @@ enum RemoteWire {
         let modes: [Choice]
         let currentMode: String?
         let usage: Usage?
-        /// Messages waiting for the turn to end.
-        let queued: Int
+        /// Messages waiting for the turn to end, in the order they'll go.
+        var queue: [Queued] = []
         /// The agent's own models (not Claude's: its chooser is the Mac's
         /// catalog, `docs/one-chat-page.md` slice 2), and the one in use.
         var models: [Choice] = []
@@ -187,6 +198,8 @@ enum RemoteWire {
         var account: [String] = []
         /// Whose Claude and where it runs ("you@x · Sandbox"), beside the chooser.
         var place: String? = nil
+        /// What you're working on here, a line each, above the chat bar (`WorkingOn`).
+        var workingOn: [String] = []
         /// The agent's guess at your next message (the placeholder; Tab takes it).
         var suggestion: String? = nil
         /// What's typed and not sent, and by which page.
@@ -196,6 +209,90 @@ enum RemoteWire {
         /// Another app mid-turn in the conversation ("the Claude app"): a
         /// message now would fork it.
         var otherApp: String? = nil
+        /// The cards above the composer that aren't the agent's turn asking
+        /// (`permission`, `question`), nil while there's nothing to say.
+        var browser: BrowserAsk? = nil
+        var network: NetworkAsk? = nil
+        var signIn: SignIn? = nil
+        var start: Start? = nil
+        /// The running turn's plan, pinned.
+        var plan: Plan? = nil
+        /// It stopped on its own, and can be started again (`reconnect`).
+        var canReconnect: Bool? = nil
+    }
+
+    struct Queued: Codable, Equatable, Sendable {
+        let id: String
+        let text: String
+        /// What's attached, by name.
+        let files: [String]
+    }
+
+    /// The agent wants a browser in a folder that hasn't allowed agents one.
+    struct BrowserAsk: Codable, Equatable, Sendable {
+        let title: String
+        let detail: String
+    }
+
+    /// A host the chat's sandbox is waiting to reach (the first; `detail` names the others).
+    struct NetworkAsk: Codable, Equatable, Sendable {
+        let id: String
+        let title: String
+        let detail: String
+        /// What it can be answered (`NetworkAnswer`), in the Mac's words.
+        let answers: [Answer]
+
+        struct Answer: Codable, Equatable, Sendable {
+            let id: NetworkAnswer
+            let title: String
+            /// For every sandbox: the Mac's to give.
+            let isEverywhere: Bool
+        }
+    }
+
+    /// Claude refused the sign-in (`ClaudeSignIn.Help`).
+    struct SignIn: Codable, Equatable, Sendable {
+        let title: String
+        let detail: String
+        /// Signing in from here fixes it (Sign In…, on the Mac).
+        let offersSignIn: Bool
+    }
+
+    /// How a slow or failed start is going.
+    struct Start: Codable, Equatable, Sendable {
+        struct Step: Codable, Equatable, Sendable {
+            /// "+1.2s"
+            let at: String
+            let text: String
+            let detail: String?
+            let isError: Bool
+        }
+        let title: String
+        let failed: Bool
+        let steps: [Step]
+        /// All of it as text, for Copy Details.
+        let details: String
+    }
+
+    /// The plan's one line, and its entries.
+    struct Plan: Codable, Equatable, Sendable {
+        let headline: String
+        /// The headline's mark: pending | in_progress | completed
+        let status: String
+        /// "3 of 6"
+        let count: String
+        let isComplete: Bool
+        let entries: [PlanEntry]
+    }
+
+    /// A queued message taken back out to edit.
+    struct Unqueued: Codable, Equatable, Sendable {
+        struct Image: Codable, Equatable, Sendable { let name: String; let mimeType: String; let data: String }
+        var text: String? = nil
+        /// Files its text mentions (`@path`), in the chat's folder.
+        var files: [String]? = nil
+        /// Its pictures, for a device (the window holds them itself).
+        var images: [Image]? = nil
     }
 
     struct Runs: Codable, Equatable, Sendable {
@@ -498,8 +595,9 @@ enum RemoteWire {
             case .toggle: ("toggle", nil, nil)
             }
             return .init(kind: kind, id: f.id, title: f.title, detail: f.detail, required: f.required,
-                         options: options?.map { Choice(id: $0.value, name: $0.title) }, secret: secret,
-                         companionOf: f.companionOf)
+                         options: options?.map { .init(id: $0.value, name: $0.title, detail: $0.detail, preview: $0.preview) },
+                         secret: secret, companionOf: f.companionOf,
+                         integer: f.kind == .number(integer: true) ? true : nil, defaultValue: f.defaultValue)
         }
         return Question(id: q.id, message: q.message, url: url, fields: fields)
     }
@@ -526,16 +624,59 @@ extension RemoteWire.Status {
                   // Claude's cost is the conversation's, priced from its transcript (as the window's ring).
                   usage: chat.usage.map { .init(used: $0.used, size: $0.size,
                                                 cost: chat.agent == .claude ? ClaudeReadout.cost(of: chat.claudeStatus) : $0.cost) },
-                  queued: chat.queue.items.count,
+                  queue: chat.queue.items.map { .init(id: $0.id.uuidString, text: $0.text, files: $0.attachments.map(\.displayName)) },
                   models: chat.agent == .claude ? [] : chat.models.map { .init(id: $0.id, name: $0.name) },
                   currentModel: chat.agent == .claude ? nil : chat.currentModel,
                   claude: chat.agent == .claude && chat.applyClaudeModel != nil ? RemoteWire.ClaudeChooser(chat) : nil,
                   account: chat.account?.chooserLines ?? [],
                   place: chat.placeText?(),
+                  workingOn: chat.workingOn.shown,
                   suggestion: chat.suggestedPrompt,
                   draft: chat.draft,
                   runs: RemoteWire.Runs(sandbox: chat.whereItRuns(.sandbox("")), mac: chat.whereItRuns(.mac(""))),
-                  otherApp: chat.otherAppIsWorking ? chat.otherWriterName : nil)
+                  otherApp: chat.otherAppIsWorking ? chat.otherWriterName : nil,
+                  browser: chat.browserAsk.map { folder in
+                      let ask = chat.browserQuestion(folder: folder)
+                      return .init(title: ask.title, detail: ask.detail)
+                  },
+                  network: chat.networkRequests.first.flatMap { first in
+                      chat.networkQuestion(chat.networkRequests).map {
+                          .init(id: first.id, title: $0.title, detail: $0.detail,
+                                answers: first.answers.map {
+                                    .init(id: $0, title: $0 == .allowForNow ? $0.verb : $0.title(), isEverywhere: $0.isEverywhere)
+                                })
+                      }
+                  },
+                  signIn: chat.signInHelp.map { .init(title: $0.title, detail: $0.detail, offersSignIn: $0.offersSignIn) },
+                  start: chat.showsStartDetails ? RemoteWire.Start(chat) : nil,
+                  plan: chat.turnPlan.flatMap(RemoteWire.Plan.init),
+                  canReconnect: chat.needsReconnect && chat.onReconnect != nil ? true : nil)
+    }
+}
+
+extension RemoteWire.Start {
+    @MainActor init(_ chat: ChatSession) {
+        let failed = if case .closed = chat.phase { true } else { false }
+        self.init(title: chat.startTitle, failed: failed,
+                  steps: chat.startSteps.map { step in
+                      .init(at: String(format: "+%.1fs", step.at.timeIntervalSince(chat.startBegan ?? step.at)),
+                            text: step.text, detail: step.detail, isError: step.isError)
+                  },
+                  details: chat.startDetails)
+    }
+}
+
+extension RemoteWire.Plan {
+    /// Nil for an empty plan.
+    init?(_ entries: [ChatItem.PlanEntry]) {
+        guard let progress = PlanProgress(entries) else { return nil }
+        let status = switch progress.headlineState {
+        case .pending: "pending"
+        case .inProgress: "in_progress"
+        case .completed: "completed"
+        }
+        self.init(headline: progress.headline, status: status, count: progress.count, isComplete: progress.isComplete,
+                  entries: entries.map { .init(content: $0.content, status: $0.status) })
     }
 }
 

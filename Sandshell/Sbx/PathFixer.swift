@@ -35,6 +35,14 @@ enum PathFixer {
         }
     }
 
+    /// Homebrew installed while the app is open: its folders weren't there to
+    /// put on PATH at launch.
+    @MainActor static func addNewDirs() {
+        let dirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        guard extraDirs.contains(where: { !dirs.contains($0) && FileManager.default.fileExists(atPath: $0) }) else { return }
+        patch(with: nil)
+    }
+
     @MainActor private static func patch(with loginPath: String?) {
         let current = ProcessInfo.processInfo.environment["PATH"] ?? ""
         var dirs: [String] = []

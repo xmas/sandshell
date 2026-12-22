@@ -65,6 +65,7 @@ final class SubagentWindowController: NSWindowController, NSWindowDelegate {
             status.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
         ])
         window.contentView = root
+        window.initialFirstResponder = transcript.webView   // ⌘F, space and the arrows work at once
         if let front {
             window.setFrame(front.frame, display: false)
             _ = window.cascadeTopLeft(from: window.cascadeTopLeft(from: .zero))

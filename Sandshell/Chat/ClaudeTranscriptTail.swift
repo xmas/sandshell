@@ -5,7 +5,8 @@ import Foundation
 /// conversation that's still being written elsewhere.
 struct ClaudeTranscriptTail {
     enum Event: Equatable {
-        case user(String)
+        /// What a person sent, and the pictures with it.
+        case user(String, images: [Data] = [])
         case text(messageID: String, String)
         case thought(messageID: String, String)
         case toolUse(ChatItem.ToolCall)
@@ -69,11 +70,13 @@ struct ClaudeTranscriptTail {
                 if let prompt = prompt(s) { batch.events.append(.user(prompt)) }
                 continue
             }
-            var texts: [String] = []
+            var texts: [String] = [], pictures: [Data] = []
             for block in message["content"] as? [[String: Any]] ?? [] {
                 switch block["type"] as? String {
                 case "text":
                     if let t = block["text"] as? String { texts.append(t) }
+                case "image":
+                    if let picture = image(block) { pictures.append(picture) }
                 case "tool_result":
                     guard let id = block["tool_use_id"] as? String else { continue }
                     var output = "", images: [Data] = []
@@ -83,10 +86,8 @@ struct ClaudeTranscriptTail {
                         for part in block["content"] as? [[String: Any]] ?? [] {
                             if part["type"] as? String == "text", let t = part["text"] as? String {
                                 output += (output.isEmpty ? "" : "\n") + t
-                            } else if part["type"] as? String == "image",
-                                      let b64 = (part["source"] as? [String: Any])?["data"] as? String,
-                                      let data = Data(base64Encoded: b64) {
-                                images.append(data)
+                            } else if part["type"] as? String == "image", let picture = image(part) {
+                                images.append(picture)
                             }
                         }
                     }
@@ -99,9 +100,16 @@ struct ClaudeTranscriptTail {
             // Each block on its own: IDE context or a reminder rides along as
             // a block of its own, before or after what the person typed.
             let typed = texts.compactMap(prompt)
-            if !typed.isEmpty { batch.events.append(.user(typed.joined(separator: "\n"))) }
+            if !typed.isEmpty || !pictures.isEmpty {
+                batch.events.append(.user(typed.joined(separator: "\n"), images: pictures))
+            }
         }
         return batch
+    }
+
+    /// An image block's picture.
+    private static func image(_ block: [String: Any]) -> Data? {
+        ((block["source"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }
     }
 
     /// What a person typed: not a harness wrapper (`<command-name>`,

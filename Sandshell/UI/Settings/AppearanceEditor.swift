@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// A folder's look in Settings ▸ General: the app's appearance, icon, colors and theme.
+/// A folder's look in Folder Settings ▸ General: icon, colors and theme (and,
+/// where `showsAppAppearance`, the app's light / dark).
 struct AppearanceEditor: View {
     let folderName: String
+    /// The app's Light / Dark / System picker above it (Settings ▸ Appearance has it).
+    var showsAppAppearance = false
     @Binding var icon: String
     @Binding var colorHex: String
     @Binding var sidebarHex: String
@@ -29,6 +32,7 @@ struct AppearanceEditor: View {
         let selectedThemeID = SidebarTheme.all.first { $0.bright == colorHex && $0.deep == sidebarHex }?.id
         VStack(alignment: .leading, spacing: 18) {
             // Global appearance toggle
+            if showsAppAppearance {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Appearance — applies to all of Sandshell")
                     .font(.role(.meta)).foregroundStyle(.secondary)
@@ -36,6 +40,7 @@ struct AppearanceEditor: View {
                     ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.segmented)
+            }
             }
 
             // Side-by-side light + dark previews
@@ -68,16 +73,18 @@ struct AppearanceEditor: View {
                 ColorDropdownBox("Main") {
                     SearchableColorPicker(label: "Main", items: Self.iconColorItems,
                                           selected: $theme.prefs.mainColorHex)
-                } trailing: {
-                    Toggle("Match terminal", isOn: $theme.prefs.mainMatchTerminal)
-                        .toggleStyle(.checkbox).font(.role(.meta))
                 }
             }
 
-            Text(theme.prefs.mainMatchTerminal
-                 ? "The detail background follows the terminal theme; only the top bar uses the Main color."
-                 : "Main always renders light in Light mode and dark in Dark mode.")
-                .font(.role(.meta)).foregroundStyle(.tertiary)
+            // On its own line: beside "Main" it was cut short in the tray.
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Match terminal", isOn: $theme.prefs.mainMatchTerminal)
+                    .toggleStyle(.checkbox).font(.role(.meta))
+                Text(theme.prefs.mainMatchTerminal
+                     ? "The detail background follows the terminal theme; only the top bar uses the Main color."
+                     : "Main always renders light in Light mode and dark in Dark mode.")
+                    .font(.role(.meta)).foregroundStyle(.tertiary)
+            }
 
             // Theme browser — fixedSize forces the grid to report its full height
             // to the Form row so it doesn't overflow the window footer.
@@ -141,37 +148,25 @@ private struct LabeledField<Content: View, Trailing: View>: View {
     }
 }
 
-/// One of the appearance editor's color dropdowns: a caption (and optional
-/// trailing control) over the dropdown in a tinted box.
-private struct ColorDropdownBox<Content: View, Trailing: View>: View {
+/// One of the appearance editor's color dropdowns: a caption over the dropdown
+/// in a tinted box.
+private struct ColorDropdownBox<Content: View>: View {
     let label: String
     let content: Content
-    let trailing: Trailing
 
-    init(_ label: String, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+    init(_ label: String, @ViewBuilder content: () -> Content) {
         self.label = label
         self.content = content()
-        self.trailing = trailing()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text(label).font(.role(.meta)).foregroundStyle(.secondary)
-                Spacer()
-                trailing
-            }
+            Text(label).font(.role(.meta)).foregroundStyle(.secondary)
             content
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 8).padding(.vertical, 6)
                 .background(.quinary, in: .rect(cornerRadius: 6))
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-extension ColorDropdownBox where Trailing == EmptyView {
-    init(_ label: String, @ViewBuilder content: () -> Content) {
-        self.init(label, content: content) { EmptyView() }
     }
 }

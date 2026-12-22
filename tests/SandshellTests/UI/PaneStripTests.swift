@@ -390,6 +390,20 @@ final class CanvasLinkTests {
     /// The canvases on screen, left to right.
     private var shown: [String] { tree.panes.compactMap { $0.shownBoard?.lastPathComponent } }
 
+    /// ⌘F looks in the focused pane's chat, or the one the focused canvas is
+    /// beside; an empty chat has nothing to find.
+    @Test func findLooksInTheOpenChat() throws {
+        defer { done() }
+        #expect(controller.adoptBoard(try Self.board("one", in: root), for: chat.id))
+        controller.selection = .session(chat.id)
+        let view = try #require(tree.surfaces.chats[chat.id])
+        #expect(tree.chatToSearch == nil, "nothing said yet")
+        view.session.debugApply(["sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": ["type": "text", "text": "Hello"]])
+        #expect(tree.chatToSearch === view)
+        tree.focus(try #require(tree.panes.first { $0.boardOwner == chat.id }))
+        #expect(tree.chatToSearch === view, "from its canvas")
+    }
+
     @Test func eachChatOpensOnItsOwnCanvases() throws {
         defer { done() }
         for name in ["one", "two"] { #expect(controller.adoptBoard(try Self.board(name, in: root), for: chat.id)) }

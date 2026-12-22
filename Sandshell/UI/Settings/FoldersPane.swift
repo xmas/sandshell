@@ -1,40 +1,40 @@
 import SwiftUI
 
-/// Inspector ▸ Folders: the workspace's working directories (the folders
-/// sessions start in). The flat sidebar has no folder rows, so renaming,
-/// removing and adding folders lives here.
-struct FoldersPaneView: View {
+/// Folder Settings ▸ General: the folders sessions start in. The flat sidebar
+/// has no folder rows, so they're renamed and removed here.
+struct StartFoldersSection: View {
     @ObservedObject var controller: WorkspaceController
     @State private var pendingRemove: Folder?
     @State private var pendingTrash: Folder?
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(controller.folders) { folder in
-                    FolderRow(folder: folder, controller: controller,
-                              requestRemove: { pendingRemove = folder },
-                              requestTrash: { pendingTrash = folder })
-                }
-            } header: {
-                HStack {
-                    Text("Working Directories")
-                    Spacer()
-                    Button("New Folder") { controller.addFolder(name: "New Folder") }
-                        .accessibilityIdentifier("folders-new")
-                    Button("Add Existing…", action: chooseExisting)
-                        .accessibilityIdentifier("folders-add-existing")
-                }
-            } footer: {
-                Text("""
-                    Sessions start in one of these folders. Renaming moves the directory on disk; \
-                    sessions already running keep their old working directory until reopened.
-                    """)
-                    .font(.role(.meta)).foregroundStyle(.secondary)
+        Section {
+            ForEach(controller.folders) { folder in
+                FolderRow(folder: folder, controller: controller,
+                          requestRemove: { pendingRemove = folder },
+                          requestTrash: { pendingTrash = folder })
             }
+        } header: {
+            header
+        } footer: {
+            Text("""
+                Pick one with + ▸ In Folder. Renaming moves the directory on disk; \
+                sessions already running keep their old working directory until reopened.
+                """)
+                .font(.role(.meta)).foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
-        .frame(width: InspectorMetrics.paneWidth, height: InspectorMetrics.paneHeight)
+    }
+
+    /// Asks from here: a dialog on the section would be each row's.
+    private var header: some View {
+        HStack {
+            Text("Start Sessions In")
+            Spacer()
+            Button("New Folder") { controller.addFolder(name: "New Folder") }
+                .accessibilityIdentifier("folders-new")
+            Button("Add Existing…", action: chooseExisting)
+                .accessibilityIdentifier("folders-add-existing")
+        }
         .confirmationDialog(
             "Remove “\(pendingRemove.map(controller.displayName(for:)) ?? "")” from Sandshell?",
             item: $pendingRemove

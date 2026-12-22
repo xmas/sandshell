@@ -119,7 +119,7 @@ final class KitConfigModel {
                             + "and is offered in New Session."
                     } else {
                         notice = "“\(profile.displayName)” defines an agent, not a kit — it’s been added to your agents "
-                            + "(Settings ▸ Agents)."
+                            + "(Folder Settings ▸ Kits ▸ Custom Agents)."
                     }
                 } catch {
                     notice = error.localizedDescription

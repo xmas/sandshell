@@ -1,20 +1,22 @@
 import SwiftUI
 
-/// A folder's settings, in its Settings window (`SettingsWindowController`).
-/// A fixed-size view with a System-Settings-style tab strip at the top and the
-/// selected pane below; Esc closes the window. The frame is fixed so switching
-/// panes never resizes the window.
+/// Sandshell Settings (`SettingsWindowController`, ⌘,): the app's own
+/// settings, the same whichever folder is in front. A fixed-size view with a
+/// tab strip at the top and the selected pane below; Esc closes the window.
+/// A folder's settings are its Folder Settings (⇧⌘,).
 struct InspectorView: View {
-    @ObservedObject var controller: WorkspaceController
     /// The pane shown, which the Settings window can change too.
     let selection: InspectorSelection
+    /// A folder whose window can list this Mac's sandboxes (any will do: the
+    /// list is the machine's). Nil with no folder open.
+    let sandboxes: WorkspaceController?
     let onClose: () -> Void
     var onPaneChange: (InspectorPane) -> Void = { _ in }
 
     private var pane: InspectorPane { selection.pane }
 
-    /// Post (object: the workspace's controller) to open its settings on a tab
-    /// (userInfo "pane": an `InspectorPane` raw value).
+    /// Post (object: the workspace's controller) to open its Folder Settings
+    /// on a pane (userInfo "pane": a `FolderSettingsPane` raw value).
     static let openRequest = Notification.Name("SandshellOpenSettingsPane")
 
     var body: some View {
@@ -39,7 +41,7 @@ struct InspectorView: View {
     private var tabStrip: some View {
         HStack(spacing: 4) {
             Spacer(minLength: 0)
-            ForEach(InspectorPane.allCases.filter { $0 != .git }) { p in
+            ForEach(InspectorPane.allCases) { p in
                 InspectorTabButton(pane: p, isSelected: pane == p) { selection.select(p) }
             }
             Spacer(minLength: 0)
@@ -51,24 +53,111 @@ struct InspectorView: View {
     @ViewBuilder private var paneContent: some View {
         switch pane {
         case .general:
-            GeneralPaneView(controller: controller)
-        case .sandboxes:
-            SandboxesPaneView(controller: controller)
-        case .folders:
-            FoldersPaneView(controller: controller)
-        case .mounts:
-            MountsInspectorPane(controller: controller)
-        case .kits:
-            KitsInspectorPane(controller: controller)
-        case .agents:
-            AgentsInspectorPane(controller: controller)
-        case .git:
-            StubPaneView(title: "Git & Remote", symbol: "arrow.triangle.branch",
-                         note: "Auto-commit and remotes in Phase 6.")
-        case .terminal:
-            TerminalPaneView(theme: controller.theme)
+            AppGeneralPane()
+        case .accounts:
+            AppAccountsPane()
+        case .appearance:
+            AppAppearancePane()
         case .editor:
             EditorPaneView(settings: .shared)
+        case .sandboxes:
+            if let sandboxes {
+                SandboxesPaneView(controller: sandboxes)
+            } else {
+                ContentUnavailableView("No Folder Open", systemImage: "shippingbox",
+                                       description: Text("Open a folder to list this Mac’s sandboxes."))
+            }
+        case .remote:
+            Form { RemoteControlSettingsSection(hub: .shared, devices: .shared) }
+                .formStyle(.grouped)
         }
+    }
+}
+
+/// Settings ▸ General: what Sandshell does while you're away, and the note over the chat bar, in every folder.
+private struct AppGeneralPane: View {
+    @AppStorage(ChatSession.keepsRunningKey) private var keepChatsRunning = true
+    @AppStorage(StatusMenuController.key) private var menuBarStatus = true
+    @State private var keepAwake = KeepAwake.isEnabled
+    @State private var showsWorkingOn = WorkingOn.isOn
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Keep chats running when Sandshell quits", isOn: $keepChatsRunning)
+                Toggle("Keep the Mac awake while agents work", isOn: $keepAwake)
+                    .onChange(of: keepAwake) { _, on in KeepAwake.isEnabled = on }
+                Toggle("Show agents’ status in the menu bar", isOn: $menuBarStatus)
+                    .onChange(of: menuBarStatus) { _, on in StatusMenuController.isEnabled = on }
+            } header: {
+                Text("While You’re Away")
+            } footer: {
+                Text("A Claude or Codex chat’s turn finishes in its sandbox after Sandshell quits or its window closes, "
+                     + "and the chat picks up where it is when you’re back.")
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+            }
+            Section("Chats") { WorkingOnToggle(isOn: $showsWorkingOn) }
+            Section {
+                Text("A folder’s own settings — where its chats start, its sandbox, kits and look — are in its "
+                     + "Folder Settings: File ▸ Folder Settings… (⇧⌘,).")
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// Settings ▸ Accounts: the Claude accounts on this Mac — its own `~/.claude`,
+/// and the ones folders can use instead (`ClaudeAccounts`).
+private struct AppAccountsPane: View {
+    private let home = URL.homeDirectory
+
+    var body: some View {
+        Form {
+            Section {
+                row(name: "This Mac", account: nil)
+                ForEach(ClaudeAccounts.names(home: home), id: \.self) { row(name: $0, account: $0) }
+            } header: {
+                Text("Claude")
+            } footer: {
+                Text("A folder picks which of these it uses, on this Mac or for its sandboxes, in Folder Settings ▸ "
+                     + "Accounts. Sign in again from the account’s menu, under its name in the sidebar.")
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func row(name: String, account: String?) -> some View {
+        let folder = account == nil ? home.appending(path: ".claude") : ClaudeAccounts.claudeHome(account, home: home)
+        return LabeledContent {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                .controlSize(.small)
+        } label: {
+            Text(name)
+            Text(ClaudeAccounts.email(account, home: home) ?? "Not signed in")
+        }
+        .accessibilityIdentifier("settings-account-\(account ?? "mac")")
+    }
+}
+
+/// Settings ▸ Appearance: light, dark, or as the Mac is. A folder's colors
+/// and terminal theme are its own (Folder Settings).
+private struct AppAppearancePane: View {
+    @ObservedObject private var appearance = AppAppearance.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Appearance", selection: $appearance.mode) {
+                    ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            } footer: {
+                Text("A folder’s icon, colors and terminal theme: its Folder Settings ▸ General and Terminal.")
+                    .font(.role(.meta)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 }

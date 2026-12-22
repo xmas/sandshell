@@ -17,10 +17,10 @@ const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
   host: $("host"), conn: $("conn"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
   back: $("back"), title: $("chat-title"), sub: $("chat-sub"),
-  transcript: $("transcript"), cards: $("cards"), composer: $("composer"), input: $("input"),
+  transcript: $("transcript"), cards: $("cards"), workingOn: $("working-on"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
   completions: $("completions"), mirror: $("mirror"), useSuggestion: $("use-suggestion"),
-  plus: $("plus"), place: $("place"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
+  plus: $("plus"), place: $("place"), mode: $("mode"), modeTitle: $("mode-title"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
   checkBack: $("check-back"), checkRun: $("check-run"), checkResults: $("check-results"),
   pairPane: $("pair-pane"), pairForm: $("pair-form"), pairHost: $("pair-host"), pairCode: $("pair-code"),
   pairName: $("pair-name"), pairSubmit: $("pair-submit"), pairError: $("pair-error"),
@@ -346,7 +346,6 @@ function resetTranscript() {
   itemSizes.disconnect();
   el.transcript.replaceChildren();
   el.cards.replaceChildren();
-  delete el.cards.dataset.key;   // emptied: the same card must be drawn again
   renderStatus();
 }
 
@@ -454,7 +453,7 @@ const earlierPage = 300;
 
 // A message shows as soon as it's sent, dimmed, and gives way to the item
 // the Mac made of it (its send's answer names it) when that arrives; one
-// queued behind the turn stays, marked, while the Mac says any are queued.
+// queued behind the turn gives way to the list over the composer (`queueList`).
 function sendingNode(text, images, client) {
   const node = buildItem({ id: "sending-" + client, kind: "user", text,
     attachments: images.length ? images.map((i) => i.name) : undefined,
@@ -465,20 +464,12 @@ function sendingNode(text, images, client) {
 }
 
 function settleOutbox() {
-  const queued = state.status?.queued || 0;
-  let covered = 0;
-  // Newest last: the most recent queued ones are the ones still waiting. One
-  // goes once the Mac's count has shown it and no longer does (the send's
-  // answer usually comes before the patch that counts it).
   for (let i = state.outbox.length - 1; i >= 0; i--) {
     const m = state.outbox[i];
-    let done = !!(m.item && state.items.has(m.item));
-    if (m.queued && !done) {
-      if (covered++ < queued) m.counted = true;
-      else done = m.counted || Date.now() - m.at > 5000;
-    }
+    // Queued, it's in the list over the composer (its send's answer usually
+    // comes before the patch that lists it), or gone already.
+    const done = m.item ? state.items.has(m.item) : m.queued && (state.status?.queue?.length || Date.now() - m.at > 5000);
     if (done) { m.node.remove(); state.outbox.splice(i, 1); }
-    else m.node.classList.toggle("queued", !!m.queued);
   }
 }
 
@@ -857,104 +848,402 @@ function urlHost(url) {
   try { return new URL(url).host || url; } catch { return url; }
 }
 
+// The cards over the composer: what waits on you (the agent's question or
+// permission, a browser, a host its sandbox can't reach, a refused sign-in),
+// a slow start, the turn's plan and the messages waiting for it to end. A
+// card stays the same element until what it's about changes, so one being
+// filled in keeps what's typed (and the keyboard).
 function renderCards() {
-  const s = state.status;
-  // Keep a card someone is typing in.
-  const key = JSON.stringify([state.current, s?.permission?.id, s?.question?.id]);
-  if (el.cards.dataset.key === key) return;
-  const cards = [];
-  if (s?.permission) cards.push(permissionCard(s.permission));
-  if (s?.question) cards.push(questionCard(s.question));
-  el.cards.dataset.key = key;
-  el.cards.replaceChildren(...cards);
+  if (transcriptOnly) return;   // the window's own ask
+  const s = state.status || {};
+  const cards = [
+    s.question && ["question", s.question.id, () => questionCard(s.question)],
+    s.permission && ["permission", s.permission.id, () => permissionCard(s.permission)],
+    s.browser && ["browser", s.browser, () => browserCard(s.browser)],
+    s.network && ["network", s.network, () => networkCard(s.network)],
+    s.signIn && ["sign-in", s.signIn, () => signInCard(s.signIn)],
+    s.start && ["start", s.start, () => startCard(s.start)],
+    showsPlan(s.plan) && ["plan", s.plan, () => planPin(s.plan)],
+    s.queue?.length && ["queue", s.queue, () => queueList(s.queue)],
+  ].filter(Boolean);
+  const focused = el.cards.contains(document.activeElement)
+    ? document.activeElement.closest("[data-card]")?.dataset.card : null;
+  const old = new Map([...el.cards.children].map((node) => [node.dataset.key, node]));
+  let asked = false;
+  const nodes = cards.map(([kind, about, make]) => {
+    const key = JSON.stringify([state.current, kind, about]);
+    const kept = old.get(key);
+    if (kept) { old.delete(key); return kept; }
+    const node = make();
+    node.dataset.card = kind;
+    node.dataset.key = key;
+    asked ||= kind === "question";
+    return node;
+  });
+  for (const gone of old.values()) gone.remove();
+  nodes.forEach((node, i) => { if (el.cards.children[i] !== node) el.cards.insertBefore(node, el.cards.children[i] || null); });
+  const list = el.cards.querySelector(".start-steps");
+  if (list) list.scrollTop = list.scrollHeight;
+  if (asked) focusQuestion();
+  // The card the keyboard was in went: to the one in its place, else the message box.
+  else if (focused && !el.cards.contains(document.activeElement)) {
+    const next = el.cards.querySelector(`[data-card="${focused}"]`);
+    if (next) (next.matches("form") ? next : next.querySelector("button"))?.focus();
+    else if (!touch) el.input.focus();
+  }
+}
+
+// The agent's question takes the keyboard (1–9, Return, Esc), as in the
+// window — not from a message being typed, nor on a phone.
+function focusQuestion() {
+  const card = el.cards.querySelector('[data-card="question"]');
+  const at = document.activeElement;
+  if (!card || touch || !document.hasFocus() || card.contains(at)) return;
+  if (at === el.input ? !el.input.value : at === document.body || el.cards.contains(at)) card.focus();
+}
+addEventListener("focus", focusQuestion);   // asked while you were elsewhere
+
+// ⌘↩ allows once, wherever the keyboard is in the chat.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || (touch && el.input.value)) return;
+  const allow = !el.chatPane.hidden && el.cards.querySelector('[data-card="permission"] .primary');
+  if (!allow) return;
+  e.preventDefault();
+  e.stopPropagation();
+  allow.click();
+}, true);
+
+function card(cls, title, detail) {
+  const node = document.createElement(cls.includes("question") ? "form" : "div");
+  node.className = "card " + cls;
+  const h = document.createElement("h3");
+  h.innerHTML = inline(escapeHTML(title));
+  node.append(h);
+  if (detail) {
+    const p = document.createElement("p");
+    p.className = "card-detail";
+    p.textContent = detail;
+    node.append(p);
+  }
+  return node;
+}
+
+function cardActions(...buttons) {
+  const row = document.createElement("div");
+  row.className = "card-actions";
+  row.append(...buttons.filter(Boolean));
+  return row;
 }
 
 function permissionCard(p, session = state.current) {
-  const card = document.createElement("div");
-  card.className = "card";
-  const h = document.createElement("h3");
-  h.innerHTML = inline(escapeHTML(p.title));
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  for (const o of p.options) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = o.name;
-    if (o.kind === "allow_once") b.className = "primary";
-    if (o.kind.startsWith("reject")) b.className = "danger";
-    b.addEventListener("click", () => command("permission", { permission: p.id, option: o.id }, b, session));
-    actions.append(b);
-  }
-  card.append(h, actions);
-  return card;
+  const node = card("asks", p.title);
+  node.append(cardActions(...p.options.map((o) => {
+    const b = button(o.name, o.kind === "allow_once" ? "primary" : o.kind.startsWith("reject") ? "danger" : "",
+      () => command("permission", { permission: p.id, option: o.id }, b, session));
+    return b;
+  })));
+  return node;
 }
 
-function questionCard(q, session = state.current) {
-  const card = document.createElement("form");
-  card.className = "card";
-  const h = document.createElement("h3");
-  h.innerHTML = inline(escapeHTML(q.message));
-  card.append(h);
-  const actions = document.createElement("div");
-  actions.className = "actions";
-  if (q.url) {
-    const a = document.createElement("a");
-    a.href = q.url; a.target = "_blank"; a.rel = "noopener noreferrer";
-    a.textContent = "Open " + urlHost(q.url);
-    const p = document.createElement("p");
-    p.className = "hint";
-    p.textContent = "Opens on this device — the agent waits until you say you're done.";
-    card.append(a, p);
-    actions.append(button("Done", "primary", () => command("question", { question: q.id, action: "accept", content: {} }, null, session)),
-      button("Cancel", "", () => command("question", { question: q.id, action: "cancel" }, null, session)));
-    card.append(actions);
-    return card;
+function browserCard(ask) {
+  const node = card("asks", ask.title, ask.detail);
+  const mac = state.config?.canUseMac;
+  if (!mac) node.append(note("Allow it from Sandshell on the Mac."));
+  node.append(cardActions(button("Not Now", "", (e) => command("browser", { allow: false }, e.target)),
+    mac && button("Allow Full Control", "primary", (e) => command("browser", { allow: true }, e.target))));
+  return node;
+}
+
+function networkCard(ask) {
+  const node = card("warns", ask.title, ask.detail);
+  const mac = state.config?.canUseMac;
+  // What's for every sandbox is the Mac's to answer.
+  node.append(cardActions(...ask.answers.filter((a) => mac || !a.isEverywhere).map((a) =>
+    button(a.title, a.id === "allow" ? "primary" : "", (e) => command("network", { request: ask.id, answer: a.id }, e.target))),
+    mac && button("Network Requests…", "link", () => tellMac("showNetworkRequests"))));
+  return node;
+}
+
+function signInCard(help) {
+  const node = card("warns", help.title, help.detail);
+  const mac = state.config?.canUseMac;
+  if (help.offersSignIn && !mac) node.append(note("Sign in from this chat in Sandshell on the Mac."));
+  node.append(cardActions(help.offersSignIn && mac && button("Sign In…", "primary", () => tellMac("signIn")),
+    button("Send Again", "", async (e) => putBack(await command("sendAgain", {}, e.target)))));
+  return node;
+}
+
+function startCard(start) {
+  const node = card(start.failed ? "failed" : "quiet", start.title);
+  const steps = document.createElement("ol");
+  steps.className = "start-steps";
+  for (const step of start.steps) {
+    const li = document.createElement("li");
+    if (step.isError) li.className = "error";
+    li.append(span("at", step.at), span("what", step.text));
+    if (step.detail) li.append(span("why", step.detail));
+    steps.append(li);
   }
-  const inputs = [];
+  node.append(steps, cardActions(
+    button("Copy Details", "", async (e) => {
+      e.target.textContent = await copyText(start.details) ? "Copied" : "Couldn’t copy";
+    }),
+    state.config?.canUseMac && button("Show Log", "", () => tellMac("showLog"))));
+  return node;
+}
+
+// The Mac's clipboard in its window, else this device's (over plain http a
+// browser only has the old way).
+async function copyText(text) {
+  if (native) { await native.postMessage({ name: "copy", text }); return true; }
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* the old way */ }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.position = "fixed";
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  return ok;
+}
+
+function note(text) {
+  const p = document.createElement("p");
+  p.className = "card-detail";
+  p.textContent = text;
+  return p;
+}
+
+// The running turn's plan: the step it's on, opening to all of them. A
+// finished one stays a moment, then goes.
+const plan = { open: false, done: null, timer: null };
+
+function showsPlan(p) {
+  if (!p) { plan.open = false; plan.done = null; clearTimeout(plan.timer); plan.timer = null; return false; }
+  if (!p.isComplete) { plan.done = null; clearTimeout(plan.timer); plan.timer = null; return true; }
+  plan.timer ||= setTimeout(() => { plan.done = true; plan.open = false; renderCards(); }, 2000);
+  return !plan.done;
+}
+
+function planPin(p) {
+  const node = document.createElement("div");
+  node.className = "plan-pin";
+  const line = document.createElement("button");
+  line.type = "button";
+  const list = document.createElement("ul");
+  for (const e of p.entries) {
+    const li = document.createElement("li");
+    li.append(span("plan-mark " + e.status, ""), span("what", e.content));
+    li.classList.toggle("completed", e.status === "completed");
+    list.append(li);
+  }
+  const show = () => {
+    list.hidden = !plan.open;
+    line.setAttribute("aria-expanded", plan.open);
+    line.setAttribute("aria-label", (plan.open ? "Hide the plan" : "Show the whole plan") + ", " + p.count + " done");
+    line.replaceChildren(...(plan.open ? [span("what heading", "Plan")]
+      : [span("plan-mark " + p.status, ""), span("what", p.headline)]), span("count", p.count), span("chevron", plan.open ? "⌄" : "⌃"));
+    if (plan.open) list.querySelector(".in_progress")?.scrollIntoView({ block: "nearest" });
+  };
+  line.addEventListener("click", () => { plan.open = !plan.open; show(); });
+  node.append(line, list);
+  show();
+  return node;
+}
+
+// The messages waiting for the turn, in the order they'll go.
+function queueList(queue) {
+  const list = document.createElement("ul");
+  list.className = "queue";
+  list.setAttribute("aria-label", "Queued messages");
+  for (const m of queue) {
+    const li = document.createElement("li");
+    const text = span("what", [m.text.replace(/\s+/g, " "), ...m.files.map((f) => "📎 " + f)].filter(Boolean).join("  "));
+    text.title = m.text;
+    const edit = button("Edit", "", async (e) => putBack(await command("unqueue", { id: m.id, edit: true }, e.target)));
+    edit.title = "Edit this message (it leaves the queue)";
+    const remove = button("×", "", (e) => command("unqueue", { id: m.id }, e.target));
+    remove.title = "Remove from queue";
+    remove.setAttribute("aria-label", "Remove from queue");
+    li.append(span("tag", "Queued"), text, edit, remove);
+    list.append(li);
+  }
+  return list;
+}
+
+// A message handed back to edit: in the field, ahead of what's typed there.
+function putBack(message) {
+  if (!message || message.text == null) return;
+  for (const path of message.files || []) typing.files.add(path);
+  for (const { name, mimeType, data } of message.images || []) {
+    state.pending.push({ name, mimeType, data, url: "data:" + mimeType + ";base64," + data });
+  }
+  const typed = walking() ? typing.walk.draft : el.input.value;
+  typing.walk = null;
+  setField([message.text, typed].filter(Boolean).join("\n\n"));
+  renderAttachments();
+  renderStatus();
+  draftTyped();
+  el.input.focus();
+}
+
+// What a question's field would answer with; undefined: nothing yet
+// (AgentQuestionForm.value).
+function fieldAnswer(field, value) {
+  switch (field.kind) {
+    case "choice": return value ?? undefined;
+    case "multiChoice": return value?.length ? value : undefined;
+    case "toggle": return !!value;
+    case "number": {
+      const n = typeof value === "number" ? value : value?.trim() ? Number(value) : NaN;
+      const ok = Number.isFinite(n) && (!field.integer || (Number.isInteger(n) && Math.abs(n) < 2 ** 53));
+      return ok ? n : undefined;
+    }
+    default: return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  }
+}
+
+// The agent's question (AgentQuestionView): choices with their details, the
+// preview of the one picked or pointed at, an Other box per question.
+// Return submits, Esc skips, 1–9 pick when there's one choice to make.
+function questionCard(q, session = state.current) {
+  const node = card("question", q.message);
+  node.tabIndex = -1;
+  node.setAttribute("aria-label", "Question from the agent: " + q.message);
+  const answer = (action, content) => command("question", { question: q.id, action, content }, null, session);
+  if (q.url) {
+    const p = note(q.url);
+    p.classList.add("address");
+    node.append(p);
+    if (state.config?.canUseMac) {
+      node.append(cardActions(button("Not Now", "", () => answer("decline")),
+        button("Open Link", "primary", () => answer("accept", {}))));   // the Mac opens it
+    } else {
+      const a = document.createElement("a");
+      a.href = q.url; a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.textContent = "Open " + urlHost(q.url);
+      node.append(a, note("Opens on this device. The agent waits until you say you’re done."),
+        cardActions(button("Not Now", "", () => answer("decline")), button("Done", "primary", () => answer("accept", {}))));
+    }
+    node.addEventListener("submit", (e) => e.preventDefault());
+    node.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); answer("decline"); }
+    });
+    return node;
+  }
+
+  const questions = q.fields.filter((f) => !f.companionOf);
+  const companion = (f) => q.fields.find((c) => c.companionOf === f.id);
+  const several = questions.length > 1;
+  const values = {};
   for (const f of q.fields) {
+    const v = fieldAnswer(f, f.defaultValue ?? undefined);
+    const options = (f.options || []).map((o) => o.id);
+    values[f.id] = f.kind === "multiChoice" ? options.filter((id) => Array.isArray(v) && v.includes(id))
+      : f.kind === "choice" ? (options.includes(v) ? v : undefined) : v;
+  }
+  const answered = (f) => fieldAnswer(f, values[f.id]) !== undefined;
+  const ready = () => q.fields.every((f) => !f.required || answered(f) || (companion(f) && answered(companion(f))));
+  const send = () => {
+    if (!ready()) return;
+    const content = {};
+    for (const f of q.fields) { const v = fieldAnswer(f, values[f.id]); if (v !== undefined) content[f.id] = v; }
+    answer("accept", content);
+  };
+  const submit = button(several ? "Submit Answers" : "Submit", "primary", send);
+  const changed = () => { submit.disabled = !ready(); };
+
+  const box = (f, placeholder) => {
+    const input = document.createElement("input");
+    input.type = f.kind === "number" ? "number" : f.secret ? "password" : "text";
+    if (f.kind === "number") input.step = f.integer ? "1" : "any";
+    input.placeholder = placeholder;
+    input.setAttribute("aria-label", placeholder);
+    input.value = values[f.id] ?? "";
+    input.addEventListener("input", () => { values[f.id] = input.value; changed(); });
+    return input;
+  };
+  let pickNumber = null;   // the one choice question's rows, by number
+
+  for (const f of questions) {
     const wrap = document.createElement("div");
     wrap.className = "field";
-    if (f.title || !f.companionOf) wrap.append(span("label", f.title || (f.companionOf ? "" : f.id)));
-    if (f.detail) wrap.append(span("detail", f.detail));
-    const name = "f-" + f.id;
+    if (f.title && f.kind !== "toggle") wrap.append(span("label" + (several ? " several" : ""), f.title));
+    if (f.detail && (several || !f.title)) wrap.append(span("detail", f.detail));
     if (f.kind === "choice" || f.kind === "multiChoice") {
-      for (const o of f.options || []) {
-        const row = document.createElement("label");
+      const multi = f.kind === "multiChoice";
+      const preview = document.createElement("pre");
+      preview.className = "option-preview";
+      preview.hidden = true;
+      const show = (o) => { preview.hidden = !o.preview; preview.textContent = o.preview || ""; };
+      const rows = f.options.map((o, i) => {
+        const row = document.createElement("button");
+        row.type = "button";
         row.className = "option";
-        const input = document.createElement("input");
-        input.type = f.kind === "choice" ? "radio" : "checkbox";
-        input.name = name; input.value = o.id;
-        row.append(input, document.createTextNode(o.name));
-        wrap.append(row);
-      }
-      inputs.push(() => {
-        const checked = [...card.querySelectorAll(`input[name="${CSS.escape(name)}"]:checked`)].map((i) => i.value);
-        return f.kind === "choice" ? checked[0] : checked;
+        row.setAttribute("role", multi ? "checkbox" : "radio");
+        const text = span("option-text", "");
+        text.append(span("", o.name));
+        if (o.detail) text.append(span("detail", o.detail));
+        row.append(span("option-mark", ""), text);
+        if (!several && !multi && i < 9 && !touch) row.append(span("digit", i + 1));
+        row.addEventListener("click", () => {
+          if (multi) values[f.id] = values[f.id].includes(o.id) ? values[f.id].filter((id) => id !== o.id) : [...values[f.id], o.id];
+          else values[f.id] = values[f.id] === o.id ? undefined : o.id;   // a second click clears it
+          picked(o);
+        });
+        row.addEventListener("mouseenter", () => { if (o.preview) show(o); });
+        return row;
       });
+      const picked = (o) => {
+        rows.forEach((row, i) => {
+          const on = multi ? values[f.id].includes(f.options[i].id) : values[f.id] === f.options[i].id;
+          row.setAttribute("aria-checked", on);
+        });
+        if (o) show(o);
+        changed();
+      };
+      if (!several && !multi) pickNumber = (n) => {
+        if (!f.options[n]) return false;
+        values[f.id] = f.options[n].id;
+        picked(f.options[n]);
+        return true;
+      };
+      const group = document.createElement("div");
+      group.setAttribute("role", multi ? "group" : "radiogroup");
+      if (f.title || f.detail) group.setAttribute("aria-label", f.title || f.detail);
+      group.append(...rows);
+      wrap.append(group, preview);
+      picked();
     } else if (f.kind === "toggle") {
       const row = document.createElement("label");
-      row.className = "option";
+      row.className = "toggle";
       const input = document.createElement("input");
       input.type = "checkbox";
-      row.append(input, document.createTextNode("Yes"));
+      input.checked = !!values[f.id];
+      input.addEventListener("change", () => { values[f.id] = input.checked; });
+      row.append(input, f.title || f.detail || "Yes");
       wrap.append(row);
-      inputs.push(() => input.checked);
     } else {
-      const input = document.createElement("input");
-      input.type = f.kind === "number" ? "number" : f.secret ? "password" : "text";
-      wrap.append(input);
-      inputs.push(() => (f.kind === "number" ? (input.value === "" ? undefined : Number(input.value)) : input.value || undefined));
+      wrap.append(box(f, f.kind === "number" ? (f.integer ? "A whole number" : "A number") : f.title || "Your answer"));
     }
-    card.append(wrap);
+    const other = companion(f);
+    if (other) wrap.append(box(other, other.detail || other.title || "Other"));
+    node.append(wrap);
   }
-  actions.append(button("Submit", "primary", () => {
-    const content = {};
-    q.fields.forEach((f, i) => { const v = inputs[i](); if (v !== undefined && !(Array.isArray(v) && !v.length)) content[f.id] = v; });
-    command("question", { question: q.id, action: "accept", content }, null, session);
-  }), button("Skip", "", () => command("question", { question: q.id, action: "decline" }, null, session)));
-  card.append(actions);
-  card.addEventListener("submit", (e) => e.preventDefault());
-  return card;
+  node.append(cardActions(button("Skip", "", () => answer("decline")), submit));
+  changed();
+  node.addEventListener("submit", (e) => e.preventDefault());
+  node.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    const typingIn = e.target.matches("input:not([type=checkbox])");
+    if (e.key === "Escape") answer("decline");
+    else if (e.key === "Enter" && !e.target.matches("button:not(.option)")) send();
+    else if (!typingIn && /^[1-9]$/.test(e.key) && pickNumber?.(Number(e.key) - 1)) { /* picked */ }
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  return node;
 }
 
 function button(text, cls, onClick) {
@@ -996,6 +1285,7 @@ function statusText(s, queuedCount) {
 // typed: it has no Return to queue it with), Send otherwise.
 function sendMode(s, typed) {
   if (s?.phase === "running" && !(touch && typed)) return "stop";
+  if (s?.phase === "closed" && s.canReconnect) return "reconnect";
   return "send";
 }
 
@@ -1004,24 +1294,37 @@ function renderStatus() {
   const typed = !!el.input.value.trim() || attached();
   const mode = sendMode(s, typed);
   el.send.dataset.mode = mode;
-  el.send.setAttribute("aria-label", mode === "stop" ? "Stop" : "Send");
-  el.send.title = mode === "stop" ? "Stop this turn (⎋)" : "Send (↩)";
+  el.send.setAttribute("aria-label", { stop: "Stop", reconnect: "Reconnect" }[mode] || "Send");
+  el.send.title = { stop: "Stop this turn (⎋)", reconnect: "Reconnect" }[mode] || "Send (↩)";
   // Solid while the chat's ready, typed or not (as the window's): an empty
   // Send does nothing. Dimmed only while there's no agent to send to.
-  el.send.disabled = !s || s.phase === "closed" || s.phase === "starting";
+  el.send.disabled = !s || (s.phase === "closed" && mode !== "reconnect") || s.phase === "starting";
   const off = !s || s.phase === "starting" || s.phase === "closed";
   el.composer.classList.toggle("off", off);
   el.input.disabled = !!s && s.phase === "closed";
   const suggestion = !el.input.value && !attached() ? s?.suggestion : null;
-  el.input.placeholder = s?.phase === "closed" ? (s.closedReason || "This chat has ended")
+  el.input.placeholder = mode === "reconnect" ? agentName() + " stopped. Reconnect to keep going"
+    : s?.phase === "closed" ? "This chat has ended"
     : suggestion || "Message " + agentName() + "…" + (touch ? "" : "   / for commands, @ for files");
   el.useSuggestion.hidden = !(touch && suggestion && !off);
-  const { text, cls } = commandHint(s) || statusText(s, s?.queued || 0);
+  const { text, cls } = commandHint(s) || statusText(s, s?.queue?.length || 0);
   el.status.textContent = text;
   el.status.className = "status" + (cls ? " " + cls : "");
   el.status.title = text;
   renderChooser(s);
   renderRing(s?.usage);
+  renderWorkingOn(s?.workingOn || []);
+}
+
+// What you're working on here: a few plain lines the Mac wrote (WorkingOn).
+function renderWorkingOn(lines) {
+  el.workingOn.hidden = !lines.length;
+  if ([...el.workingOn.children].map((li) => li.textContent).join("\n") === lines.join("\n")) return;
+  el.workingOn.replaceChildren(...lines.map((line) => {
+    const li = document.createElement("li");
+    li.textContent = li.title = line;
+    return li;
+  }));
 }
 
 // The chooser's sections, from what the Mac says the chat has: who it's
@@ -1048,16 +1351,19 @@ function chooserSections(s) {
       label: m.name, checked: m.id === s.currentModel, run: () => command("model", { model: m.id }),
     })) });
   }
-  if (s?.modes?.length > 1) {
-    sections.push({ title: "Approvals", items: s.modes.map((m) => ({
-      label: m.name, checked: m.id === (s.currentMode || s.modes[0].id), run: () => command("mode", { mode: m.id }),
-    })) });
-  }
   return sections;
 }
 
+// The approval mode's own menu: what the agent offers (Auto, Plan, …).
+function modeSections(s) {
+  if (!(s?.modes?.length > 1)) return [];
+  return [{ title: "Approvals", items: s.modes.map((m) => ({
+    label: m.name, checked: m.id === (s.currentMode || s.modes[0].id), run: () => command("mode", { mode: m.id }),
+  })) }];
+}
+
 // The chooser's title: Claude's model and effort ("Opus 5.5 · High"), else
-// what each section has picked ("o3 · Ask") — just the first when narrow.
+// what each section has picked ("o3") — just the first when narrow.
 function chooserTitle(sections, narrow, claude) {
   const parts = claude ? [claude.model, claude.effort]
     : sections.filter((sec) => sec.title !== "Account").map((sec) => sec.items.find((i) => i.checked)?.label);
@@ -1083,6 +1389,11 @@ function renderChooser(s) {
   el.chooser.title = sections.filter((sec) => sec.title !== "Account")
     .map((sec) => sec.title + ": " + (sec.items.find((i) => i.checked)?.label || "")).join("\n");
   el.chooser.setAttribute("aria-label", "Model and options: " + title);
+  const mode = modeSections(s)[0]?.items.find((i) => i.checked)?.label || "";
+  el.mode.hidden = !mode;
+  el.modeTitle.textContent = mode;
+  el.mode.title = "Approvals: " + mode;
+  el.mode.setAttribute("aria-label", "Approvals: " + mode);
   // Whose Claude and where it runs, beside +; not when narrow (as the window's).
   el.place.hidden = !s?.place || narrow;
   el.place.textContent = s?.place || "";
@@ -1090,14 +1401,16 @@ function renderChooser(s) {
 }
 
 el.chooser.addEventListener("click", () => openMenu(el.chooser, chooserSections(state.status)));
+el.mode.addEventListener("click", () => openMenu(el.mode, modeSections(state.status)));
 // Narrow, the chooser says just the model; and what's under the transcript
 // (cards, composer) is what the jump-to-newest button sits above.
 const belowSizes = new ResizeObserver(() => {
   renderChooser(state.status);
-  document.documentElement.style.setProperty("--below", (el.cards.offsetHeight + el.composer.offsetHeight) + "px");
+  document.documentElement.style.setProperty("--below", (el.cards.offsetHeight + el.workingOn.offsetHeight + el.composer.offsetHeight) + "px");
 });
 belowSizes.observe(el.composer);
 belowSizes.observe(el.cards);
+belowSizes.observe(el.workingOn);
 
 // The context window's fill: green, orange from 70 %, red from 90 % (where
 // auto-compact comes); hover says how full and what it's cost.
@@ -1229,8 +1542,9 @@ el.plus.addEventListener("click", () => openMenu(el.plus, plusSections()));
 
 // The window hands the keyboard to the chat: to the open question, else the message box.
 window.sandshellFocusComposer = () => {
-  const field = el.cards.querySelector("input, textarea, button.primary");
-  (field || el.input).focus();
+  const question = el.cards.querySelector('[data-card="question"]');
+  // A field of the card being typed in keeps it.
+  if (!question?.contains(document.activeElement)) (question || el.input).focus();
 };
 
 // ---------- Composer ----------
@@ -1255,6 +1569,7 @@ el.composer.addEventListener("submit", (e) => {
   e.preventDefault();
   // The round button in Stop stops, whatever's typed (Return queues it).
   if (el.send.dataset.mode === "stop" && e.submitter === el.send) { command("cancel", {}); return; }
+  if (el.send.dataset.mode === "reconnect") { command("reconnect", {}, el.send); return; }
   submit();
 });
 
@@ -2541,45 +2856,212 @@ function onTranscriptClick(e) {
   }
 }
 
-// Find (⌘F, ⌘G, ⇧⌘G come from the window).
+// Find in this chat (⌘F, ⌘G, ⇧⌘G, ⌘E come from the window): a bar at the top,
+// every match marked, the one you're at in a stronger color. The keyboard
+// stays in its field, so you can go on typing. What's searched is what was
+// said, folded parts too (going to a match unfolds it), and the tool calls
+// that are open.
 function find(action) {
-  if (!ui.find) {
-    const bar = document.createElement("div");
-    bar.id = "find";
-    const input = document.createElement("input");
-    input.type = "search";
-    input.placeholder = "Find";
-    input.setAttribute("aria-label", "Find in the conversation");
-    const count = document.createElement("span");
-    count.className = "count";
-    const prev = actionButton("prev", "‹", "Previous (⇧⌘G)");
-    const next = actionButton("next", "›", "Next (⌘G)");
-    const done = actionButton("done", "Done");
-    bar.append(input, count, prev, next, done);
-    document.body.append(bar);
-    ui.find = { bar, input, count };
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); find(e.shiftKey ? "previous" : "next"); }
-      if (e.key === "Escape") { e.preventDefault(); find("hide"); }
-    });
-    input.addEventListener("input", () => { getSelection().removeAllRanges(); if (input.value) find("next"); else count.textContent = ""; });
-    prev.addEventListener("click", () => find("previous"));
-    next.addEventListener("click", () => find("next"));
-    done.addEventListener("click", () => find("hide"));
+  const f = ui.find ||= findBar();
+  if (action === "hide") return hideFind();
+  if (action === "selection") {   // Use Selection for Find: ⌘G goes to the next one
+    const text = getSelection().toString().trim();
+    if (text) { f.input.value = text; f.at = null; refreshFind(); }
+    return;
   }
-  const f = ui.find;
-  if (action === "hide") { f.bar.classList.remove("shown"); return; }
-  if (action === "show" || !f.bar.classList.contains("shown")) {
+  const opening = !f.bar.classList.contains("shown");
+  if (opening) {
+    f.back = document.activeElement;
     f.bar.classList.add("shown");
-    f.input.focus();
-    f.input.select();
-    if (action === "show") return;
+    f.watch.observe(el.transcript, { childList: true, subtree: true, characterData: true });
+    f.at = null;
   }
-  if (!f.input.value) return;
-  // window.find searches from the selection: keep it out of the find field.
+  if (action === "show" || opening) { f.input.focus(); f.input.select(); }
+  // Finding searches the whole chat: its earlier messages too, if the page
+  // hasn't them. All of it is drawn afresh then, and the match shown again.
+  if (state.omitted > 0 && !f.waiting) {
+    f.waiting = true;
+    native?.postMessage({ name: "showEarlier" });
+  }
+  if (action === "show" || opening) { refreshFind(); if (f.input.value) goToMatch(f.index); return; }
+  if (!f.matches.length) return;
+  const step = action === "previous" ? -1 : 1;
+  goToMatch((f.index + step + f.matches.length) % f.matches.length);
+}
+
+function findBar() {
+  const bar = document.createElement("div");
+  bar.id = "find";
+  bar.setAttribute("role", "search");
+  const input = document.createElement("input");
+  input.type = "text";
+  input.placeholder = "Find in Chat";
+  input.spellcheck = false;
+  input.setAttribute("autocorrect", "off");
+  input.setAttribute("aria-label", "Find in the conversation");
+  const count = document.createElement("span");
+  count.className = "count";
+  count.setAttribute("aria-live", "polite");
+  const prev = actionButton("prev", "‹", "Previous (⇧⌘G)");
+  const next = actionButton("next", "›", "Next (⌘G)");
+  const done = actionButton("done", "Done", "Close (Esc)");
+  bar.append(input, count, prev, next, done);
+  document.body.append(bar);
+  bar.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); find("hide"); }
+    else if (e.key === "Enter" && e.target === input) { e.preventDefault(); find(e.shiftKey ? "previous" : "next"); }
+  });
+  input.addEventListener("input", () => { refreshFind(); goToMatch(ui.find.index); });
+  for (const b of [prev, next, done]) b.addEventListener("mousedown", (e) => e.preventDefault());   // the field keeps the keyboard
+  prev.addEventListener("click", () => find("previous"));
+  next.addEventListener("click", () => find("next"));
+  done.addEventListener("click", () => find("hide"));
+  // The chat goes on while the bar is open: what's marked follows it.
+  let timer = null;
+  const watch = new MutationObserver(() => {
+    timer ||= setTimeout(() => {
+      timer = null;
+      const f = ui.find;
+      if (!f.bar.classList.contains("shown")) return;
+      const again = f.waiting && !state.omitted;
+      if (again) f.waiting = false;
+      refreshFind();
+      if (again && f.input.value) goToMatch(f.index);
+    }, 120);
+  });
+  return { bar, input, count, watch, matches: [], index: -1, at: null, waiting: false, back: null };
+}
+
+function hideFind() {
+  const f = ui.find;
+  if (!f.bar.classList.contains("shown")) return;
+  f.bar.classList.remove("shown");
+  f.watch.disconnect();
+  f.waiting = false;
+  f.matches = [];
+  CSS.highlights.delete("find");
+  CSS.highlights.delete("find-here");
+  // The keyboard goes back to where it was: in the page, or in the window.
   f.input.blur();
-  const found = window.find(f.input.value, false, action === "previous", true);
-  f.count.textContent = found ? "" : "Not found";
+  if (f.back?.isConnected && f.back !== document.body) f.back.focus({ preventScroll: true });
+  native?.postMessage({ name: "findDone" });
+}
+
+// An item's text as it's searched: its text nodes, and where each starts.
+// Words styled apart ("The **answer**") read on; blocks don't run together.
+function findText(node) {
+  const nodes = [];
+  let text = "", block = null;
+  const walker = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(n) {
+      if (n.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (n.matches("button, .actions, .code-actions, .copy-code, .cmd-actions, style, script")) return NodeFilter.FILTER_REJECT;
+      // A closed tool call's input and output: only its title shows.
+      if (n.matches(".tool details:not([open]) > .body")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_SKIP;
+    },
+  });
+  let n;
+  while ((n = walker.nextNode())) {
+    const within = n.parentElement.closest("p, li, pre, td, th, h1, h2, h3, h4, h5, h6, blockquote, summary, div, .diff > *");
+    if (block && within !== block) text += "\u0000";
+    block = within;
+    nodes.push({ node: n, start: text.length });
+    text += n.data;
+  }
+  return { text, nodes };
+}
+
+// Every match, in order, and which one you're at: the one you were at, or the
+// first from there on; to start with, the first from the top of what shows.
+function refreshFind() {
+  const f = ui.find;
+  const wanted = f.input.value.trim();
+  f.matches = [];
+  if (wanted) {
+    // Upper or lower case, and however a line of it is broken.
+    const pattern = new RegExp(wanted.replace(/[.*+?^${}()|[\]\\\/]/g, "\\$&").replace(/\s+/g, "\\s+"), "giu");
+    const items = [...el.transcript.children].filter((n) => n.matches(".item:not(.collapsed, .omitted)"));
+    for (const [order, item] of items.entries()) {
+      const { text, nodes } = findText(item);
+      let i = 0;
+      for (const m of text.matchAll(pattern)) {
+        const end = m.index + m[0].length;
+        while (i + 1 < nodes.length && nodes[i + 1].start <= m.index) i++;
+        let j = i;
+        while (j + 1 < nodes.length && nodes[j + 1].start < end) j++;
+        const range = document.createRange();
+        range.setStart(nodes[i].node, m.index - nodes[i].start);
+        range.setEnd(nodes[j].node, end - nodes[j].start);
+        f.matches.push({ range, order, id: item.dataset.id, start: m.index });
+      }
+    }
+  }
+  f.index = matchToStartAt(f);
+  CSS.highlights.set("find", new Highlight(...f.matches.map((m) => m.range)));
+  showFindPlace();
+}
+
+function matchToStartAt(f) {
+  if (!f.matches.length) return -1;
+  let from = -1;
+  if (f.at) {
+    const node = state.nodes.get(f.at.id);
+    const order = [...el.transcript.children].filter((n) => n.matches(".item:not(.collapsed, .omitted)")).indexOf(node);
+    if (order >= 0) from = f.matches.findIndex((m) => m.order > order || (m.order === order && m.start >= f.at.start));
+  } else {
+    const top = el.transcript.getBoundingClientRect().top;
+    // One folded away has no place of its own: its item's.
+    from = f.matches.findIndex((m) => matchRect(m).bottom > top);
+    // Nothing from here to the end: the nearest one above.
+    if (from < 0) from = f.matches.length - 1;
+  }
+  return Math.max(from, 0);
+}
+
+function matchRect(m) {
+  const r = m.range.getBoundingClientRect();
+  return r.height ? r : state.nodes.get(m.id)?.getBoundingClientRect() || r;
+}
+
+function showFindPlace() {
+  const f = ui.find;
+  const here = f.matches[f.index];
+  const mark = new Highlight(...(here ? [here.range] : []));
+  mark.priority = 1;
+  CSS.highlights.set("find-here", mark);
+  const typed = f.input.value.trim();
+  f.count.textContent = here ? (f.index + 1) + " of " + f.matches.length : typed ? "Not found" : "";
+  f.count.classList.toggle("none", !here && !!typed);
+}
+
+// Go to a match: unfold what hides it, and bring it into view if it isn't.
+function goToMatch(index) {
+  const f = ui.find;
+  f.index = index;
+  showFindPlace();
+  const m = f.matches[index];
+  if (!m) return;
+  f.at = { id: m.id, start: m.start };
+  const around = m.range.startContainer.parentElement;
+  const folded = around.closest("details:not([open])");
+  if (folded && !around.closest("summary")) folded.open = true;
+  around.closest(".bubble.folded")?.querySelector(":scope > .more")?.click();
+  const pre = around.closest("pre");
+  let r = m.range.getBoundingClientRect();
+  if (pre) {
+    const box = pre.getBoundingClientRect();
+    if (r.left < box.left || r.right > box.right) pre.scrollLeft += r.left - box.left - box.width / 3;
+  }
+  const t = el.transcript, box = t.getBoundingClientRect();
+  r = m.range.getBoundingClientRect();
+  // Clear of the bar, and of what lies over the transcript's end.
+  const above = Math.max(box.top, f.bar.getBoundingClientRect().bottom) + 8;
+  if (r.top < above || r.bottom > box.bottom - 24) {
+    t.scrollTop += r.top - box.top - box.height / 3;
+    pinned = nearBottom();
+  }
 }
 
 // A selection made in a code block ends at its text. A triple-click there

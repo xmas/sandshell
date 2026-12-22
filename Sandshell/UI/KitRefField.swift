@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// "Choose Folder…  [kit reference]  Add" — adding a kit (Settings ▸ Kits) or
-/// an agent from its kit (Settings ▸ Agents), one row for both.
+/// "Choose Folder…  [kit reference]  Add" — adding a kit (Folder Settings ▸ Kits) or
+/// an agent from its kit (Folder Settings ▸ Kits ▸ Custom Agents), one row for both.
 struct KitRefAddRow: View {
     @Binding var ref: String
     var prompt: String

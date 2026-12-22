@@ -1,23 +1,20 @@
 import SwiftUI
 
-/// The per-root inspector panes. All app settings live here — there is no
-/// separate global Settings window.
+/// Sandshell Settings' panes (⌘,): the app's own settings, for every folder.
+/// A folder's are in its Folder Settings (`FolderSettingsPane`, ⇧⌘,).
 enum InspectorPane: String, CaseIterable, Identifiable {
-    case general, sandboxes, folders, mounts, kits, agents, git, terminal, editor
+    case general, accounts, appearance, editor, sandboxes, remote
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
 
     var symbol: String {
         switch self {
         case .general: "gearshape.fill"
-        case .sandboxes: "shippingbox.fill"
-        case .folders: "folder.fill"
-        case .mounts: "externaldrive.fill"
-        case .kits: "cube.fill"
-        case .agents: "person.crop.square.fill"
-        case .git: "arrow.triangle.branch"
-        case .terminal: "terminal.fill"
+        case .accounts: "at"
+        case .appearance: "paintpalette.fill"
         case .editor: "chevron.left.forwardslash.chevron.right"
+        case .sandboxes: "shippingbox.fill"
+        case .remote: "antenna.radiowaves.left.and.right"
         }
     }
 
@@ -25,14 +22,11 @@ enum InspectorPane: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .general: .gray
+        case .accounts: .blue
+        case .appearance: .purple
+        case .editor: .indigo
         case .sandboxes: .brown
-        case .folders: .indigo
-        case .mounts: .blue
-        case .kits: .green
-        case .agents: .pink
-        case .git: .orange
-        case .terminal: .teal
-        case .editor: .purple
+        case .remote: .green
         }
     }
 }

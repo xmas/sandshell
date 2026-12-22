@@ -707,7 +707,7 @@ final class TerminalStackController: NSViewController {
     /// A launch failure over kits sbx can't use here (`LegacyKitsError`): turn them off and go again.
     private let turnOffKitsButton = NSButton(title: "Turn Off Kit", target: nil, action: nil)
     private var kitsToTurnOff: [String] = []
-    private var editSettingsPane: InspectorPane = .kits
+    private var editSettingsPane: FolderSettingsPane = .kits
 
     private let host = NSView()
     /// The active session's identity, published to the window's native toolbar
@@ -1000,9 +1000,9 @@ final class TerminalStackController: NSViewController {
             showBuildLog(agent)
         }
         let lower = message.lowercased()
-        editSettingsPane = lower.contains("kit") ? .kits : lower.contains("mount") ? .mounts : .sandboxes
+        editSettingsPane = lower.contains("kit") ? .kits : .sandbox
         editSettingsButton.title = editSettingsPane == .kits ? "Edit Kits…"
-            : editSettingsPane == .mounts ? "Edit Mounts…" : "Sandbox Settings…"
+            : lower.contains("mount") ? "Edit Mounts…" : "Sandbox Settings…"
         editSettingsButton.isHidden = !inSandbox
         // Kits in sbx's older format: one click turns them off and starts it again.
         kitsToTurnOff = (inSandbox ? session : nil)
@@ -2056,24 +2056,30 @@ final class TerminalStackController: NSViewController {
             view.applySendColor(sidebarHex: controller.rootProfile.sidebarHex, dark: theme.isDark)
             attachInspector(to: view, chat: chat, sessionID: id)
             // None of these is this pane's: the chat moves to whichever pane shows it.
-            view.onReconnect = { [weak surfaces = self.surfaces] in surfaces?.paneShowing(id)?.reconnectChat(id) }
+            view.onReconnect = { [weak chat] in _ = chat?.onReconnect?() }
+            chat.onReconnect = { [weak surfaces = self.surfaces] in
+                guard let pane = surfaces?.paneShowing(id) else { return false }
+                // After the page that asked has its answer: this closes it.
+                Task { pane.reconnectChat(id) }
+                return true
+            }
             // Claude refused the sign-in: a terminal to sign in from, on the Mac or in its sandbox.
             view.onSignIn = { [weak view] in
                 (view?.window?.windowController as? MainWindowController)?
                     .signInToClaude(account: accountName, sandbox: onMac ? nil : containerName)
             }
             // Its agent asking for a browser: asked above the composer too.
-            view.onBrowserAnswer = { [controller] allow in BrowserHub.hub(for: controller.rootURL).answer(allow) }
+            chat.onBrowserAnswer = { [controller] allow in BrowserHub.hub(for: controller.rootURL).answer(allow) }
             let folderName = controller.rootURL.lastPathComponent
-            view.watchBrowserQuestion(controller.$browsers
+            chat.watchBrowserQuestion(controller.$browsers
                 .map { $0[id]?.contains(where: \.isAsking) == true ? folderName : nil }.eraseToAnyPublisher())
             // Its sandbox waiting to reach a host: asked above the composer.
             if !onMac {
-                view.onNetworkAnswer = { [weak view] request, answer in
+                chat.onNetworkAnswer = { [weak view] request, answer in
                     NetworkRequests.shared.answerAndTell(request, answer, in: view?.window)
                 }
                 view.onShowNetworkRequests = { NetworkRequestsWindowController.shared.show() }
-                view.watchNetworkRequests(NetworkRequests.shared.$pending
+                chat.watchNetworkRequests(NetworkRequests.shared.$pending
                     .map { $0.filter { $0.sandbox == containerName } }.eraseToAnyPublisher())
             }
             let placeText = { [weak controller, weak chat] () -> String? in

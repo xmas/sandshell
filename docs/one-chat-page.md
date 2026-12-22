@@ -78,15 +78,14 @@ build the window's own composer back (tests have that one unless they ask).
 
 Epic xmas-sandshell-vfkt (slices .1–.9).
 
-- **Slices 1, 2 and 3: done.** Devices use the page's pill, bar and chooser now
-  (Account, Claude's Model with Older and Other model id…, Effort,
-  Approvals), and so does the window in a debug build. A pick goes through
+- **Slices 1 to 4: built** (4 not yet looked at in a debug run or on a phone). Devices use the page's pill, bar and chooser now
+  (Account, Claude's Model with Older and Other model id…, Effort; the
+  approval mode has a control of its own beside it), and so does the window in a debug build. A pick goes through
   `ChatSession.pickClaudeModel` / `pickClaudeEffort`, from the window or a
   device alike.
 - **Still missing in the window with the page's composer**, until later
-  slices: the empty state (hidden: it would cover the composer), the
-  native-only cards (sign-in, browser, network, queued, plan, start details),
-  and Session details with MCP servers (+ ▸ MCP Servers…).
+  slices: the empty state (hidden: it would cover the composer), and Session
+  details with MCP servers (+ ▸ MCP Servers…).
 - **Typing (slice 3).** What a `/…` or `@…` could be is the Mac's answer
   (`complete`); a mention is plain text in the field, tinted, and goes with the
   message as a file (`send`'s `files`: only from inside the chat's folder). The
@@ -102,4 +101,17 @@ Epic xmas-sandshell-vfkt (slices .1–.9).
   `DeskColors`): the list wears the open chat's, or the one all the chats
   share; every row has its folder's tile; Send is filled with it. The title
   stays plain, as the pane strip is.
-- **Next: slice 4, the cards.**
+- **Cards (slice 4).** What each says is on the wire (`Status.browser`,
+  `network`, `signIn`, `start`, `plan`, `queue`, `canReconnect`; a question's
+  option details, previews, defaults), worded once in `ChatSession`, whose
+  hooks (`onBrowserAnswer`, `onNetworkAnswer`, `onReconnect`) the pane sets, so
+  the native cards, the page and a device all answer the same way. The page
+  keeps a card's element until what it's about changes, so a half-filled one
+  keeps what's typed. **What a paired device can't do:** give the folder's
+  agents a browser, or allow a host for every sandbox. Those outlast the chat,
+  so the Mac refuses them from a device (`RemoteHub.answerBrowser`,
+  `answerNetwork`); it can say not now, and allow a host for the chat's own
+  sandbox. Sign In…, Show Log and Network Requests… are the window's
+  (`config.canUseMac`). A device can reconnect only a chat some pane shows
+  (xmas-sandshell-vfkt.10).
+- **Next: slice 5, the empty state.**

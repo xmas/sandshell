@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings ▸ Kits pane (peer to Mounts). Lists registered kits with a checkbox
+/// Folder Settings ▸ Kits (peer to Mounts). Lists registered kits with a checkbox
 /// to apply them to this workspace; Apply & Rebuild recreates the sandbox.
 struct KitConfigView: View {
     @Bindable var model: KitConfigModel
@@ -109,8 +109,7 @@ struct KitConfigView: View {
         // (the wizard window is 580pt wide) — forcing the 780pt inspector-pane
         // width here clipped every row's leading text against the narrower
         // wizard, matching MountConfigView's embedded handling.
-        .frame(width: embedded ? nil : InspectorMetrics.paneWidth,
-              height: embedded ? nil : InspectorMetrics.paneHeight)
+        .settingsPaneFrame(unless: embedded)
         .sheet(isPresented: $browsingHub) {
             KitHubBrowserView(isRegistered: { model.isRegistered($0) },
                               onAdd: { model.add(hub: $0) })

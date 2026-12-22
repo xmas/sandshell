@@ -7,13 +7,9 @@ import Observation
 final class InspectorSelection {
     private(set) var pane: InspectorPane
 
-    init(_ pane: InspectorPane) { self.pane = Self.tab(for: pane) }
+    init(_ pane: InspectorPane) { self.pane = pane }
 
     func select(_ pane: InspectorPane) {
-        let tab = Self.tab(for: pane)
-        if tab != self.pane { self.pane = tab }
+        if pane != self.pane { self.pane = pane }
     }
-
-    /// Git & Remote has no tab yet: it opens on General.
-    private static func tab(for pane: InspectorPane) -> InspectorPane { pane == .git ? .general : pane }
 }

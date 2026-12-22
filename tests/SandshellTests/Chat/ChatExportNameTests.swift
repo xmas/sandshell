@@ -77,12 +77,12 @@ struct ChatBrowserQuestionTests {
         let path = folder.path(percentEncoded: false)
         let chat = ChatSessionView(session: ChatSession(title: "Claude", containerName: "test-sandbox", workdir: path, home: path))
         let asking = CurrentValueSubject<String?, Never>(nil)
-        chat.watchBrowserQuestion(asking.eraseToAnyPublisher())
+        chat.session.watchBrowserQuestion(asking.eraseToAnyPublisher())
         #expect(!chat.isAskingForBrowser)
         asking.send("Code")
         #expect(chat.isAskingForBrowser)
         var answers: [Bool] = []
-        chat.onBrowserAnswer = { answers.append($0) }
+        chat.session.onBrowserAnswer = { answers.append($0) }
         let allow = try #require(Self.button("chat-browser-allow", in: chat))
         allow.performClick(nil)
         #expect(answers == [true])

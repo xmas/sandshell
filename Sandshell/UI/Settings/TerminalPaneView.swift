@@ -77,7 +77,7 @@ struct TerminalPaneView: View {
             ThemeScopeButtons(theme: theme)
         }
         .formStyle(.grouped)
-        .frame(width: InspectorMetrics.paneWidth, height: InspectorMetrics.paneHeight)
+        .settingsPaneFrame()
     }
 
     private var shownPalette: TerminalPalette {

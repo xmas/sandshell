@@ -192,11 +192,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 func answer(_ title: String, _ answer: NetworkAnswer) -> NSMenuItem {
                     NSMenuItem(title) { requests.answerAndTell(request, answer) }
                 }
-                var answers = [NSMenuItem]()
-                if request.offers("allow") { answers.append(answer("Allow in “\(request.sandbox)”", .allow)) }
-                answers.append(answer("Allow Everywhere", .allowEverywhere))
-                if request.offers("dismiss") { answers.append(answer("Don’t Allow", .dismiss)) }
-                answers.append(answer("Block Everywhere", .blockEverywhere))
+                func answers(everywhere: Bool) -> [NSMenuItem] {
+                    request.answers.filter { $0.isEverywhere == everywhere }
+                        .map { answer($0.title(sandbox: request.sandbox), $0) }
+                }
+                let answers = answers(everywhere: false) + [.separator()] + answers(everywhere: true)
                 let item = NSMenuItem("\(request.host) — \(request.sandbox)", symbol: "network", submenu: answers)
                 item.toolTip = request.summary.isEmpty ? request.target : request.summary
                 menu.addItem(item)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings ▸ Agents pane.
+/// Folder Settings ▸ Kits ▸ Custom Agents.
 struct AgentConfigView: View {
     @Bindable var model: AgentConfigModel
     @State private var pickingSymbolFor: AgentProfile?
@@ -44,7 +44,7 @@ struct AgentConfigView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: InspectorMetrics.paneWidth, height: InspectorMetrics.paneHeight)
+        .settingsPaneFrame()
         .sheet(item: $pickingSymbolFor) { profile in
             SymbolPickerView(selection: $model[iconFor: profile.agent])
         }
