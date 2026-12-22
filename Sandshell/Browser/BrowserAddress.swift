@@ -4,18 +4,38 @@ import Foundation
 /// page's address in the short form the field and the sidebar show.
 /// (Ported from Workbench, MIT, © 2026 Matt Birchler.)
 enum BrowserAddress {
-    /// The page for what was typed: an address, a bare port (a dev server),
-    /// or a web search for anything else.
+    /// The page for what you typed: an address, a file's path, a bare port
+    /// (a dev server), or a web search for anything else.
     static func url(from typed: String) -> URL? {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return address(from: text) ?? (text.isEmpty || hasScheme(text) ? nil : search(text))
+    }
+
+    /// The page an agent named, never a search: one that got an address wrong
+    /// would send it (a path, a name) to a search engine, with nobody asked.
+    /// On a website "/about" is that site's, but a path in `root`, the folder
+    /// it works in, is that file, not something to ask the site for.
+    static func url(fromAgent said: String, on page: URL? = nil, root: URL) -> URL? {
+        let text = said.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = text.first, "/?#.".contains(first) else { return address(from: text) }
+        let folder = root.path(percentEncoded: false)
+        let isOurs = text.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
+        guard let page, page.host() != nil || page.isFileURL, !isOurs else { return address(from: text) }
+        return URL(string: text, relativeTo: page)?.absoluteURL
+    }
+
+    /// An address, a bare port or a file's whole path; nil for anything else.
+    private static func address(from typed: String) -> URL? {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if let port = Int(text), (1...65535).contains(port), text.allSatisfy(\.isNumber) {
             return URL(string: "http://localhost:\(port)")
         }
         if hasScheme(text) { return URL(string: text) }
-        guard looksLikeAddress(text) else { return search(text) }
+        if text.hasPrefix("/") || text.hasPrefix("~/") { return URL(filePath: (text as NSString).expandingTildeInPath) }
+        guard looksLikeAddress(text) else { return nil }
         let scheme = isPrivate(host: hostPart(of: text)) ? "http" : "https"
-        guard let url = URL(string: "\(scheme)://\(text)"), url.host() != nil else { return search(text) }
+        guard let url = URL(string: "\(scheme)://\(text)"), url.host() != nil else { return nil }
         return url
     }
 

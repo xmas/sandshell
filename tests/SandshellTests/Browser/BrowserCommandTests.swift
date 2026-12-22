@@ -93,6 +93,31 @@ struct BrowserReachTests {
     @Test(arguments: [("5173", "http://localhost:5173"), ("localhost:3000/a", "http://localhost:3000/a"), ("example.com", "https://example.com"),
                       ("https://a.b/c", "https://a.b/c"), ("how tall is it", "https://www.google.com/search?q=how%20tall%20is%20it")])
     func typed(_ text: String, _ address: String) { #expect(BrowserAddress.url(from: text)?.absoluteString == address) }
+
+    @Test func aPathYouTypeIsThatFile() {
+        #expect(BrowserAddress.url(from: "/Users/x/a b/page.html") == URL(filePath: "/Users/x/a b/page.html"))
+        #expect(BrowserAddress.url(from: "~/page.html")?.path().hasSuffix("/page.html") == true)
+        #expect(BrowserAddress.url(from: "~/page.html")?.isFileURL == true)
+    }
+
+    /// An agent's address is never a search, and a path in its folder is never
+    /// asked of the website it's on.
+    @Test(arguments: [
+        ("/Users/x/app/_sheet.html", nil, "file:///Users/x/app/_sheet.html"),
+        ("/Users/x/app/_sheet.html", "https://a.b/c", "file:///Users/x/app/_sheet.html"),
+        ("/etc/hosts", nil, "file:///etc/hosts"),   // refused where it's loaded (BrowserReach)
+        ("/about", "https://a.b/c", "https://a.b/about"),
+        ("?q=1", "https://a.b/c", "https://a.b/c?q=1"),
+        ("other.html", nil, "https://other.html"),
+        ("./other.html", "file:///Users/x/app/page.html", "file:///Users/x/app/other.html"),
+        ("5173", nil, "http://localhost:5173"),
+        ("example.com", "https://a.b/c", "https://example.com"),
+        ("how tall is it", nil, nil), ("secret-name", "https://a.b/c", nil), (".sandshell/x.html", nil, nil), ("#top", nil, nil), ("", nil, nil),
+    ] as [(String, String?, String?)])
+    func anAgentsAddressIsNeverASearch(said: String, page: String?, address: String?) {
+        let url = BrowserAddress.url(fromAgent: said, on: page.flatMap(URL.init(string:)), root: URL(filePath: "/Users/x/app", directoryHint: .isDirectory))
+        #expect(url?.absoluteString == address)
+    }
 }
 
 @Suite(.tags(.fileSystem))

@@ -509,7 +509,7 @@ final class BrowserHub: ObservableObject {
     }
 
     private func open(_ text: String, new: Bool, named name: String?, for session: UUID?) async throws -> String {
-        guard let url = BrowserAddress.url(from: text) else { throw BrowserPage.Problem("“\(text)” isn't an address.") }
+        guard let url = BrowserAddress.url(fromAgent: text, root: root) else { throw Self.notAnAddress(text) }
         let record: BrowserRecord
         if !new, !browsers(of: session).isEmpty { record = try browser(name, of: session) } else {
             record = add(to: session)
@@ -535,6 +535,10 @@ final class BrowserHub: ObservableObject {
 
     private static func serverHint(_ url: URL) -> String {
         BrowserAddress.isLoopback(host: url.host() ?? "") ? " Is its server running, and listening on 0.0.0.0 rather than 127.0.0.1?" : ""
+    }
+
+    private static func notAnAddress(_ text: String) -> BrowserPage.Problem {
+        .init("“\(text)” isn't an address, so nothing was opened or searched for. For a file, give its whole path; to search the web, open a search site's address.")
     }
 
     private static let takenOver = BrowserPage.Problem("The user took this browser over, so nothing was done. Say what you wanted to do, and carry on once they give it back (reading it and pictures still work).")
@@ -567,10 +571,7 @@ final class BrowserHub: ObservableObject {
             page.forward(); said = "Went forward."
         case .reload: page.reload(); said = "Reloaded."
         case .go(let text):
-            let relative = text.hasPrefix("/") || text.hasPrefix("?") || text.hasPrefix("#") || text.hasPrefix(".")
-            guard let url = relative ? URL(string: text, relativeTo: page.url)?.absoluteURL : BrowserAddress.url(from: text) else {
-                throw BrowserPage.Problem("“\(text)” isn't an address.")
-            }
+            guard let url = BrowserAddress.url(fromAgent: text, on: page.url, root: root) else { throw Self.notAnAddress(text) }
             try await load(url, in: page, for: session)
             said = "Went there."
         default: return ""
