@@ -150,27 +150,3 @@ struct SetupSummaryTests {
         #expect(try String(contentsOfFile: path("ran"), encoding: .utf8).split(separator: "\n").map(String.init) == ran)
     }
 }
-// TEMP-LOOK
-import SwiftUI
-@MainActor struct TempLookTests {
-    @Test func look() async throws {
-        let out = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../.sandshell/look").standardizedFileURL
-        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let states: [(String, SbxSetupModel)] = [
-            ("nobrew", .init(state: .missing(hasHomebrew: false))), ("running", .init(state: .missing(hasHomebrew: true), isRunning: true)),
-            ("signedout", .init(state: .signedOut)), ("ready", .init(state: .installed(isSignedIn: true)))]
-        for (name, sbx) in states {
-            let host = NSHostingView(rootView: WelcomeView(sbx: sbx, onStartChatting: {}, onChatInFolder: { false }, onSetUpSandboxes: {}, onSbxGuide: {}, onDismiss: {}))
-            let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -6000, y: 0), size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: .darkAqua)
-            window.contentView = host
-            window.orderFrontRegardless()
-            defer { window.orderOut(nil); window.close() }
-            try await Task.sleep(for: .milliseconds(400))
-            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: rep)
-            try #require(rep.representation(using: .png, properties: [:])).write(to: out.appending(path: "ocean-\(name).png"))
-        }
-    }
-}
