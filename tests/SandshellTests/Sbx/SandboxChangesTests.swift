@@ -122,29 +122,43 @@ struct SandboxChangesTests {
 
     // MARK: Network rules
 
-    /// `sbx policy ls box --json`'s shape (0.5x): every sandbox's rules, and box's.
-    static func rule(_ hosts: [String], decision: String = "allow", appliesTo: String = "sandbox:box", scope: String = "sandbox",
-                     origin: String = "local", createdVia: String? = "added", type: String = "network",
+    /// A rule as `sbx policy ls --json` has it.
+    static func rule(_ hosts: [String], decision: String = "allow", scope: String = "sandbox:box", origin: String = "scoped",
+                     createdVia: String = "added", type: String = "network", actions: [String] = ["net:connect:tcp"],
                      more: [String: Any] = [:]) -> [String: Any] {
-        var rule: [String: Any] = ["id": UUID().uuidString, "policy_id": "local-policy", "scope": scope, "applies_to": appliesTo,
-                                   "resource_type": type, "decision": decision, "resources": hosts, "origin": origin,
-                                   "layer": origin, "status": "active"]
-        rule["created_via"] = createdVia
-        return rule.merging(more) { $1 }
+        ["id": UUID().uuidString, "scope": scope, "applies_to": scope == "global" ? "all" : scope, "resource_type": type,
+         "decision": decision, "resources": hosts, "origin": origin, "layer": "local", "status": "active",
+         "provenance": ["created_via": createdVia], "actions": actions].merging(more) { $1 }
     }
+
+    /// What sbx printed on 2026-12-21 for a host allowed on a request.
+    @Test func anApprovalAsSbxListsItIsAnAllowedHost() throws {
+        let json = """
+        { "rules": [ {
+              "id": "19afd526-3d91-4360-bb4f-a2a699722c94", "name": "approval:19afd526-3d91-4360-bb4f-a2a699722c94",
+              "policy_id": "0db4353e-339c-5180-87c1-cbbccc1cd3c3",
+              "scope": "sandbox:box", "applies_to": "sandbox:box", "resource_type": "network", "decision": "allow",
+              "resources": [ "developer.apple.com:443" ],
+              "origin": "scoped", "layer": "local", "status": "active", "editable": true, "sandbox_id": "box",
+              "provenance": { "created_via": "approval" }, "actions": [ "net:connect:tcp" ] } ] }
+        """
+        #expect(SandboxChanges.networkRules(policy: json) == .init(allowed: ["developer.apple.com:443"]))
+    }
+
     static func policy(_ rules: [[String: Any]]) -> String {
         String(decoding: try! JSONSerialization.data(withJSONObject: ["rules": rules]), as: UTF8.self)
     }
 
     @Test func onlyTheSandboxsOwnNetworkRulesCount() throws {
         let rules = try #require(SandboxChanges.networkRules(policy: Self.policy([
-            Self.rule(["api.anthropic.com:443"], appliesTo: "all", scope: "global", createdVia: "default"),
-            Self.rule(["everywhere.com:443"], appliesTo: "all", scope: "global"),
-            Self.rule(["from-a-kit.com"], origin: "kit", createdVia: "provisioned"),
+            Self.rule(["api.anthropic.com:443"], scope: "global", origin: "local", createdVia: "default"),
+            Self.rule(["everywhere.com:443"], scope: "global", origin: "local"),
+            Self.rule(["from-a-kit.com"], origin: "kit"),
+            Self.rule(["from-an-app.com"], createdVia: "provisioned"),
             Self.rule(["the-org.com"], origin: "org"),
             Self.rule(["huggingface.co:443"], createdVia: "approval"),
             Self.rule(["example.com", "*.example.org"]),
-            Self.rule(["ads.example.com"], decision: "deny"),
+            Self.rule(["ads.example.com"], decision: "deny", actions: ["net:connect:tcp", "net:connect:udp"]),
         ])))
         #expect(rules.allowed == ["*.example.org", "example.com", "huggingface.co:443"])
         #expect(rules.blocked == ["ads.example.com"])
@@ -155,8 +169,8 @@ struct SandboxChangesTests {
     @Test func aRuleAKitCantSayIsANoteNotAHost() throws {
         let rules = try #require(SandboxChanges.networkRules(policy: Self.policy([
             Self.rule(["api.github.com"], more: ["methods": ["GET"], "paths": ["/repos/**"]]),
-            Self.rule(["time.example.com:123"], more: ["protocols": ["udp"]]),
-            Self.rule(["plain.example.com"], more: ["protocols": ["tcp"], "methods": [String]()]),
+            Self.rule(["time.example.com:123"], actions: ["net:connect:udp"]),
+            Self.rule(["plain.example.com"], more: ["methods": [String]()]),
         ])))
         #expect(rules.allowed == ["plain.example.com"])
         #expect(rules.notes == ["api.github.com (allowed for some HTTP requests only: not captured)",

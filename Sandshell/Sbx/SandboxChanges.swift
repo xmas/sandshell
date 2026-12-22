@@ -270,11 +270,12 @@ struct SandboxChanges: Equatable, Sendable, Codable {
         func text(_ rule: [String: Any], _ key: String) -> String { (rule[key] as? String ?? "").lowercased() }
         var allowed = Set<String>(), blocked = Set<String>(), notes = Set<String>()
         for rule in rules {
-            let scope = text(rule, "scope"), appliesTo = text(rule, "applies_to")
-            // Without either there's no telling whose it is.
-            guard !(scope.isEmpty && appliesTo.isEmpty), scope != "global", appliesTo != "all",
-                  text(rule, "origin") == "local",
-                  !["default", "provisioned"].contains(text(rule, "created_via")) else { continue }
+            // `sandbox:<name>`; every sandbox's are `global` / `all`.
+            guard text(rule, "scope").hasPrefix("sandbox:") || text(rule, "applies_to").hasPrefix("sandbox:"),
+                  !["kit", "org"].contains(text(rule, "origin")) else { continue }
+            // `added` or `approval` are yours; `provisioned` is a kit's or an app's.
+            let createdVia = text(rule["provenance"] as? [String: Any] ?? rule, "created_via")
+            guard ["added", "approval", ""].contains(createdVia) else { continue }
             let type = text(rule, "resource_type")
             guard ["network", "http"].contains(type) else { continue }
             let hosts = rule["resources"] as? [String] ?? []
@@ -285,9 +286,13 @@ struct SandboxChanges: Equatable, Sendable, Codable {
                     (rule[key] as? [Any]).map { !$0.isEmpty } ?? (rule[key] as? String).map { !$0.isEmpty } ?? false
                 }
             }
-            let protocols = (rule["protocols"] as? [String] ?? [text(rule, "protocol")]).map { $0.lowercased() }
+            // `net:connect:tcp`, `net:connect:udp`; none said: the connection.
+            let actions = (rule["actions"] as? [String] ?? []).map { $0.lowercased() }
             let forRequests = type == "http" || says(["methods", "method", "paths", "path", "query"])
-            if forRequests || (protocols.contains("udp") && !blocks) {
+                || actions.contains { !$0.hasPrefix("net:connect") }
+            // A host blocked for both is blocked; one allowed for UDP too would be only partly kept.
+            let forUDP = blocks ? !actions.isEmpty && !actions.contains("net:connect:tcp") : actions.contains("net:connect:udp")
+            if forRequests || forUDP {
                 let kind = forRequests ? "for some HTTP requests only" : "for UDP"
                 notes.formUnion(hosts.map { "\($0) (\(blocks ? "blocked" : "allowed") \(kind): not captured)" })
             } else if blocks {
