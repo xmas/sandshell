@@ -157,6 +157,10 @@ enum RemoteWire {
         let usage: Usage?
         /// Messages waiting for the turn to end.
         let queued: Int
+        /// The agent's own models (not Claude's: its chooser is the Mac's
+        /// catalog, `docs/one-chat-page.md` slice 2), and the one in use.
+        var models: [Choice] = []
+        var currentModel: String? = nil
     }
 
     /// A session as a device first sees it.
@@ -454,6 +458,8 @@ extension RemoteWire.Status {
                   modes: chat.modes.map { .init(id: $0.id, name: $0.name) },
                   currentMode: chat.currentMode,
                   usage: chat.usage.map { .init(used: $0.used, size: $0.size, cost: $0.cost) },
-                  queued: chat.queue.items.count)
+                  queued: chat.queue.items.count,
+                  models: chat.agent == .claude ? [] : chat.models.map { .init(id: $0.id, name: $0.name) },
+                  currentModel: chat.agent == .claude ? nil : chat.currentModel)
     }
 }

@@ -21,7 +21,9 @@ final class ChatSessionView: NSView {
     /// The window's theme: Send takes its accent.
     /// The send button wears the folder's sidebar color.
     func applySendColor(sidebarHex: String, dark: Bool) {
-        composer.sendButton.accent = ComposerSendButton.accent(sidebarHex: sidebarHex, dark: dark)
+        let accent = ComposerSendButton.accent(sidebarHex: sidebarHex, dark: dark)
+        composer.sendButton.accent = accent
+        transcript.sendAccent = ("#" + accent.fill.hexString, "#" + accent.ink.hexString)
     }
     #if DEBUG
     var debugSendAccent: NSColor? { composer.sendButton.accent?.fill }
@@ -104,7 +106,7 @@ final class ChatSessionView: NSView {
 
     init(session: ChatSession) {
         self.session = session
-        transcript = ChatWebTranscript(source: session)
+        transcript = ChatWebTranscript(source: session, wholeChat: ChatWebTranscript.composerInPage)
         emptyModel = ChatEmptyModel(agent: session.title.capitalized, sandbox: session.containerName,
                                     folder: session.workdir, showsTips: ChatTips().showing)
         super.init(frame: .zero)
@@ -119,6 +121,7 @@ final class ChatSessionView: NSView {
     /// One of the card's own text fields being typed in keeps it (the host would
     /// turn the next keys into picks, a skip or a half-typed submit).
     func focusComposer() {
+        if transcript.wholeChat { return transcript.focusComposer() }
         if let questionHost {
             if !keyboardIsIn(questionHost) { window?.makeFirstResponder(questionHost) }
         } else {
@@ -337,7 +340,10 @@ final class ChatSessionView: NSView {
         // thousands of points tall, which pinned the window's height (even
         // with the empty state hidden).
         emptyState.sizingOptions = []
-        for v in [transcript, emptyState, bottom, footer] as [NSView] {
+        // The page's own composer and cards (`docs/one-chat-page.md`): the
+        // transcript is the whole chat, and these stay out of the window.
+        let pageHasComposer = transcript.wholeChat
+        for v in (pageHasComposer ? [transcript, emptyState] : [transcript, emptyState, bottom, footer]) as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)
         }
@@ -376,7 +382,12 @@ final class ChatSessionView: NSView {
             transcript.topAnchor.constraint(equalTo: topAnchor),
             transcript.leadingAnchor.constraint(equalTo: leadingAnchor),
             transcript.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-
+        ])
+        if pageHasComposer {
+            transcript.bottomAnchor.constraint(equalTo: bottomAnchor).isActive = true
+            return
+        }
+        NSLayoutConstraint.activate([
             bottom.topAnchor.constraint(equalTo: transcript.bottomAnchor, constant: 6),
             bottom.leadingAnchor.constraint(equalTo: readable.leadingAnchor, constant: 16),
             bottom.trailingAnchor.constraint(equalTo: readable.trailingAnchor, constant: -16),
@@ -493,6 +504,8 @@ final class ChatSessionView: NSView {
     }
 
     private func showEmptyState(_ show: Bool) {
+        // Over the whole page it would cover the page's composer (slice 5 moves it in).
+        let show = show && !transcript.wholeChat
         if show, emptyState.isHidden || emptyModel.git == nil { emptyModel.refreshGit() }
         emptyState.isHidden = !show
     }
@@ -800,6 +813,7 @@ final class ChatSessionView: NSView {
 
     /// The agent's question, above the composer, with the keyboard while it's up.
     private func showQuestion(_ q: AgentQuestion?) {
+        guard !transcript.wholeChat else { return }   // the page's card asks it
         if let host = questionHost, host.form.question == q { return }
         let hadFocus = questionHost.map { keyboardIsIn($0) } ?? false
         questionHost?.removeFromSuperview()

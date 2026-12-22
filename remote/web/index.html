@@ -39,24 +39,38 @@
         <span id="chat-title">Chat</span>
         <span id="chat-sub" class="sub"></span>
       </div>
-      <select id="mode" aria-label="Mode" hidden></select>
     </header>
     <div id="transcript" class="transcript" aria-live="polite"></div>
     <div id="cards"></div>
     <form id="composer" class="composer" autocomplete="off">
-      <div id="attachments" class="attachments" hidden></div>
-      <div class="composer-row">
-        <label class="icon-button attach" aria-label="Attach images" title="Attach images">
-          <input id="file" type="file" accept="image/*" multiple hidden>
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M16.5 6.5 8.4 14.6a2 2 0 1 0 2.8 2.8l8.1-8.1a4 4 0 1 0-5.7-5.7l-8.1 8.1a6 6 0 1 0 8.5 8.5l6.4-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        </label>
-        <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send"></textarea>
-        <button id="send" class="send" type="submit" aria-label="Send">
-          <svg class="i-send" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <svg class="i-stop" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/></svg>
-        </button>
+      <!-- The pill: what you type, Send/Stop inside (ChatComposerView's look). -->
+      <div class="pill">
+        <div id="attachments" class="attachments" hidden></div>
+        <div class="pill-row">
+          <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message"></textarea>
+          <button id="send" class="send" type="submit" aria-label="Send" title="Send (↩)">
+            <svg class="i-send" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="var(--send-fill)"/><path d="M12 17V7.5M7.5 11.5 12 7l4.5 4.5" fill="none" stroke="var(--send-ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <svg class="i-stop" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="11"/><path class="orbit" d="M12 1a11 11 0 0 1 11 11"/><rect x="8.5" y="8.5" width="7" height="7" rx="1.5"/></svg>
+            <svg class="i-reconnect" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="var(--send-fill)"/><path d="M16.5 9.5A5 5 0 1 0 17 13M16.8 6.5v3.2h-3.2" fill="none" stroke="var(--send-ink)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
       </div>
-      <div id="status" class="status"></div>
+      <!-- Under it (ComposerBar): +, what's out of the ordinary, the chooser, the context ring. -->
+      <div class="composer-bar">
+        <button id="plus" class="bar-button plus" type="button" aria-label="Attach and more" title="Attach and more" aria-haspopup="menu">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <span id="status" class="status" role="status"></span>
+        <button id="chooser" class="bar-button chooser" type="button" aria-haspopup="menu" hidden>
+          <span id="chooser-title"></span>
+          <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <span id="ring" class="ring" hidden>
+          <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><circle class="track" cx="7" cy="7" r="5.4"/><circle class="fill" cx="7" cy="7" r="5.4" pathLength="100"/></svg>
+          <span id="ring-text" class="ring-text"></span>
+        </span>
+      </div>
+      <input id="file" type="file" accept="image/*" multiple hidden>
     </form>
   </main>
 

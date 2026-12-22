@@ -410,4 +410,26 @@ struct RemoteSendTests {
         #expect(try JSONDecoder().decode(RemoteWire.Sent.self, from: again.body) == sent, "the same answer")
         #expect(userIDs(chat).count == 1, "sent once")
     }
+
+    /// `&` runs on the Mac: a device's send is refused before anything runs.
+    /// (The window's, `onMac`, goes through after its own confirmation.)
+    @Test func aDeviceCantRunMacCommands() throws {
+        let chat = try chat()
+        defer { chat.close() }
+        let reply = RemoteRoutes.command("send", body: Data(#"{"text": "& ls"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }
+        #expect(reply.status == 400)
+        #expect(chat.items.isEmpty, "nothing ran")
+    }
+
+    /// Claude's model is the Mac's chooser (a relaunch), not the agent's list:
+    /// the `model` command is for other agents' own models.
+    @Test func aClaudeChatsModelIsntTheAgentsList() throws {
+        let chat = try chat()
+        defer { chat.close() }
+        let reply = RemoteRoutes.command("model", body: Data(#"{"model": "opus"}"#.utf8)) { () throws(RemoteHub.CommandError) in chat }
+        #expect(reply.status == 400)
+        #expect(RemoteWire.Status(chat).models.isEmpty && RemoteWire.Status(chat).currentModel == nil)
+        let bad = RemoteRoutes.command("model", body: Data("{}".utf8)) { () throws(RemoteHub.CommandError) in chat }
+        #expect(bad.status == 400, "no model named")
+    }
 }

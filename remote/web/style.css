@@ -16,6 +16,17 @@
   --add: rgba(36, 136, 58, 0.14);
   --del: rgba(209, 52, 47, 0.12);
   --radius: 14px;
+  /* The composer (ComposerBar.swift's NSColor.composer*): the pill, its
+     border, the ink Send is filled with and what's drawn on it, Stop's grey. */
+  --pill: #ffffff;
+  --pill-off: #efeae4;
+  --pill-border: #dcd3c9;
+  --ink: #1f1b18;
+  --paper: #ffffff;
+  --stop-ink: #8a847e;
+  --ring-ok: #34c759;
+  --ring-high: #ff9500;
+  --ring-full: #ff3b30;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, Menlo, monospace;
   /* The type scale: three sizes and nothing else (Theme.swift's TypeRole;
@@ -48,6 +59,15 @@
     --working: #ffad42;
     --add: rgba(92, 207, 114, 0.16);
     --del: rgba(255, 105, 97, 0.15);
+    --pill: rgba(255, 255, 255, 0.07);
+    --pill-off: rgba(0, 0, 0, 0.18);
+    --pill-border: rgba(255, 255, 255, 0.16);
+    --ink: #ede7e1;
+    --paper: #1f1b18;
+    --stop-ink: #a39d97;
+    --ring-ok: #30d158;
+    --ring-high: #ff9f0a;
+    --ring-full: #ff453a;
   }
 }
 
@@ -265,39 +285,91 @@ details[open] > summary::after { transform: rotate(90deg); }
   width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg);
 }
 
-/* Composer */
+/* Composer: the pill (what you type, Send/Stop inside) and the bar under it
+   — the window's and a device's, one look (ChatComposerView, ComposerBar). */
 .composer {
-  padding: 8px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: 6px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
-.composer-row {
-  max-width: 760px; margin: 0 auto;
-  display: flex; align-items: flex-end; gap: 6px;
-  background: var(--bg); border: 1px solid var(--line); border-radius: 22px; padding: 4px;
+.pill, .composer-bar { max-width: 800px; margin: 0 auto; }
+.pill {
+  background: var(--pill); border: 1px solid var(--pill-border); border-radius: 24px;
+  min-height: 48px; display: flex; flex-direction: column; justify-content: center;
 }
+.composer.off .pill { background: var(--pill-off); border-color: transparent; }
+.pill-row { display: flex; align-items: flex-end; gap: 6px; padding: 0 12px 0 20px; }
 .composer textarea {
   flex: 1; border: 0; background: transparent; resize: none; outline: none;
-  padding: 8px 4px; max-height: 40vh; min-height: 36px; font-size: var(--t-read); /* 16 on a phone: iOS won't zoom */
+  padding: 13px 0; max-height: 40vh; min-height: 46px; line-height: 20px;
+  font-family: var(--message-font, var(--font)); font-size: var(--t-read); /* 16 on a phone: iOS won't zoom */
 }
-.attach { width: 36px; height: 36px; border-radius: 50%; }
+.composer textarea::placeholder { color: var(--faint); }
+.composer textarea:disabled { font-style: italic; }
 .send {
-  width: 36px; height: 36px; border-radius: 50%; border: 0; flex: none;
-  background: var(--accent); color: var(--accent-text);
-  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; margin-bottom: 11px; padding: 0; border: 0; border-radius: 50%; flex: none;
+  background: transparent; display: inline-flex; align-items: center; justify-content: center;
+  /* The window sends the folder's sidebar color (configure). */
+  --send-fill: var(--send-accent-fill, var(--ink)); --send-ink: var(--send-accent-ink, var(--paper));
 }
 .send:disabled { opacity: 0.35; cursor: default; }
-.send .i-stop { display: none; }
-.send.stop .i-send { display: none; }
-.send.stop .i-stop { display: block; }
-.attachments { max-width: 760px; margin: 0 auto 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+.send svg { display: none; }
+.send[data-mode="send"] .i-send, .send:not([data-mode]) .i-send,
+.send[data-mode="stop"] .i-stop, .send[data-mode="reconnect"] .i-reconnect { display: block; }
+.send .i-stop .track { fill: none; stroke: var(--stop-ink); stroke-opacity: 0.35; stroke-width: 2; }
+.send .i-stop .orbit { fill: none; stroke: var(--stop-ink); stroke-width: 2; stroke-linecap: round;
+  transform-box: view-box; transform-origin: 12px 12px; animation: orbit 1.2s linear infinite; }
+.send .i-stop rect { fill: var(--stop-ink); }
+@keyframes orbit { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .send .i-stop .orbit { animation: none; display: none; }
+  .send .i-stop .track { stroke-opacity: 1; }
+}
+.attachments { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 16px 0; }
 .attachments .thumb { position: relative; }
 .attachments img { width: 56px; height: 56px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); display: block; }
 .attachments button {
   position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%;
   border: 0; background: var(--text); color: var(--bg); font-size: var(--t-small); line-height: 20px; padding: 0;
 }
-.status { max-width: 760px; margin: 4px auto 0; min-height: 16px; font-size: var(--t-small); color: var(--muted); display: flex; gap: 10px; justify-content: space-between; }
-.status .working { color: var(--working); }
-.status .error { color: var(--danger); }
+.composer-bar {
+  display: flex; align-items: center; gap: 8px; height: 24px; margin-top: 8px; padding: 0 10px;
+  color: var(--muted); font-size: var(--t-ui);
+}
+.bar-button {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px; margin: 0 -6px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted); white-space: nowrap;
+}
+.bar-button:hover, .bar-button[aria-expanded="true"] { background: var(--hover); color: var(--text); }
+.chooser { color: var(--text); flex: none; }
+.chooser svg { color: var(--muted); }
+.status {
+  flex: 1; min-width: 0; font-size: var(--t-small); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.status.error { color: var(--danger); }
+.ring { display: inline-flex; align-items: center; flex: none; margin-left: 6px; font-family: var(--mono); font-size: var(--t-small); }
+.ring svg { transform: rotate(-90deg); }
+.ring .track { fill: none; stroke: var(--muted); stroke-opacity: 0.25; stroke-width: 2.2; }
+.ring .fill { fill: none; stroke: var(--ring-ok); stroke-width: 2.2; stroke-linecap: round;
+  stroke-dasharray: var(--fill, 0) 100; }
+.ring[data-level="high"] .fill { stroke: var(--ring-high); }
+.ring[data-level="full"] .fill { stroke: var(--ring-full); }
+.ring.ringless svg { display: none; }
+
+/* A menu over a control (the chooser, +): sections, the current one ticked. */
+.menu {
+  position: fixed; z-index: 40; min-width: 180px; max-width: min(320px, calc(100vw - 16px));
+  max-height: 60vh; overflow-y: auto; padding: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.16);
+}
+.menu-head { display: block; padding: 6px 10px 2px; color: var(--muted); font-size: var(--t-small); font-weight: 600; }
+.menu-rule { border: 0; border-top: 1px solid var(--line); margin: 5px 4px; }
+.menu-item {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent; border-radius: 6px;
+  padding: 5px 10px 5px 26px; position: relative; font-size: var(--t-ui); color: var(--text);
+}
+.menu-item:hover, .menu-item:focus { background: var(--accent); color: var(--accent-text); outline: none; }
+.menu-item.checked::before { content: "✓"; position: absolute; left: 9px; }
 
 /* Pairing */
 #app.pairing > :not(#pair-pane) { display: none !important; }
@@ -349,56 +421,58 @@ details[open] > summary::after { transform: rotate(90deg); }
 .alert span { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8em; overflow: hidden; }
 .alert small { color: var(--muted); }
 
-/* A chat's transcript in Sandshell's window (ChatWebTranscript): the
-   conversation alone, on the chat's own background, in the fonts from
-   Settings ▸ Editor, in the column the composer lines up with. */
-.transcript-only body, .transcript-only #chat-pane { background: transparent; }
-.transcript-only #chat-pane > .bar, .transcript-only #cards, .transcript-only #composer { display: none !important; }
-.transcript-only .transcript { padding: 16px 20px 18px; }
-.transcript-only .transcript > * { max-width: 800px; }
-.transcript-only .item.text { font-family: var(--reply-font, var(--font)); line-height: 1.5; }
-.transcript-only .item.text code, .transcript-only .item.text pre { font-family: var(--mono); }
-.transcript-only .user .bubble { font-family: var(--message-font, var(--font)); }
-.transcript-only .item { position: relative; }
+/* The chat in Sandshell's window (ChatWebTranscript): on the chat's own
+   background, in the fonts from Settings ▸ Editor, in the column the composer
+   lines up with. The window's pane strip is its header; with the window's
+   own composer (transcript-only), the conversation alone. */
+.in-window body, .in-window #chat-pane { background: transparent; }
+.in-window #chat-pane > .bar { display: none !important; }
+.transcript-only #cards, .transcript-only #composer { display: none !important; }
+.in-window .transcript { padding: 16px 20px 18px; }
+.in-window .transcript > * { max-width: 800px; }
+.in-window .item.text { font-family: var(--reply-font, var(--font)); line-height: 1.5; }
+.in-window .item.text code, .in-window .item.text pre { font-family: var(--mono); }
+.in-window .user .bubble { font-family: var(--message-font, var(--font)); }
+.in-window .item { position: relative; }
 /* Above the reply, not over its first line: you're reading the row you hover.
    (Touching its top, so the pointer can move onto it without letting go.) */
-.transcript-only .actions {
+.in-window .actions {
   position: absolute; bottom: calc(100% - 2px); right: 0; display: none; gap: 2px; padding: 2px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
 }
-.transcript-only .item:hover > .actions { display: flex; }
-.transcript-only .actions button, .transcript-only .copy-code, .transcript-only .act-undo {
+.in-window .item:hover > .actions { display: flex; }
+.in-window .actions button, .in-window .copy-code, .in-window .act-undo {
   border: 0; background: transparent; color: var(--muted); font-size: var(--t-small); padding: 2px 8px; border-radius: 6px;
 }
-.transcript-only .actions button:hover, .transcript-only .copy-code:hover, .transcript-only .act-undo:hover { background: var(--hover); color: var(--text); }
-.transcript-only button.done { color: var(--ok); }
-.transcript-only:not(.can-fork) .act-fork, .transcript-only:not(.can-undo) .act-undo { display: none; }
-.transcript-only .code { position: relative; }
-.transcript-only .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); -webkit-user-select: none; user-select: none; }
-.transcript-only .code:hover .copy-code { display: block; }
+.in-window .actions button:hover, .in-window .copy-code:hover, .in-window .act-undo:hover { background: var(--hover); color: var(--text); }
+.in-window button.done { color: var(--ok); }
+.in-window:not(.can-fork) .act-fork, .in-window:not(.can-undo) .act-undo { display: none; }
+.in-window .code { position: relative; }
+.in-window .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); -webkit-user-select: none; user-select: none; }
+.in-window .code:hover .copy-code { display: block; }
 /* A command in a reply (`!…`, `&…`): Copy and Run over it while you hover it.
    (Touching it, so the pointer can move onto them.) */
-.transcript-only .cmd { position: relative; }
-.transcript-only .cmd-actions {
+.in-window .cmd { position: relative; }
+.in-window .cmd-actions {
   position: absolute; bottom: calc(100% - 2px); left: 0; z-index: 5; display: none; gap: 2px; padding: 2px; white-space: nowrap;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
   font-family: var(--font); -webkit-user-select: none; user-select: none;
 }
-.transcript-only .cmd:hover > .cmd-actions { display: flex; }
-.transcript-only .cmd-actions button, .transcript-only .run-cmd {
+.in-window .cmd:hover > .cmd-actions { display: flex; }
+.in-window .cmd-actions button, .in-window .run-cmd {
   border: 0; background: transparent; color: var(--muted); font-size: var(--t-small); padding: 2px 8px; border-radius: 6px;
 }
-.transcript-only .cmd-actions button:hover, .transcript-only .run-cmd:hover { background: var(--hover); color: var(--text); }
+.in-window .cmd-actions button:hover, .in-window .run-cmd:hover { background: var(--hover); color: var(--text); }
 /* A command's code block: Run beside its Copy. */
-.transcript-only .code-actions { position: absolute; top: 4px; right: 4px; display: none; gap: 2px; -webkit-user-select: none; user-select: none; }
-.transcript-only .code:hover > .code-actions { display: flex; }
-.transcript-only .code-actions > button { position: static; display: block; background: var(--panel); }
-.transcript-only:not(.can-run) .run-cmd { display: none !important; }
-.transcript-only .act-undo { color: var(--accent); }
-.transcript-only a.file { color: var(--accent); text-decoration: none; }
-.transcript-only a.file:hover { text-decoration: underline; }
-.transcript-only .jump {
-  position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 20;
+.in-window .code-actions { position: absolute; top: 4px; right: 4px; display: none; gap: 2px; -webkit-user-select: none; user-select: none; }
+.in-window .code:hover > .code-actions { display: flex; }
+.in-window .code-actions > button { position: static; display: block; background: var(--panel); }
+.in-window:not(.can-run) .run-cmd { display: none !important; }
+.in-window .act-undo { color: var(--accent); }
+.in-window a.file { color: var(--accent); text-decoration: none; }
+.in-window a.file:hover { text-decoration: underline; }
+.in-window .jump {
+  position: fixed; left: 50%; bottom: calc(var(--below, 0px) + 10px); transform: translateX(-50%); z-index: 20;
   width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line);
   background: var(--panel); color: var(--text); font-size: 15px; /* a glyph (↓) */ box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
 }
@@ -425,7 +499,7 @@ details[open] > summary::after { transform: rotate(90deg); }
   display: block; width: 100%; text-align: left; border: 0; background: none; padding: 2px 0;
   margin: 8px auto; color: var(--muted); font: inherit; font-size: var(--t-small); cursor: pointer;
 }
-.transcript-only .transcript > .tool-group { max-width: 800px; }
+.in-window .transcript > .tool-group { max-width: 800px; }
 .tool-group:hover { color: var(--text); }
 .tool-group .failed { color: var(--danger); }
 .item.tool.collapsed { display: none; }

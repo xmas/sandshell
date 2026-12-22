@@ -8,15 +8,17 @@ const $ = (id) => document.getElementById(id);
 // chat's events and takes its commands; no server, no pairing, no list.
 const native = window.webkit?.messageHandlers?.sandshell;
 if (native) document.documentElement.classList.add("embedded");
-// A chat's transcript in Sandshell's own window (ChatWebTranscript): the
-// window has the composer and cards; this page is the conversation.
-const transcriptOnly = !!native && document.documentElement.classList.contains("transcript-only");
+// The chat in Sandshell's own window (ChatWebTranscript): its transcript
+// does what a window's does (Copy, Fork, file links, find). With the window's
+// own composer and cards ("transcript-only"), this page is the conversation.
+const inWindow = !!native && document.documentElement.classList.contains("in-window");
 const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
   host: $("host"), conn: $("conn"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
-  back: $("back"), title: $("chat-title"), sub: $("chat-sub"), mode: $("mode"),
+  back: $("back"), title: $("chat-title"), sub: $("chat-sub"),
   transcript: $("transcript"), cards: $("cards"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
+  plus: $("plus"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
   checkBack: $("check-back"), checkRun: $("check-run"), checkResults: $("check-results"),
   pairPane: $("pair-pane"), pairForm: $("pair-form"), pairHost: $("pair-host"), pairCode: $("pair-code"),
   pairName: $("pair-name"), pairSubmit: $("pair-submit"), pairError: $("pair-error"),
@@ -162,6 +164,7 @@ function receive(name, data) {
       state.omitted = data.omitted;
       for (const item of data.items) { state.items.set(item.id, item); state.order.push(item.id); }
       state.status = data.status;
+      state.summary = data.session;
       if (state.keepScroll) {
         // Earlier messages above: what was on screen stays where it was.
         state.keepScroll = false;
@@ -360,7 +363,7 @@ function renderAll(scroll) {
   if (state.omitted > 0) {
     const o = document.createElement("div");
     o.className = "item omitted";
-    if (transcriptOnly) {
+    if (inWindow) {
       // The Mac starts a long chat at its latest; the rest when asked.
       const more = document.createElement("button");
       more.type = "button";
@@ -450,7 +453,7 @@ function scrollToBottom() {
 
 function renderItem(item) {
   const div = buildItem(item);
-  if (transcriptOnly) decorate(item, div);
+  if (inWindow) decorate(item, div);
   if (div.querySelector(".bubble.folded")) requestAnimationFrame(() => unfoldIfShort(div));
   itemSizes.observe(div);
   return div;
@@ -689,7 +692,7 @@ function inline(s) {
     // screen>): opens it beside the chat. Only the Mac can show a canvas.
     const canvas = href.match(/^canvas:\/\/([A-Za-z0-9][\w.-]*)\/([A-Za-z0-9][\w.~-]*)$/);
     if (canvas) {
-      return transcriptOnly
+      return inWindow
         ? `<a href="#" class="canvas-link" data-board="${canvas[1]}" data-id="${canvas[2]}" title="Show on the canvas">${text}</a>`
         : `<span class="canvas-link">${text}</span>`;
     }
@@ -920,37 +923,201 @@ function button(text, cls, onClick) {
   return b;
 }
 
-// ---------- Status, mode ----------
+// ---------- The composer's bar: status, chooser, context ring ----------
+//
+// The window's composer bar (ComposerBar.swift) and a device's are this one:
+// `+`, what's out of the ordinary, one chooser for model and approvals, the
+// context ring. What it offers comes from the Mac (`status`), so the window
+// and a device show the same.
 
-function renderStatus() {
-  const s = state.status;
-  const working = s?.phase === "running";
-  el.send.classList.toggle("stop", working && !el.input.value.trim() && !state.pending.length);
-  el.send.setAttribute("aria-label", el.send.classList.contains("stop") ? "Stop" : "Send");
-  el.send.disabled = !s || s.phase === "closed" || (!working && !el.input.value.trim() && !state.pending.length);
-  const left = document.createElement("span");
-  if (!s) left.textContent = state.current ? "Connecting…" : "";
-  else if (s.phase === "starting") left.textContent = "Starting…" + (s.queued ? ` · ${s.queued} queued` : "");
-  else if (working) { left.className = "working"; left.textContent = "Working…" + (s.queued ? ` · ${s.queued} queued` : ""); }
-  else if (s.phase === "closed") { left.className = "error"; left.textContent = s.closedReason || "Closed"; }
-  const right = document.createElement("span");
-  if (s?.usage?.size) {
-    right.textContent = Math.round((s.usage.used / s.usage.size) * 100) + "% context" + (s.usage.cost != null ? " · $" + s.usage.cost.toFixed(2) : "");
-  }
-  el.status.replaceChildren(left, right);
-  const modes = s?.modes || [];
-  el.mode.hidden = modes.length < 2;
-  if (modes.length >= 2) {
-    const key = modes.map((m) => m.id).join("|");
-    if (el.mode.dataset.key !== key) {
-      el.mode.dataset.key = key;
-      el.mode.replaceChildren(...modes.map((m) => new Option(m.name, m.id)));
-    }
-    el.mode.value = s.currentMode || modes[0].id;
+// The agent's name ("Claude"), as the chat's summary says.
+function agentName() {
+  return state.summary?.agentName || state.sessions.find((x) => x.id === state.current)?.agentName || "the agent";
+}
+
+// Under the pill, only what's out of the ordinary (as the window's bar).
+function statusText(s, queuedCount) {
+  if (!s) return { text: state.current ? "Connecting…" : "" };
+  switch (s.phase) {
+    case "starting": return { text: "Starting " + agentName() + "…" };
+    case "running":
+      return { text: queuedCount === 0 ? "" : queuedCount === 1 ? "Your message sends when this turn ends"
+        : "Your messages send together when this turn ends" };
+    case "closed": return { text: s.closedReason || "This chat has ended", cls: "error" };
+    default: return { text: "" };
   }
 }
 
-el.mode.addEventListener("change", () => command("mode", { mode: el.mode.value }));
+// The round button: Stop while a turn runs (on a phone, Send once something's
+// typed: it has no Return to queue it with), Send otherwise.
+function sendMode(s, typed) {
+  if (s?.phase === "running" && !(touch && typed)) return "stop";
+  return "send";
+}
+
+function renderStatus() {
+  const s = state.status;
+  const typed = !!el.input.value.trim() || state.pending.length > 0;
+  const mode = sendMode(s, typed);
+  el.send.dataset.mode = mode;
+  el.send.setAttribute("aria-label", mode === "stop" ? "Stop" : "Send");
+  el.send.title = mode === "stop" ? "Stop this turn (⎋)" : "Send (↩)";
+  el.send.disabled = !s || s.phase === "closed" || s.phase === "starting" || (mode === "send" && !typed);
+  const off = !s || s.phase === "starting" || s.phase === "closed";
+  el.composer.classList.toggle("off", off);
+  el.input.disabled = !!s && s.phase === "closed";
+  el.input.placeholder = s?.phase === "closed" ? (s.closedReason || "This chat has ended") : "Message " + agentName() + "…";
+  const { text, cls } = statusText(s, s?.queued || 0);
+  el.status.textContent = text;
+  el.status.className = "status" + (cls ? " " + cls : "");
+  el.status.title = text;
+  renderChooser(s);
+  renderRing(s?.usage);
+}
+
+// The chooser's sections, from what the Mac says the chat has.
+function chooserSections(s) {
+  const sections = [];
+  if (s?.models?.length > 1) {
+    sections.push({ title: "Model", items: s.models.map((m) => ({
+      label: m.name, checked: m.id === s.currentModel, run: () => command("model", { model: m.id }),
+    })) });
+  }
+  if (s?.modes?.length > 1) {
+    sections.push({ title: "Approvals", items: s.modes.map((m) => ({
+      label: m.name, checked: m.id === (s.currentMode || s.modes[0].id), run: () => command("mode", { mode: m.id }),
+    })) });
+  }
+  return sections;
+}
+
+// "Model · Approvals": what each section has picked (just the first when narrow).
+function chooserTitle(sections, narrow) {
+  const parts = sections.map((sec) => sec.items.find((i) => i.checked)?.label).filter(Boolean);
+  return (narrow ? parts.slice(0, 1) : parts).join(" · ");
+}
+
+function renderChooser(s) {
+  const sections = chooserSections(s);
+  const title = chooserTitle(sections, el.composer.clientWidth < 420);
+  el.chooser.hidden = !title;
+  el.chooserTitle.textContent = title;
+  el.chooser.title = sections.map((sec) => sec.title + ": " + (sec.items.find((i) => i.checked)?.label || "")).join("\n");
+  el.chooser.setAttribute("aria-label", "Model and options: " + title);
+}
+
+el.chooser.addEventListener("click", () => openMenu(el.chooser, chooserSections(state.status)));
+// Narrow, the chooser says just the model; and what's under the transcript
+// (cards, composer) is what the jump-to-newest button sits above.
+const belowSizes = new ResizeObserver(() => {
+  renderChooser(state.status);
+  document.documentElement.style.setProperty("--below", (el.cards.offsetHeight + el.composer.offsetHeight) + "px");
+});
+belowSizes.observe(el.composer);
+belowSizes.observe(el.cards);
+
+// The context window's fill: green, orange from 70 %, red from 90 % (where
+// auto-compact comes); hover says how full and what it's cost.
+function ringLevel(fraction) { return fraction >= 0.9 ? "full" : fraction >= 0.7 ? "high" : "ok"; }
+
+function readoutText(usage) {
+  if (!usage) return "";
+  const percent = usage.size > 0 ? Math.floor((Math.max(usage.used, 0) / usage.size) * 100) : null;
+  return [percent != null ? percent + "% context" : null, usage.cost != null ? "$" + usage.cost.toFixed(2) : null]
+    .filter(Boolean).join(" · ");
+}
+
+function renderRing(usage) {
+  const fraction = usage?.size > 0 ? Math.min(Math.max(usage.used / usage.size, 0), 1) : null;
+  const text = readoutText(usage);
+  el.ring.hidden = !text;
+  el.ring.title = text;
+  el.ring.setAttribute("aria-label", text);
+  el.ring.classList.toggle("ringless", fraction == null);
+  el.ringText.textContent = fraction == null ? text : "";
+  if (fraction != null) {
+    el.ring.dataset.level = ringLevel(fraction);
+    el.ring.style.setProperty("--fill", String(Math.round(fraction * 100)));
+  }
+}
+
+// ---------- A menu over a control (the chooser, +) ----------
+
+// Sections of items ({label, checked, run}), above the control (the bar is at
+// the bottom); arrows move, Return picks, Esc or a click outside closes.
+let openedMenu = null;
+
+function openMenu(anchor, sections) {
+  if (openedMenu?.anchor === anchor) return closeMenu();   // a second click closes it
+  closeMenu();
+  if (!sections.some((sec) => sec.items.length)) return;
+  const menu = document.createElement("div");
+  menu.className = "menu";
+  menu.setAttribute("role", "menu");
+  const buttons = [];
+  for (const sec of sections) {
+    if (!sec.items.length) continue;
+    if (menu.childElementCount) menu.append(Object.assign(document.createElement("hr"), { className: "menu-rule" }));
+    if (sec.title) menu.append(span("menu-head", sec.title));
+    for (const item of sec.items) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "menu-item" + (item.checked ? " checked" : "");
+      b.setAttribute("role", item.checked != null ? "menuitemradio" : "menuitem");
+      if (item.checked != null) b.setAttribute("aria-checked", String(!!item.checked));
+      b.textContent = item.label;
+      b.addEventListener("click", () => { closeMenu(); item.run(); });
+      buttons.push(b);
+      menu.append(b);
+    }
+  }
+  menu.addEventListener("keydown", (e) => {
+    const at = buttons.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = (at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+      buttons[next].focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeMenu();
+      anchor.focus();
+    }
+  });
+  document.body.append(menu);
+  // Above the control, its leading edge on the control's (kept on screen).
+  const r = anchor.getBoundingClientRect();
+  const width = menu.offsetWidth;
+  menu.style.left = Math.max(8, Math.min(r.left, innerWidth - width - 8)) + "px";
+  menu.style.bottom = (innerHeight - r.top + 6) + "px";
+  openedMenu = { anchor, menu };
+  anchor.setAttribute("aria-expanded", "true");
+  (buttons.find((b) => b.classList.contains("checked")) || buttons[0]).focus();
+}
+
+function closeMenu() {
+  if (!openedMenu) return;
+  openedMenu.anchor.setAttribute("aria-expanded", "false");
+  openedMenu.menu.remove();
+  openedMenu = null;
+}
+
+addEventListener("mousedown", (e) => {
+  if (openedMenu && !openedMenu.menu.contains(e.target) && !openedMenu.anchor.contains(e.target)) closeMenu();
+}, true);
+addEventListener("blur", closeMenu);
+
+// `+`: what you can add to a message.
+function plusSections() {
+  return [{ items: [{ label: "Attach Images…", run: () => el.file.click() }] }];
+}
+
+el.plus.addEventListener("click", () => openMenu(el.plus, plusSections()));
+
+// The window hands the keyboard to the chat: to the open question, else the message box.
+window.sandshellFocusComposer = () => {
+  const field = el.cards.querySelector("input, textarea, button.primary");
+  (field || el.input).focus();
+};
 
 // ---------- Composer ----------
 
@@ -958,13 +1125,23 @@ const touch = matchMedia("(pointer: coarse)").matches;
 
 el.input.addEventListener("input", () => { autosize(); renderStatus(); });
 el.input.addEventListener("keydown", (e) => {
-  // Enter sends on a keyboard computer; on a phone it's a new line (the send button sends).
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (!touch || e.metaKey || e.ctrlKey)) {
+  // Enter sends on a keyboard computer (while a turn runs, it waits for it);
+  // on a phone it's a new line (the send button sends). ⇧ or ⌥ Return: a new line.
+  if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing && (!touch || e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     submit();
+  } else if (e.key === "Escape" && !e.isComposing && state.status?.phase === "running") {
+    // Esc stops the turn, as in the window.
+    e.preventDefault();
+    command("cancel", {});
   }
 });
-el.composer.addEventListener("submit", (e) => { e.preventDefault(); submit(); });
+el.composer.addEventListener("submit", (e) => {
+  e.preventDefault();
+  // The round button in Stop stops, whatever's typed (Return queues it).
+  if (el.send.dataset.mode === "stop" && e.submitter === el.send) { command("cancel", {}); return; }
+  submit();
+});
 
 function autosize() {
   el.input.style.height = "auto";
@@ -1139,10 +1316,9 @@ function post(url, body) {
 }
 
 function flash(message) {
-  const s = document.createElement("span");
-  s.className = "error";
-  s.textContent = message;
-  el.status.replaceChildren(s);
+  el.status.className = "status error";
+  el.status.textContent = message;
+  el.status.title = message;
   setTimeout(renderStatus, 4000);
 }
 
@@ -1509,6 +1685,10 @@ const ui = {};
 function configure(c) {
   state.config = c;
   const root = document.documentElement;
+  // Send wears the folder's sidebar color in the window.
+  for (const [name, value] of [["--send-accent-fill", c.sendFill], ["--send-accent-ink", c.sendInk]]) {
+    if (value) root.style.setProperty(name, value); else root.style.removeProperty(name);
+  }
   root.classList.toggle("can-fork", !!c.canFork);
   root.classList.toggle("can-undo", !!c.canUndo);
   root.classList.toggle("can-run", !!c.canRun);
@@ -1553,7 +1733,7 @@ function turnsWithArtboards() {
 
 function artboardStrips() {
   const want = new Set();
-  if (transcriptOnly && state.config?.artboards) {
+  if (inWindow && state.config?.artboards) {
     for (const t of turnsWithArtboards()) {
       const key = t.first + "|" + t.writes + "|" + t.paths.join("|");
       want.add(key);
@@ -1633,7 +1813,7 @@ function artboardFrame(a) {
 function openPicture(img) {
   const src = img.currentSrc || img.src;
   const named = /\/api\/sessions\/[^/]+\/images\/([^/]+)\/(\d+)$/.exec(new URL(src, location.href).pathname);
-  if (transcriptOnly && named) { tellMac("showImage", { item: decodeURIComponent(named[1]), index: +named[2] }); return; }
+  if (inWindow && named) { tellMac("showImage", { item: decodeURIComponent(named[1]), index: +named[2] }); return; }
   closePicture();
   const box = document.createElement("div");
   box.className = "lightbox";
@@ -1963,7 +2143,7 @@ new ResizeObserver(keepAtEnd).observe(el.transcript);
 el.transcript.addEventListener("load", keepAtEnd, true);
 
 (async () => {
-  if (transcriptOnly) setUpTranscript();
+  if (inWindow) setUpTranscript();
   if (native) { route(); return; }
   // A pairing link (QR code, AirDrop): /#<secret> (/pair#<secret> before 0.2.63).
   if ((location.pathname === "/" || location.pathname === "/pair") && location.hash.length > 1) {

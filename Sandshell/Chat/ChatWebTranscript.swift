@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 /// A chat's transcript: the Remote Control web page (`remote/web`) in its
@@ -7,10 +8,12 @@ import WebKit
 /// the page checks every patch follows on from the last (else it asks for
 /// everything again) — so what the chat has, shows.
 ///
-/// The window has the rest (composer, cards, choosers). From the page come
-/// what a transcript does: open a file (paths the Mac found on disk,
-/// `FileLinks`), open a link in the browser, copy, fork from a reply, undo a
-/// turn's changes.
+/// The window has the rest (composer, cards, choosers) — unless it's the
+/// whole chat (`wholeChat`, `docs/one-chat-page.md`): then the page's own
+/// composer and cards drive it, their commands going to `RemoteRoutes.command`
+/// as a device's do. From the page come what a transcript does: open a file
+/// (paths the Mac found on disk, `FileLinks`), open a link in the browser,
+/// copy, fork from a reply, undo a turn's changes.
 @MainActor
 final class ChatWebTranscript: NSView {
     static let scheme = "sandshell-web"
@@ -18,6 +21,11 @@ final class ChatWebTranscript: NSView {
     static let readableWidth: CGFloat = 800
 
     let source: any ChatFeedSource
+    /// The page has the composer and cards too (else only the conversation).
+    let wholeChat: Bool
+    /// The window shows the page's composer, not its own (`SandshellWebComposer`
+    /// default, or `-SandshellWebComposer YES`), while the page catches up with it.
+    static var composerInPage: Bool { UserDefaults.standard.bool(forKey: "SandshellWebComposer") }
     private(set) var webView: WKWebView!
     private let relay = Relay()
     private(set) var isReady = false
@@ -49,21 +57,30 @@ final class ChatWebTranscript: NSView {
     /// A frame in the artboard strip was clicked: its board, and the artboard.
     var onShowArtboard: ((URL, String?) -> Void)?
 
-    init(source: any ChatFeedSource) {
+    /// The send button's fill and ink (`#RRGGBB`): the folder's sidebar color.
+    var sendAccent: (fill: String, ink: String)? {
+        didSet { if sendAccent?.fill != oldValue?.fill || sendAccent?.ink != oldValue?.ink { sendConfig() } }
+    }
+
+    /// `wholeChat`: the composer and cards are the page's (only a live chat's).
+    init(source: any ChatFeedSource, wholeChat: Bool = false) {
         self.source = source
+        self.wholeChat = wholeChat && source is ChatSession
         super.init(frame: .zero)
         relay.owner = self
         let config = WKWebViewConfiguration()
         config.processPool = .app
         config.setURLSchemeHandler(relay, forURLScheme: Self.scheme)
         config.userContentController.addScriptMessageHandler(relay, contentWorld: .page, name: "sandshell")
-        // Before the page's own script: it's the transcript alone.
+        // Before the page's own script: it's in the window — the chat, or its transcript alone.
+        let classes = ["embedded", "in-window"] + (self.wholeChat ? [] : ["transcript-only"])
         config.userContentController.addUserScript(WKUserScript(
-            source: "document.documentElement.classList.add('embedded', 'transcript-only');",
+            source: "document.documentElement.classList.add(\(classes.map { "'\($0)'" }.joined(separator: ", ")));",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
         // Files dropped on it go to the chat (its pane attaches them).
         webView = FileDropForwardingWebView(frame: bounds, configuration: config)
         webView.navigationDelegate = relay
+        webView.uiDelegate = relay
         webView.autoresizingMask = [.width, .height]
         // The chat's own background shows through.
         webView.setValue(false, forKey: "drawsBackground")
@@ -151,7 +168,9 @@ final class ChatWebTranscript: NSView {
     private(set) var showsEarlier = false
 
     private func send(_ state: ChatFeed.Snapshot) {
-        let session = RemoteWire.SessionSummary(id: source.feedID, name: "", agent: "", agentName: "", folder: "",
+        let chat = source as? ChatSession
+        let session = RemoteWire.SessionSummary(id: source.feedID, name: "", agent: chat?.agent.rawValue ?? "",
+                                                agentName: chat?.agent.displayName ?? "", folder: "",
                                                 phase: state.status.phase, waiting: nil, isCheck: false)
         let shown = showsEarlier ? state.items[...] : state.items.suffix(Self.initialItems)
         send("state", RemoteWire.State(session: session, status: state.status, items: Array(shown),
@@ -181,6 +200,11 @@ final class ChatWebTranscript: NSView {
         let messageFont: String
         /// The type scale's three sizes, in points (the page's px; zoom is the view's).
         let sizes: Sizes
+        /// `&` lines run on this Mac from here (the window, never a device).
+        let canRunOnMac: Bool
+        /// Send's fill and ink (`#RRGGBB`), the folder's sidebar color; nil: the page's ink.
+        let sendFill: String?
+        let sendInk: String?
     }
 
     struct Sizes: Encodable, Equatable, Sendable {
@@ -198,7 +222,7 @@ final class ChatWebTranscript: NSView {
         send("config", Config(canFork: onFork != nil, canUndo: onUndo != nil, canRun: onRunCommand != nil,
                               artboards: artboardStrip.map { "#" + $0.color.hexString },
                               replyFont: Self.cssFamily(ChatFonts.reply), messageFont: Self.cssFamily(ChatFonts.message),
-                              sizes: .app))
+                              sizes: .app, canRunOnMac: wholeChat, sendFill: sendAccent?.fill, sendInk: sendAccent?.ink))
     }
 
     /// A Settings font family as CSS.
@@ -324,9 +348,29 @@ final class ChatWebTranscript: NSView {
             else { break }
             onShowArtboard?(folder, body["id"] as? String)
         default:
-            return (nil, "Not a command: \(name)")
+            // The chat's own commands (send, cancel, answers, mode, model):
+            // the same as a device's, with what only the window may do.
+            guard wholeChat, let chat = source as? ChatSession else { return (nil, "Not a command: \(name)") }
+            let text = body["text"] as? String ?? ""
+            if name == "send", case .mac? = ChatSession.localCommand(text),
+               !ChatSessionView.confirmMacCommands(in: window) {
+                return (["status": 409, "body": #"{"error":"Not run"}"#], nil)
+            }
+            let fields = body.filter { $0.key != "name" && $0.key != "body" }
+            let data = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data("{}".utf8)
+            let response = RemoteRoutes.command(name, body: data, sends: sends, onMac: true) { chat }
+            return (["status": response.status, "body": String(decoding: response.body, as: UTF8.self)], nil)
         }
         return ok()
+    }
+
+    /// The page's sends, by its message ids (a send tried again isn't sent twice).
+    private let sends = RemoteHub.SendLog()
+
+    /// The keyboard to the page's composer (or its open question).
+    func focusComposer() {
+        window?.makeFirstResponder(webView)
+        webView.evaluateJavaScript("window.sandshellFocusComposer?.(); true", completionHandler: nil)
     }
 
     /// A board in the workspace by its folder's name (`.sandshell/canvas/<name>`),
@@ -401,8 +445,22 @@ final class ChatWebTranscript: NSView {
     #endif
 
     /// WebKit keeps its handlers: this one holds the view weakly.
-    private final class Relay: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandler, WKNavigationDelegate {
+    private final class Relay: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandler, WKNavigationDelegate,
+                               WKUIDelegate {
         weak var owner: ChatWebTranscript?
+
+        /// The page's file input (+ ▸ Attach Images…): an Open panel on the window.
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+            guard frame.isMainFrame, let window = webView.window else { return nil }
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            panel.canChooseDirectories = false
+            panel.allowedContentTypes = [.image]
+            if let workdir = owner?.workdir { panel.directoryURL = URL(filePath: workdir, directoryHint: .isDirectory) }
+            panel.prompt = "Attach"
+            return await panel.beginSheetModal(for: window) == .OK ? panel.urls : nil
+        }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { owner?.pageDied() }
 

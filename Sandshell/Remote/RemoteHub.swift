@@ -320,10 +320,10 @@ final class RemoteHub: ObservableObject {
         private var replies: [(key: String, reply: RemoteWire.Sent)] = []
 
         func send(_ chat: ChatSession, text: String, images: [ChatAttachment],
-                  client: String?) throws(CommandError) -> RemoteWire.Sent {
+                  client: String?, onMac: Bool = false) throws(CommandError) -> RemoteWire.Sent {
             let key = client.flatMap { $0.isEmpty ? nil : "\(chat.feedID.uuidString)/\($0)" }
             if let key, let done = replies.first(where: { $0.key == key }) { return done.reply }
-            let reply = try RemoteHub.send(chat, text: text, images: images)
+            let reply = try RemoteHub.send(chat, text: text, images: images, onMac: onMac)
             if let key {
                 replies.append((key, reply))
                 if replies.count > Self.limit { replies.removeFirst(replies.count - Self.limit) }
@@ -333,12 +333,14 @@ final class RemoteHub: ObservableObject {
     }
 
     @discardableResult
-    static func send(_ chat: ChatSession, text: String, images: [ChatAttachment]) throws(CommandError) -> RemoteWire.Sent {
+    /// `onMac`: from the chat in Sandshell's own window, not a device.
+    static func send(_ chat: ChatSession, text: String, images: [ChatAttachment],
+                     onMac: Bool = false) throws(CommandError) -> RemoteWire.Sent {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
             throw .invalid("Nothing to send")
         }
         // `&` runs a command on the Mac itself: only from the Mac, never a paired device.
-        if case .mac? = ChatSession.localCommand(text) {
+        if !onMac, case .mac? = ChatSession.localCommand(text) {
             throw .invalid("& runs commands on the Mac, so only from Sandshell on the Mac. ! runs them in the sandbox.")
         }
         let shown = chat.items.count, queued = chat.queue.items.count
@@ -385,6 +387,12 @@ final class RemoteHub: ObservableObject {
     static func setMode(_ chat: ChatSession, mode: String) throws(CommandError) {
         guard chat.modes.contains(where: { $0.id == mode }) else { throw .invalid("No such mode") }
         chat.setMode(mode)
+    }
+
+    /// The agent's own model (`Status.models`; Claude's is the Mac's chooser).
+    static func setModel(_ chat: ChatSession, model: String) throws(CommandError) {
+        guard chat.agent != .claude, chat.models.contains(where: { $0.id == model }) else { throw .invalid("No such model") }
+        chat.setModel(model)
     }
 
     func image(_ id: UUID, item: String, index: Int) -> Data? {

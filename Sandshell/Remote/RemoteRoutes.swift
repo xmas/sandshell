@@ -196,14 +196,16 @@ final class RemoteRoutes {
     private struct PermissionBody: Decodable { let permission: String; let option: String? }
     private struct QuestionBody: Decodable { let question: String; let action: String; let content: [String: JSONValue]? }
     private struct ModeBody: Decodable { let mode: String }
+    private struct ModelBody: Decodable { let model: String }
 
     private func command(_ name: String, session id: UUID, body: Data) -> HTTPServer.Response {
         Self.command(name, body: body, sends: hub.sends) { [hub] () throws(RemoteHub.CommandError) in try hub.chatToDrive(id) }
     }
 
-    /// A command, decoded and run on `chat` (a device's POST); a send is
+    /// A command, decoded and run on `chat` — a device's POST, or the page in
+    /// Sandshell's own window (`onMac`: it may run `&` commands); a send is
     /// answered once per page's message id (`sends`).
-    static func command(_ name: String, body: Data, sends: RemoteHub.SendLog = RemoteHub.SendLog(),
+    static func command(_ name: String, body: Data, sends: RemoteHub.SendLog = RemoteHub.SendLog(), onMac: Bool = false,
                         chat: () throws(RemoteHub.CommandError) -> ChatSession) -> HTTPServer.Response {
         func decode<T: Decodable>(_ type: T.Type) -> T? { try? JSONDecoder().decode(type, from: body) }
         do throws(RemoteHub.CommandError) {
@@ -219,7 +221,7 @@ final class RemoteRoutes {
                     images.append(ChatAttachment(kind: .image(data: data, mimeType: image.mimeType,
                                                               name: image.name ?? "Image \(i + 1)")))
                 }
-                return .json(try sends.send(chat, text: b.text ?? "", images: images, client: b.client))
+                return .json(try sends.send(chat, text: b.text ?? "", images: images, client: b.client, onMac: onMac))
             case "cancel":
                 chat.cancel()
             case "permission":
@@ -233,6 +235,9 @@ final class RemoteRoutes {
             case "mode":
                 guard let b = decode(ModeBody.self) else { return .error(400, "Expected {mode}") }
                 try RemoteHub.setMode(chat, mode: b.mode)
+            case "model":
+                guard let b = decode(ModelBody.self) else { return .error(400, "Expected {model}") }
+                try RemoteHub.setModel(chat, model: b.model)
             default:
                 return .error(404, "No such command")
             }
