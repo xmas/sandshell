@@ -431,7 +431,7 @@ details[open] > summary::after { transform: rotate(90deg); }
 .item.tool.collapsed { display: none; }
 
 /* A design session's board put away: what each turn drew on it. */
-.artboard-strip { --strip: var(--accent); margin: 10px 0 16px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+.artboard-strip { --strip: var(--accent); margin: 10px auto 16px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
 .artboard-strip .head { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 12px; border-bottom: 1px solid var(--line); font-size: var(--t-ui); }
 .artboard-strip .mark { display: inline-flex; color: var(--strip); }
 .artboard-strip .title { font-weight: 600; }
