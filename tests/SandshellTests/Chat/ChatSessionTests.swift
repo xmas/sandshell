@@ -503,6 +503,10 @@ struct ChatWebTranscriptTests {
         #expect(try await value(field, is: ""), "past the newest, the draft again")
         session.debugSuggest("run the tests")
         #expect(try await value("el.input.placeholder", is: "run the tests"))
+        // A hint longer than a narrow box stays on its one line.
+        try await js("el.composer.style.width = '220px'; el.input.placeholder = 'Message Claude…   / for commands, @ for files'")
+        #expect(try await value("String(el.input.scrollHeight <= el.input.clientHeight)", is: "true"))
+        try await js("el.composer.style.width = ''")
         try await press("Tab")
         #expect(try await value(field, is: "run the tests"))
         try await type("! ls")

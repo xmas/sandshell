@@ -427,7 +427,8 @@ details[open] > summary::after { transform: rotate(90deg); }
 .choice .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .choice button { border: 1px solid var(--line); border-radius: 8px; background: transparent; padding: 6px 12px; }
 .choice button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
-.composer textarea::placeholder { color: var(--faint); }
+/* One line, cut short with "…": a second would show half, under the pill's edge. */
+.composer textarea::placeholder { color: var(--faint); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .composer textarea:disabled { font-style: italic; }
 .send {
   width: 24px; height: 24px; margin-bottom: 11px; padding: 0; border: 0; border-radius: 50%; flex: none;
