@@ -16,6 +16,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 - **A roomier build log** while a sandbox is made or rebuilt.
 - **Remote Control over Tailscale reaches the Mac when its name won't.** A browser that couldn't look up the Mac's tailnet name (MagicDNS off, or Chrome's Secure DNS) got "This site can't be reached". The chat's address now offers the Mac's Tailscale IP too: pick it under the network if the name doesn't open.
 - **Remote Control's composer looks like the window's.** On your phone or another computer, the message box is the window's pill with Send/Stop inside, and under it `+`, one chooser for the model and approvals, and the context ring. With Claude, pick its model and effort there, as in the window; the ring shows what the conversation has cost.
+- **Your folders' colors on Remote Control.** The list of chats wears the open chat's folder color, as the sidebar does; each chat has a tile in its own, and Send is filled with it.
 - **Choose Folder… is always in the Open palette**, for any folder on your Mac.
 - **Notices read from the left**, an answered question's choices each on a line.
 

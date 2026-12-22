@@ -38,6 +38,7 @@ final class RemoteHub: ObservableObject {
 
     private var sources: [UUID: Source] = [:]
     private var refreshScheduled = false
+    private var folderLook: AnyCancellable?
     private var subscribers: [ObjectIdentifier: Subscriber] = [:]
     private var lastSummaries: [RemoteWire.SessionSummary] = []
 
@@ -69,6 +70,13 @@ final class RemoteHub: ObservableObject {
     private(set) var checkChat: ChatSession?
     private let checkID = UUID()
     #endif
+
+    private init() {
+        // A folder's look changed: devices' lists wear its color (`FolderColors`).
+        folderLook = NotificationCenter.default.publisher(for: RootFolderStore.didChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.setNeedsRefresh() } }
+    }
 
     // MARK: Sources
 
@@ -117,7 +125,8 @@ final class RemoteHub: ObservableObject {
                         agent: session.agent.rawValue, agentName: session.agent.displayName,
                         folder: session.workdir.tildeAbbreviated,
                         phase: chat.map { .init($0.phase) } ?? .closed, waiting: chat?.waitingFor, isCheck: false,
-                        permission: RemoteWire.permission(chat?.permission), question: RemoteWire.question(chat?.question))
+                        permission: RemoteWire.permission(chat?.permission), question: RemoteWire.question(chat?.question),
+                        color: controller.map { .init($0.rootProfile) })
                 })
             }
         }

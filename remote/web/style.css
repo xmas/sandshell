@@ -149,6 +149,17 @@ select#mode {
 .sessions a:hover { background: var(--hover); }
 .sessions a.current { background: color-mix(in srgb, var(--accent) 13%, transparent); }
 .sessions .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sessions .tile {
+  display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 7px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+/* The folder's color, as the window's sidebar has it (wearFolderColor). */
+#list-pane.tinted { --bg: var(--folder-ground); background: var(--folder-ground); color: var(--folder-ink); }
+#list-pane.tinted :is(.sessions, .empty) { --muted: var(--folder-dim); }
+#list-pane.tinted .sessions a.current { background: rgba(255, 255, 255, 0.77); }
+@media (prefers-color-scheme: dark) {
+  #list-pane.tinted .sessions a.current { background: rgba(255, 255, 255, 0.11); }
+}
 .sessions .meta { grid-column: 1 / -1; color: var(--muted); font-size: var(--t-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sessions .waiting { grid-column: 1 / -1; color: var(--working); font-size: var(--t-small); }
 .badge { font-size: var(--t-small); color: var(--muted); align-self: center; display: inline-flex; align-items: center; gap: 5px; }
@@ -307,7 +318,7 @@ details[open] > summary::after { transform: rotate(90deg); }
 .send {
   width: 24px; height: 24px; margin-bottom: 11px; padding: 0; border: 0; border-radius: 50%; flex: none;
   background: transparent; display: inline-flex; align-items: center; justify-content: center;
-  /* The window sends the folder's sidebar color (configure). */
+  /* The folder's sidebar color (configure in the window, wearFolderColor on a device). */
   --send-fill: var(--send-accent-fill, var(--ink)); --send-ink: var(--send-accent-ink, var(--paper));
 }
 .send:disabled { opacity: 0.35; cursor: default; }

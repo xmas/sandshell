@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import Testing
+import WebKit
 @testable import Sandshell
 
 /// Items and statuses for the suites in this file.
@@ -464,5 +466,94 @@ struct RemoteSendTests {
     ])
     func accountLines(account: AgentAccount, lines: [String]) {
         #expect(account.chooserLines == lines)
+    }
+}
+
+/// A folder's color on devices: worked out on the Mac, worn by the page's list and Send.
+@MainActor
+struct RemoteFolderColorTests {
+    private static func profile(_ color: String) -> RootProfile {
+        RootProfile(path: "/tmp/x", icon: "folder.fill", colorHex: color, sidebarHex: RootProfile.sidebarTone(forIcon: color))
+    }
+
+    private static func summary(_ name: String, _ color: String?) -> RemoteWire.SessionSummary {
+        RemoteWire.SessionSummary(id: UUID(), name: name, agent: "claude", agentName: "Claude", folder: "~/Code/\(name)",
+                                  phase: .ready, waiting: nil, isCheck: false,
+                                  color: color.map { RemoteWire.FolderColors(profile($0)) })
+    }
+
+    @Test(arguments: RootProfile.colors)
+    func itsTheWindowsOwnColors(color: String) {
+        let profile = Self.profile(color)
+        let colors = RemoteWire.FolderColors(profile)
+        for (shades, dark) in [(colors.light, false), (colors.dark, true)] {
+            let desk = DeskColors(sidebarHex: profile.sidebarHex, dark: dark)
+            #expect([shades.ground, shades.ink, shades.dim] == [desk.side, desk.ink, desk.dim].map { "#" + $0.hexString })
+            #expect(NSColor.hex(shades.ink).contrast(with: .hex(shades.ground)) >= 4.5)
+        }
+    }
+
+    /// The page's files, as the Mac's server gives them; its API isn't there.
+    private final class Files: NSObject, WKURLSchemeHandler {
+        func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+            guard let url = task.request.url, let root = RemoteRoutes.webRoot else { return }
+            let name = url.path.hasPrefix("/s/") || url.path == "/" ? "index.html" : url.lastPathComponent
+            guard let data = try? Data(contentsOf: root.appending(path: name)) else {
+                return task.didFailWithError(URLError(.fileDoesNotExist))
+            }
+            let type = name.hasSuffix("js") ? "text/javascript" : name.hasSuffix("css") ? "text/css"
+                : name.hasSuffix("svg") ? "image/svg+xml" : "text/html"
+            task.didReceive(URLResponse(url: url, mimeType: type, expectedContentLength: data.count, textEncodingName: "utf-8"))
+            task.didReceive(data)
+            task.didFinish()
+        }
+        func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    }
+
+    /// The page as a device has it (no window's bridge), given the Mac's events.
+    @Test(arguments: [false, true])
+    func theListWearsTheOpenChatsFolder(dark: Bool) async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(Files(), forURLScheme: "device")
+        let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 420), configuration: configuration)
+        let window = NSWindow(contentRect: web.frame.offsetBy(dx: -6000, dy: 0), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView!.addSubview(web)
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.close() }
+        func value(_ script: String) async -> String { (try? await web.evaluateJavaScript(script)) as? String ?? "" }
+
+        let blue = Self.summary("sandshell", RootProfile.colors[0]), other = Self.summary("notes", RootProfile.colors[9])
+        web.load(URLRequest(url: try #require(URL(string: "device://mac/s/\(blue.id.uuidString)"))))
+        let end = Date().addingTimeInterval(10)
+        while await value("typeof window.sandshellReceive + (state.current || '')") != "function" + blue.id.uuidString, Date() < end {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        func list(_ sessions: [RemoteWire.SessionSummary]) async throws {
+            let json = String(decoding: try JSONEncoder().encode(sessions), as: UTF8.self)
+            _ = try await web.evaluateJavaScript("window.sandshellReceive('sessions', \(json)); true")
+        }
+        func css(_ hex: String) -> String {
+            let c = NSColor.hex(hex)
+            return "rgb(\([c.redComponent, c.greenComponent, c.blueComponent].map { String(Int(($0 * 255).rounded())) }.joined(separator: ", ")))"
+        }
+        let ground = "getComputedStyle(document.getElementById('list-pane')).backgroundColor"
+        func shades(_ s: RemoteWire.SessionSummary) throws -> RemoteWire.FolderColors.Shades {
+            let color = try #require(s.color)
+            return dark ? color.dark : color.light
+        }
+
+        try await list([other, blue])
+        #expect(await value(ground) == css(try shades(blue).ground), "the open chat's folder")
+        #expect(await value("getComputedStyle(document.getElementById('send')).getPropertyValue('--send-fill').trim()") == (try shades(blue).sendFill))
+        #expect(await value("[...document.querySelectorAll('.sessions .tile')].map(t => getComputedStyle(t).backgroundColor).join('|')")
+                == (try [other, blue].map { css(try shades($0).tile) }.joined(separator: "|")), "each row its own folder's")
+        _ = await value("go('/'); ''")
+        #expect(await value(ground) == "rgba(0, 0, 0, 0)", "none open, several folders: plain")
+        try await list([blue])
+        #expect(await value(ground) == css(try shades(blue).ground), "all of one folder: its color")
+        try await list([Self.summary("check", nil)])
+        #expect(await value(ground) == "rgba(0, 0, 0, 0)", "no color sent: plain")
     }
 }

@@ -234,15 +234,45 @@ function setSessions(list) {
 
 // ---------- Session list ----------
 
+// The Mac's colors for a chat's folder (its sidebar's), for how this page is shown.
+const darkPage = matchMedia("(prefers-color-scheme: dark)");
+function folderShades(s) { return s?.color?.[darkPage.matches ? "dark" : "light"]; }
+
+// The list wears the open chat's folder color, as the window's sidebar does,
+// and Send is filled with it. With none open: the folder's all the chats
+// share, if they do. (In the window the Mac sends Send's color: `configure`.)
+function wearFolderColor() {
+  if (native) return;
+  const open = state.sessions.find((s) => s.id === state.current);
+  const grounds = new Set(state.sessions.map((s) => folderShades(s)?.ground));
+  const c = folderShades(open || (grounds.size === 1 ? state.sessions[0] : null));
+  el.listPane.classList.toggle("tinted", !!c);
+  for (const [name, value] of Object.entries({
+    "--folder-ground": c?.ground, "--folder-ink": c?.ink, "--folder-dim": c?.dim,
+    "--send-accent-fill": c?.sendFill, "--send-accent-ink": c?.sendInk,
+  })) {
+    if (value) document.documentElement.style.setProperty(name, value);
+    else document.documentElement.style.removeProperty(name);
+  }
+}
+darkPage.addEventListener("change", () => renderList());
+
 function renderList() {
+  wearFolderColor();
   el.sessions.replaceChildren(...state.sessions.map((s) => {
     const li = document.createElement("li");
     const a = document.createElement("a");
     a.href = "/s/" + s.id;
     if (s.id === state.current) a.className = "current";
     a.addEventListener("click", (e) => { e.preventDefault(); go("/s/" + s.id); });
+    const tile = span("tile", "");
+    tile.setAttribute("aria-hidden", "true");
+    const color = folderShades(s)?.tile;
+    if (color) tile.style.background = color; else tile.hidden = true;
+    const name = span("name", "");
+    name.append(tile, s.name);
     a.append(
-      span("name", s.name),
+      name,
       span("badge " + s.phase, phaseLabel(s.phase)),
       span("meta", s.agentName + " · " + s.folder));
     if (s.waiting) a.append(span("waiting", "Waiting for you: " + s.waiting));

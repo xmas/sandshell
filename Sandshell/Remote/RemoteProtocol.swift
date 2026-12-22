@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// What Remote Control sends a remote device (the web client): chats as plain
@@ -39,6 +40,24 @@ enum RemoteWire {
         /// opening the chat.
         var permission: Permission? = nil
         var question: Question? = nil
+        /// Its folder's colors, as the window's sidebar wears them.
+        var color: FolderColors? = nil
+    }
+
+    /// A folder's color on a device: the list's ground and text, a row's tile,
+    /// Send. The Mac works them out (`DeskColors`), for a light and a dark page.
+    struct FolderColors: Codable, Equatable, Sendable {
+        /// Every color `#rrggbb`.
+        struct Shades: Codable, Equatable, Sendable {
+            let ground: String
+            let ink: String
+            let dim: String
+            let tile: String
+            let sendFill: String
+            let sendInk: String
+        }
+        let light: Shades
+        let dark: Shades
     }
 
     /// What a device's message came to (the answer to its `send`): the item
@@ -514,5 +533,20 @@ extension RemoteWire.ClaudeChooser {
                       .init(id: $0.id ?? "", name: $0.id == nil ? ClaudeChoosers.defaultTitle(defaults.effort) : $0.title)
                   },
                   currentEffort: chat.launchEffort ?? "")
+    }
+}
+
+extension RemoteWire.FolderColors {
+    /// The folder's, from its look (`RootProfile`): the sidebar's own colors,
+    /// its icon's as the tile, and Send as the window's composer fills it.
+    init(_ profile: RootProfile) {
+        func css(_ color: NSColor) -> String { "#" + color.hexString }
+        func shades(dark: Bool) -> Shades {
+            let desk = DeskColors(sidebarHex: profile.sidebarHex, dark: dark)
+            let send = ComposerSendButton.accent(sidebarHex: profile.sidebarHex, dark: dark)
+            return Shades(ground: css(desk.side), ink: css(desk.ink), dim: css(desk.dim),
+                          tile: css(.hex(profile.colorHex)), sendFill: css(send.fill), sendInk: css(send.ink))
+        }
+        self.init(light: shades(dark: false), dark: shades(dark: true))
     }
 }

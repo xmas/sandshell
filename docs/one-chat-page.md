@@ -88,4 +88,9 @@ Epic xmas-sandshell-vfkt (slices .1–.9).
   on the chat (they go to the hidden native composer), `/` and `@`, history and
   drafts, the native-only cards (sign-in, browser, network, queued, plan,
   start details), and Session details.
-- **Next: the folder's color on devices** (.9), brought forward from slice 8.
+- **The folder's color on devices: done** (.9, brought forward from slice 8).
+  Each chat's summary carries its folder's (`RemoteWire.FolderColors`, from
+  `DeskColors`): the list wears the open chat's, or the one all the chats
+  share; every row has its folder's tile; Send is filled with it. The title
+  stays plain, as the pane strip is.
+- **Next: slice 3, typing.**
