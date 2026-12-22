@@ -181,6 +181,11 @@ struct Session: Identifiable, Codable, Hashable {
     /// Its canvases are put away: selecting the session doesn't open them
     /// beside the chat (the strip's Design button shows the same ones again).
     var boardHidden = false
+    /// Its name in the sidebar, folded or unfolded by the person; nil: neither yet.
+    var isFolded: Bool?
+    /// Where the person has it in the sidebar's list (lower first); a fork's is
+    /// its source's. Nil: not placed yet (`SessionOrder.placed`).
+    var placeInList: Int?
     /// Where it runs: that and its account are its section in the sidebar.
     /// Nil only before its folder is first opened by a build that records it
     /// (`WorkspaceState.recordPlaces`): then it's the folder's own.
@@ -345,6 +350,8 @@ struct Session: Identifiable, Codable, Hashable {
         case id, folderID, agent, name, order, workdir, transcriptID, createdAt, lastActiveAt, containerAgent
         case transcriptWorkdir, forkedFrom, forkedAt, firstPrompt, recentPrompts, generatedName, board, designColor, boardHidden, runner
         case boards, openCanvases
+        case isFolded = "folded"
+        case placeInList = "position"
         case account, transcriptPlace
         case isChat = "chat"
         case isNamedByUser = "namedByUser"
@@ -381,6 +388,8 @@ struct Session: Identifiable, Codable, Hashable {
         if let open = (try? c.decodeIfPresent([CanvasRef].self, forKey: .openCanvases)) ?? nil { openCanvases = open }
         designColor = try? c.decodeIfPresent(DesignColor.self, forKey: .designColor)
         boardHidden = try c.decodeIfPresent(Bool.self, forKey: .boardHidden) ?? false
+        isFolded = try? c.decodeIfPresent(Bool.self, forKey: .isFolded)
+        placeInList = try? c.decodeIfPresent(Int.self, forKey: .placeInList)
         runner = (try? c.decodeIfPresent(AgentRunner.self, forKey: .runner)) ?? nil
         account = try c.decodeIfPresent(String.self, forKey: .account).flatMap { ClaudeAccounts.isValid($0) ? $0 : nil }
         transcriptPlace = (try? c.decodeIfPresent(AgentPlace.self, forKey: .transcriptPlace)) ?? nil
@@ -413,6 +422,8 @@ struct Session: Identifiable, Codable, Hashable {
         if boards.count > 1 || openCanvases != boards.map({ CanvasRef(board: $0) }) { try c.encode(openCanvases, forKey: .openCanvases) }
         try c.encodeIfPresent(designColor, forKey: .designColor)
         if boardHidden { try c.encode(true, forKey: .boardHidden) }
+        try c.encodeIfPresent(isFolded, forKey: .isFolded)
+        try c.encodeIfPresent(placeInList, forKey: .placeInList)
         try c.encodeIfPresent(runner, forKey: .runner)
         try c.encodeIfPresent(account, forKey: .account)
         try c.encodeIfPresent(transcriptPlace, forKey: .transcriptPlace)

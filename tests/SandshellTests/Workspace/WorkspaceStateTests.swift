@@ -1314,6 +1314,17 @@ struct DesignSessionStateTests {
         #expect(try WorkspaceStateJSON.roundTrip(session) == session)
     }
 
+    @Test func itsNameInTheSidebarStaysFoldedOrUnfolded() throws {
+        var session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "",
+                              createdAt: WorkspaceStateFixture.referenceDate)
+        #expect(try WorkspaceStateJSON.object(WorkspaceStateJSON.encode(session))["folded"] == nil, "neither yet")
+        for folded in [true, false] {
+            session.isFolded = folded
+            #expect(try WorkspaceStateJSON.roundTrip(session).isFolded == folded)
+        }
+        #expect(try WorkspaceStateJSON.decode(Session.self, from: #"{"agent":"claude","folded":"yes"}"#).isFolded == nil)
+    }
+
     @Test func aChatKeepsSeveralBoardsAndWhichCanvasesAreOpen() throws {
         var session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "",
                               createdAt: WorkspaceStateFixture.referenceDate)

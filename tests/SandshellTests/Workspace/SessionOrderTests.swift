@@ -120,4 +120,49 @@ struct SessionOrderTests {
         #expect(entries == [SessionOrder.Entry(id: a.id, nestedUnder: nil), SessionOrder.Entry(id: f.id, nestedUnder: a.id)])
         #expect(entries.map(\.isNestedFork) == [false, true])
     }
+
+    // MARK: Where the person has them
+
+    private static func listed(_ sessions: [Session], activity: [String: TimeInterval] = [:]) -> [String] {
+        let names = Dictionary(sessions.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        return SessionOrder.arrange(sessions, lastActivity: { t0.addingTimeInterval(activity[$0.name] ?? 0) },
+                                    rank: { activity[$0.name] == nil ? 2 : 0 }, byPlace: true).compactMap { names[$0.id] }
+    }
+    private static func placed(_ sessions: [Session], activity: [String: TimeInterval] = [:]) -> [Session] {
+        SessionOrder.placed(sessions, lastActivity: { t0.addingTimeInterval(activity[$0.name] ?? 0) })
+    }
+
+    @Test func placedSessionsDontMoveWhateverTheyDo() {
+        let (a, b, c) = (Self.session("a"), Self.session("b"), Self.session("c"))
+        let sessions = Self.placed([a, b, c], activity: ["a": 10, "b": 30, "c": 20])
+        #expect(Self.listed(sessions) == ["b", "c", "a"], "the order they were in")
+        #expect(Self.listed(sessions, activity: ["a": 99]) == ["b", "c", "a"])
+        #expect(Self.placed(sessions, activity: ["a": 99]) == sessions)
+    }
+
+    @Test func aNewSessionGoesOnTopAndAForkUnderItsSource() {
+        let a = Self.session("a"), b = Self.session("b")
+        var sessions = Self.placed([a, b], activity: ["a": 10])
+        sessions = Self.placed(sessions + [Self.session("new"), Self.fork("f", of: b, at: 5)])
+        #expect(Self.listed(sessions) == ["new", "a", "b", "f"])
+        sessions.removeAll { $0.id == b.id }
+        #expect(Self.listed(sessions) == ["new", "a", "f"], "its source closed: the fork has its place")
+    }
+
+    @Test func draggedSessionsGoWhereTheyreDroppedWithTheirForks() {
+        let (a, b, c, d) = (Self.session("a"), Self.session("b"), Self.session("c"), Self.session("d"))
+        let f = Self.fork("f", of: a, at: 0)
+        let sessions = Self.placed([a, b, c, d, f], activity: ["a": 40, "b": 30, "c": 20, "d": 10])
+        func move(_ ids: [UUID], before: UUID? = nil, after: UUID? = nil) -> [String] {
+            Self.listed(SessionOrder.moving(ids, before: before, after: after, in: sessions))
+        }
+        #expect(Self.listed(sessions) == ["a", "f", "b", "c", "d"])
+        #expect(move([d.id], before: a.id) == ["d", "a", "f", "b", "c"])
+        #expect(move([a.id], before: d.id) == ["b", "c", "a", "f", "d"])
+        #expect(move([f.id], after: d.id) == ["b", "c", "d", "a", "f"], "a fork takes its source along")
+        #expect(move([d.id, b.id], before: a.id) == ["b", "d", "a", "f", "c"], "several keep their order")
+        #expect(move([b.id], before: b.id) == ["a", "f", "b", "c", "d"], "dropped where it is")
+        #expect(move([b.id], after: f.id) == ["a", "f", "b", "c", "d"])
+        #expect(move([a.id]) == ["b", "c", "d", "a", "f"])
+    }
 }

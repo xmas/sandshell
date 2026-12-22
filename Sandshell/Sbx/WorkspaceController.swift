@@ -138,6 +138,7 @@ final class WorkspaceController: ObservableObject {
     @Committed private(set) var customAgents: [AgentKind] = []
     nonisolated(unsafe) private var agentProfileObserver: NSObjectProtocol?
     nonisolated(unsafe) private var rootProfileObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var sortingObserver: NSObjectProtocol?
     /// The window closed. Work it started may still finish, but asks nothing.
     private(set) var isClosed = false
 
@@ -181,6 +182,13 @@ final class WorkspaceController: ObservableObject {
                 if profile != self.rootProfile { self.rootProfile = profile }
             }
         }
+        // View ▸ Sort Sessions by Activity.
+        sortingObserver = NotificationCenter.default.addObserver(
+            forName: SidebarSorting.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.revision += 1 }
+        }
+        // Sessions from before they had places keep the order they're in now.
+        placeSessions()
         startStatusFeedPolling()
         // Another window on this folder changed it: show that here.
         store.observe(self) { [weak self] parts in self?.sharedStoreChanged(parts) }
@@ -190,6 +198,7 @@ final class WorkspaceController: ObservableObject {
     deinit {
         if let agentProfileObserver { NotificationCenter.default.removeObserver(agentProfileObserver) }
         if let rootProfileObserver { NotificationCenter.default.removeObserver(rootProfileObserver) }
+        if let sortingObserver { NotificationCenter.default.removeObserver(sortingObserver) }
         containerPollTask?.cancel()
         subagentPollTask?.cancel()
     }
@@ -2297,8 +2306,9 @@ extension WorkspaceController {
                                          workSeconds: rt.liveWorkSeconds(at: now))
     }
 
-    /// All sessions, most-recently-active first, each followed by its forks —
-    /// the sidebar's list (`SessionOrder`). Falls back to `createdAt` until a
+    /// All sessions, where the person has them or most-recently-active first
+    /// (`SidebarSorting`), each followed by its forks — the sidebar's list
+    /// (`SessionOrder`). By activity, it falls back to `createdAt` until a
     /// session has any real activity (the last turn's time persists in
     /// `Session.lastActiveAt`). Not
     /// re-derived on every runtime tick from the caller's side (see
@@ -2313,9 +2323,24 @@ extension WorkspaceController {
     /// `orderedSessions` as ids, with which of them are forks nested under
     /// their group's top session.
     var sessionOrder: [SessionOrder.Entry] {
-        // Whatever needs the person first, then what's working, then by activity.
+        // By activity: whatever needs the person first, then what's working, then the rest.
         SessionOrder.arrange(sessions, lastActivity: sortKey,
-                             rank: { [runtimes] in SessionRowStatus.rank(runtimes[$0.id]) })
+                             rank: { [runtimes] in SessionRowStatus.rank(runtimes[$0.id]) }, byPlace: !SidebarSorting.byActivity)
+    }
+
+    /// Sessions dragged in the sidebar: they and their forks go before
+    /// `before`, else after `after`.
+    func moveSessions(_ ids: [UUID], before: UUID?, after: UUID?) {
+        let moved = SessionOrder.moving(ids, before: before, after: after, in: state.sessions)
+        guard moved != state.sessions else { return }
+        state.sessions = moved
+        saveState()
+    }
+
+    /// Every session has its place in the list: a new one's is on top.
+    private func placeSessions() {
+        let placed = SessionOrder.placed(state.sessions, lastActivity: sortKey)
+        if placed != state.sessions { state.sessions = placed }
     }
 
     private func sortKey(_ session: Session) -> Date {
@@ -2359,6 +2384,7 @@ extension WorkspaceController {
 
     /// Persist a structural change and signal the sidebar to reload.
     private func saveState() {
+        placeSessions()
         revision += 1
         writeState()
         watchBoards()
@@ -2961,6 +2987,13 @@ extension WorkspaceController {
         return session.isDesign || !session.openCanvases.isEmpty || browsers[id]?.isEmpty == false ? "Show Apps" : nil
     }
 
+    /// Fold a session's name in the sidebar over what's under it, or unfold it.
+    func setFolded(_ id: UUID, _ folded: Bool) {
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[index].isFolded != folded else { return }
+        state.sessions[index].isFolded = folded
+        saveState()
+    }
+
     func setBoardHidden(_ id: UUID, _ hidden: Bool) {
         guard let index = state.sessions.firstIndex(where: { $0.id == id }),
               state.sessions[index].isDesign || !state.sessions[index].openCanvases.isEmpty,
@@ -3016,6 +3049,11 @@ extension WorkspaceController {
         // Old writes no one is drawing from: stop ticking for them.
         boardWrites = boardWrites.filter { now.timeIntervalSince($0.value) < Self.drawingWindow }
     }
+
+    #if DEBUG
+    /// Tests: the clock's tick at `now` (it only runs for a window).
+    func debugTickDrawing(at now: Date) { updateDrawing(at: now) }
+    #endif
 
     /// The longest a turn reads as drawing after its last write to the board.
     nonisolated static let drawingWindow: TimeInterval = 120

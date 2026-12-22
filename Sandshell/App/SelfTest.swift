@@ -244,11 +244,12 @@ enum SelfTest {
         ws.selection = .session(b)
         check(await until(90) { live(b) }, "selecting B launches it in the focused pane")
         check(shown() == [a, b], "panes show [A, B]")
-        // The sidebar: B (focused) is the selected row; A, open in the other pane, has the quieter fill.
-        if let sidebar = window.sidebarController, let rowA = sidebar.debugRowView(a), let rowB = sidebar.debugRowView(b) {
-            let p = sidebar.debugPalette
-            check(rowB.currentFill == p.selectedFill && rowA.isOpenElsewhere && rowA.currentFill == p.otherPaneFill,
-                  "the sidebar fills B as selected and A as open in another pane")
+        // The sidebar: B's chat (focused) is the filled row; A, open in the other pane, is bold too.
+        if let sidebar = window.sidebarController, let chatA = sidebar.debugAppRowView(.chat(a)), let chatB = sidebar.debugAppRowView(.chat(b)) {
+            check(chatB.currentFill == sidebar.debugPalette.selectedFill && chatA.currentFill == nil
+                  && sidebar.debugRowView(b)?.currentFill == nil, "the sidebar fills B's chat alone")
+            check(sidebar.debugAppCell(.chat(a))?.debugIsBold == true && sidebar.debugAppCell(.chat(b))?.debugIsBold == true,
+                  "both are open: bold")
         }
         // A shell's launch runs in its folder as the sandbox mounted it (the
         // fixture saves /private/tmp/…, the sandbox mounts /tmp/…).
@@ -2382,11 +2383,21 @@ enum SelfTest {
         else { return log("unexpected sessions \(ws.orderedSessions.map { $0.firstPrompt ?? "-" })") }
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: SidebarDensity.defaultsKey)
+        SidebarSorting.byActivity = true
+        defer { SidebarSorting.byActivity = false }
         ws.selection = .session(anchor.id)
         await wait(1)
         check(sidebar.debugRowHeight(anchor.id) == 32 && sidebar.debugCell(anchor.id)?.debugIsOneLine == true,
               "a row is one line, 32 pt (\(sidebar.debugRowHeight(anchor.id) ?? 0))")
-        check(sidebar.rows.contains(.files(anchor.id)) && sidebar.rows.contains(.openApp(anchor.id)), "the open session has its apps under it")
+        check(sidebar.rows.contains(.files(anchor.id)) && sidebar.rows.contains(.chat(anchor.id)),
+              "the open session has its chat and Files under its name")
+        sidebar.setFolded(true, of: anchor.id)
+        await wait(0.5)
+        check(!sidebar.rows.contains(.chat(anchor.id)) && sidebar.debugRowView(anchor.id)?.currentFill != nil
+              && sidebar.debugCell(anchor.id)?.debugFoldedWord != nil, "folded: its name alone, filled, with its status")
+        snapshot(window, "sidebar-folded")
+        sidebar.setFolded(false, of: anchor.id)
+        await wait(0.5)
         snapshot(window, "sidebar-one-line")
         SidebarDensity.current = .comfortable
         await wait(0.5)
@@ -2447,8 +2458,9 @@ enum SelfTest {
         let workingTime = sidebar.debugCell(working.id)?.debugTime ?? "-", seenTime = sidebar.debugCell(seen.id)?.debugTime ?? "-"
         check(workingTime.hasPrefix("4:") && seenTime == "25m", "times: working \(workingTime), finished \(seenTime)")
         let semibold = { (id: UUID) in sidebar.debugCell(id)?.debugTitleFont?.fontDescriptor.symbolicTraits.contains(.bold) }
-        check(semibold(fresh.id) == true && semibold(seen.id) == false, "only the unread row's title is semibold")
-        check(sidebar.debugRowView(anchor.id)?.currentFill != nil, "the shown session's row is filled")
+        check(semibold(anchor.id) == true && semibold(seen.id) == false && semibold(fresh.id) == false, "only the open session's name is semibold")
+        check(sidebar.debugAppRowView(.chat(anchor.id))?.currentFill != nil && sidebar.debugRowView(anchor.id)?.currentFill == nil,
+              "the shown chat's row is filled, not its session's name")
 
         // The card: two lines, a third only while it matters. The first
         // instruction is the row's tooltip, not a line.
@@ -2611,7 +2623,7 @@ enum SelfTest {
             check(fork?.debugForkGlyphShown == true && source?.debugForkGlyphShown == false
                   && (fork?.debugBadgeMinX ?? 0) - (source?.debugBadgeMinX ?? 0) == SidebarMetrics.childIndent,
                   "indented \(Int((fork?.debugBadgeMinX ?? 0) - (source?.debugBadgeMinX ?? 0))) pt, with a branch glyph")
-            check(sidebar.debugRowView(forked.id)?.drawsRail == true, "on the rail")
+            check(sidebar.debugRowView(forked.id)?.rails == [SidebarMetrics.railX], "on the rail")
         }
         snapshot(window, "fork-final")
     }

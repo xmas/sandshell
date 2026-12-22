@@ -232,7 +232,8 @@ enum MainMenu {
         viewMenu.addItem(NSMenuItem("Hide Sidebar", action: #selector(AppDelegate.toggleSessionSidebar(_:)),
                                     key: "s", modifiers: [.command, .control]))
         viewMenu.addItem(SidebarRailMenu.shared.item())
-        // The sidebar's one setting: its rows' density (checked: the current one).
+        viewMenu.addItem(SidebarSortingMenu.shared.item())
+        // The sidebar's rows' density (checked: the current one).
         for item in SidebarDensityMenu.shared.items() { viewMenu.addItem(item) }
         viewMenu.addItem(NSMenuItem("Show Session Details", action: #selector(AppDelegate.toggleSessionDetails(_:)),
                                     key: "i", modifiers: [.command, .option]))

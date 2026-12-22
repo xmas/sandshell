@@ -112,13 +112,6 @@ extension SidebarRowStatusTests {
             #expect(status.tone == c.tone)
         }
 
-        @Test func onlyAnUnreadRowHasASemiboldTitle() {
-            for state in SessionRowStatus.State.allCases {
-                let status = SessionRowStatus.of(SidebarRowStatusTests.runtime(state), agent: .claude)
-                #expect(status.titleIsEmphasized == (state == .finishedUnread), "\(state)")
-            }
-        }
-
         @Test func theAgentsNameNeverAppearsForClaude() {
             for state in SessionRowStatus.State.allCases {
                 let status = SessionRowStatus.of(SidebarRowStatusTests.runtime(state), agent: .claude)
@@ -177,18 +170,33 @@ extension SidebarRowStatusTests {
         }
 
         @Test(arguments: [
-            (SessionRowStatus.State.needsYou, false, false, true),
-            (.working, false, false, true),
-            (.finishedUnread, false, false, true),
-            (.finishedSeen, false, false, false),
-            (.finishedSeen, true, false, true),
-            (.idle, false, true, true),
-            (.stopped, false, false, false),
+            (SessionRowStatus.State.needsYou, "Needs you", SidebarMark?.some(.needsYou)), (.working, "Working · 3/6", .working),
+            (.finishedUnread, "Finished 4m", .new), (.finishedSeen, "Finished 4m", nil), (.stopped, "Stopped", .stopped),
+            (.ready, "Ready", nil), (.idle, "4m", nil),
         ])
-        func theTitleIsFullStrengthWhenLiveUnreadOrSelected(_ state: SessionRowStatus.State, _ selected: Bool,
-                                                           _ live: Bool, _ full: Bool) {
+        func theChatsRowSaysItBriefly(_ state: SessionRowStatus.State, _ words: String, _ mark: SidebarMark?) {
             let status = SessionRowStatus.of(SidebarRowStatusTests.runtime(state), agent: .claude)
-            #expect(status.titleIsFullStrength(selected: selected, live: live) == full)
+            #expect(status.brief(plan: "3/6", ago: "4m") == words)
+            #expect(status.mark(appInUse: false) == mark)
+            #expect(status.mark(appInUse: true) == (state == .working ? nil : mark), "the app it's working on spins instead")
+        }
+
+        @Test func aFoldedNameHasWhatsMostPressingInIt() {
+            let idle = SessionRowStatus.of(SidebarRowStatusTests.runtime(.idle), agent: .claude)
+            #expect(SidebarMark.rolledUp(idle, apps: []) == nil)
+            #expect(SidebarMark.rolledUp(idle, apps: [.new, .needsYou, .working]) == .needsYou)
+            #expect(SidebarMark.rolledUp(idle, apps: [.new, .working]) == .working)
+            let working = SessionRowStatus.of(SidebarRowStatusTests.runtime(.working), agent: .claude)
+            #expect(SidebarMark.rolledUp(working, apps: [.new]) == .working)
+        }
+
+        @Test func somethingIsNewWhenItChangedAfterYouWereThere() {
+            let opened = SidebarRowStatusTests.now, later = opened + 60
+            #expect(!SidebarMark.isNew(changed: nil, seen: nil, since: opened))
+            #expect(!SidebarMark.isNew(changed: opened - 60, seen: nil, since: opened), "before the window opened")
+            #expect(SidebarMark.isNew(changed: later, seen: nil, since: opened))
+            #expect(!SidebarMark.isNew(changed: later, seen: later + 1, since: opened))
+            #expect(SidebarMark.isNew(changed: later + 2, seen: later + 1, since: opened))
         }
     }
 }

@@ -804,6 +804,23 @@ final class ChatSession: ObservableObject, ChatFeedSource {
         return names.filter { seen.insert($0).inserted }
     }
 
+    /// The files the last turn changed, but for its canvases' own.
+    var filesChangedLastTurn: Set<String> { Self.filesChangedLastTurn(in: items) }
+
+    nonisolated static func filesChangedLastTurn(in items: [ChatItem]) -> Set<String> {
+        let start = items.lastIndex { if case .user = $0 { true } else { false } } ?? items.startIndex
+        // What the turn's checkpoint says (none, once undone), else its edits.
+        var checkpoint: Set<String>?, edits = Set<String>()
+        for item in items[start...] {
+            switch item {
+            case .fileChanges(_, let changed, let restored): checkpoint = (checkpoint ?? []).union(restored ? [] : changed)
+            case .tool(let call) where call.status != "failed": edits.formUnion(call.diffs.map(\.path))
+            default: break
+            }
+        }
+        return (checkpoint ?? edits).filter { CanvasBoard.boardName(inPath: $0) == nil }
+    }
+
     static func boardNotice(board: String) -> String {
         """
         [Sandshell: this session now has a Canvas board at \(board), shown beside this chat and reloading \

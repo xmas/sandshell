@@ -407,14 +407,46 @@ struct SidebarCanvasRowTests {
         let cell = SidebarAppCellView(app, palette: palette)
         var closed = false
         cell.onClose = { closed = true }
-        #expect(cell.debugText == "Canvas 2  Claude")
+        #expect(cell.debugText == "Canvas 2" && cell.debugIsBold, "open: bold")
         #expect(app.tip?.hasPrefix("Canvas 2: 2 options\nClaude is using it\nClick to go to it") == true)
         cell.debugClose()
         #expect(closed)
         (app.user, app.isOpen, app.position) = (nil, false, nil)
         cell.show(app)
-        #expect(cell.debugText == "Canvas 2")
+        #expect(cell.debugText == "Canvas 2" && !cell.debugIsBold)
         #expect(app.tip?.contains("Click to show it beside the chat") == true)
+    }
+
+    @Test func aRowsMarkIsADotOrASpinnerAndItsNoteFollowsItsName() {
+        var app = SidebarApp(canvases[0], tint: nil, isOpen: false, user: nil, position: nil)
+        let cell = SidebarAppCellView(app, palette: SidebarPalette(DeskColors(sidebarHex: "2B3550", dark: true)))
+        #expect(cell.debugMarks == (false, false))
+        (app.mark, app.note) = (.new, "4m")
+        cell.show(app)
+        #expect(cell.debugMarks == (true, false))
+        #expect(cell.debugText == "Canvas 1  4m")
+        #expect(app.tip?.contains("Changed since you last went to it") == true)
+        (app.mark, app.note) = (.working, "")
+        cell.show(app)
+        #expect(cell.debugMarks == (false, true))
+    }
+
+    @Test(arguments: [(Bool?.none, false, false, true), (nil, true, false, false), (nil, false, true, false),
+                      (true, true, true, true), (false, false, false, false)])
+    func onlyThePersonFoldsAName(_ chosen: Bool?, opened: Bool, hasApps: Bool, folded: Bool) {
+        #expect(SidebarListController.isFolded(chosen, opened: opened, hasApps: hasApps) == folded)
+    }
+
+    /// One row is filled: where you are, or the one picked while nothing else says so.
+    @Test func onlyWhereYouAreIsFilled() {
+        let palette = SidebarPalette(DeskColors(sidebarHex: "2B3550", dark: true)), row = SidebarRowView(palette: palette)
+        #expect(row.currentFill == nil)
+        row.isHere = true
+        #expect(row.currentFill == palette.selectedFill)
+        (row.isHere, row.isSelected, row.fillsWhenSelected) = (false, true, false)
+        #expect(row.currentFill == nil, "its chat, or an app under it, is filled")
+        row.fillsWhenSelected = true
+        #expect(row.currentFill == palette.selectedFill)
     }
 }
 
@@ -451,8 +483,23 @@ struct SidebarListedRowsTests {
         #expect(drop(0) == 1 && drop(2) == 3 && drop(4) == 3)
     }
 
+    /// a, its chat, its fork b and that one's chat; c.
+    @Test(arguments: [(0, true, 0), (1, true, 0), (1, false, 0), (3, true, 4), (3, false, 4), (4, true, 4), (4, false, 4), (5, true, 5)])
+    func aDraggedSessionGoesBetweenOthersNotInsideOne(_ row: Int, above: Bool, gap: Int) {
+        let r: [Row] = [.session(a), .chat(a), .session(b), .chat(b), .session(c)]
+        #expect(SidebarListController.gap(proposed: row, above: above, in: r, nested: [b]) == gap)
+    }
+
+    @Test func aMapsPartIsFlushWithTheEdgesItsAt() {
+        let map = CGRect(origin: .zero, size: DeskMap.placeSize)
+        let left = DeskMap.frame(of: CGRect(x: 0.01, y: 0.02, width: 0.48, height: 0.96), in: map)
+        #expect(left.minX == 0 && left.minY == 0 && left.height == map.height && left.width < map.width / 2 + 0.5)
+        let sliver = DeskMap.frame(of: CGRect(x: 0.94, y: 0.5, width: 0.05, height: 0.49), in: map)
+        #expect(sliver.width >= 5 && sliver.maxX == map.width && sliver.maxY == map.height, "never too thin to see")
+    }
+
     @Test func aChatsAppsArentPickedAndBelongToIt() {
-        for row in [Row.files(a), .openApp(a), .moreCanvases(a, hidden: 2)] { #expect(row.isApp && !row.isHeading && row.sessionID == a) }
+        for row in [Row.chat(a), .files(a), .moreCanvases(a, hidden: 2)] { #expect(row.isApp && !row.isHeading && row.sessionID == a) }
         #expect(Row.account(.mac).isHeading && Row.account(.mac).sessionID == nil)
     }
 
@@ -579,5 +626,118 @@ struct SidebarHeaderControlsTests {
         let back = NSColor.hsl(h, s, l)
         #expect(abs(back.redComponent - color.redComponent) < 0.01 && abs(back.greenComponent - color.greenComponent) < 0.01
                 && abs(back.blueComponent - color.blueComponent) < 0.01)
+    }
+}
+
+/// The list itself, over a real workspace: a session's name, its Chat and its
+/// apps, folding, and which row is filled.
+@MainActor
+final class SidebarFoldingTests {
+    private typealias Row = SidebarListController.Row
+    private let root = URL.temporaryDirectory.appending(path: "sidebar-folding-\(UUID().uuidString)", directoryHint: .isDirectory)
+    private let controller: WorkspaceController
+    private let sidebar: SidebarListController
+    private let window: NSWindow
+    private let chat: Session, fork: Session, idle: Session
+
+    init() throws {
+        let root = root
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var config = WorkspaceConfig(policy: MountPolicy(), configured: true)
+        config.runner = .mac
+        try config.save(root: root)
+        let names = ["Improve sidebar chat selector", "Try it in blue", "Fix the login test"]
+        var sessions = names.enumerated().map { order, name in
+            var session = Session(folderID: UUID(), agent: .claude, name: name, order: order, workdir: root.path, createdAt: .now)
+            session.isChat = true
+            session.isNamedByUser = true
+            session.lastActiveAt = .now - Double(order + 1) * 240
+            return session
+        }
+        sessions[1].forkedFrom = sessions[0].id
+        (chat, fork, idle) = (sessions[0], sessions[1], sessions[2])
+        let store = try WorkspaceStore.shared(root: root)
+        controller = WorkspaceController(workspace: Workspace(rootURL: root, containerName: "sidebar-folding"), store: store)
+        sidebar = SidebarListController(controller: controller)
+        var state = store.state
+        state.sessions = sessions
+        store.setState(state, by: sidebar)
+        window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 300, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = sidebar.view
+        window.setContentSize(NSSize(width: 300, height: 700))
+    }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    private func done() {
+        controller.windowClosed()
+        window.close()
+    }
+
+    private func board(_ name: String, for id: UUID) throws {
+        let folder = CanvasBoard.boardsFolder(root: root).appending(path: name, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let page = #"{"id":"home","title":"Home","designs":[{"id":"a","title":"A","file":"a.html","width":390,"height":844}]}"#
+        try Data("<p>A</p>".utf8).write(to: folder.appending(path: "a.html"))
+        try Data(#"{"title":"\#(name)","pages":[\#(page)]}"#.utf8).write(to: folder.appending(path: CanvasBoard.fileName))
+        #expect(controller.adoptBoard(folder, for: id))
+    }
+
+    /// The list reloads once the event under way is over.
+    private func eventually(_ what: Comment, _ done: () -> Bool) async throws {
+        for _ in 0..<150 where !done() { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(done(), what)
+    }
+
+    private func has(_ row: Row) -> Bool { sidebar.rows.contains { $0.id == row.id } }
+
+    @Test func aNameFoldsOverItsChatAndOnlyThePersonFoldsIt() async throws {
+        defer { done() }
+        #expect(sidebar.rows.allSatisfy { if case .session = $0 { true } else { false } }, "never opened, nothing beside them: names")
+        controller.selection = .session(chat.id)
+        try await eventually("opened: its chat and Files are under it") { has(.chat(chat.id)) && has(.files(chat.id)) }
+        #expect(sidebar.debugAppRowView(.chat(chat.id))?.currentFill == sidebar.debugPalette.selectedFill, "you're in the chat")
+        #expect(sidebar.debugRowView(chat.id)?.currentFill == nil, "one row is filled")
+
+        controller.selection = .session(idle.id)
+        try await eventually("another one opens") { has(.chat(idle.id)) }
+        #expect(has(.chat(chat.id)), "the first stays unfolded")
+        #expect(sidebar.debugAppCell(.chat(idle.id))?.debugIsBold == true)
+        #expect(sidebar.debugAppCell(.chat(chat.id))?.debugIsBold == false, "not on the desk any more")
+
+        sidebar.setFolded(true, of: idle.id)
+        try await eventually("folded") { !has(.chat(idle.id)) && !has(.files(idle.id)) }
+        #expect(sidebar.debugRowView(idle.id)?.currentFill == sidebar.debugPalette.selectedFill, "its name is where you are")
+        #expect(controller.session(id: idle.id)?.isFolded == true, "kept")
+        controller.selection = .session(chat.id)
+        controller.selection = .session(idle.id)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!has(.chat(idle.id)), "going to it doesn't unfold it")
+        sidebar.setFolded(false, of: idle.id)
+        try await eventually("unfolded") { has(.chat(idle.id)) }
+    }
+
+    @Test func aChangedCanvasHasADotUntilYouGoToIt() async throws {
+        defer { done() }
+        controller.selection = .session(chat.id)
+        try board("One", for: chat.id)
+        func canvas() -> Row? { sidebar.rows.first { if case .canvas = $0 { true } else { false } } }
+        try await eventually("the canvas is under its chat") { canvas() != nil }
+        // (Written a moment ago, it's still being drawn: a spinner first.)
+        try await eventually("changed since the window opened: a dot") {
+            controller.debugTickDrawing(at: .now + 5)
+            return canvas().flatMap { sidebar.debugAppCell($0.id)?.app.mark } == .new
+        }
+        let row = try #require(canvas())
+        #expect(sidebar.debugAppRowView(row.id)?.railHasMark == true, "the line stops short of it")
+        #expect(sidebar.debugAppCell(row.id)?.app.note.isEmpty == false, "and says when")
+        window.layoutIfNeeded()
+        #expect(sidebar.debugAppCell(row.id)?.debugMarkX == SidebarMetrics.railX + 0.5, "on the line")
+        sidebar.setFolded(true, of: chat.id)
+        try await eventually("folded, the name has the dot") {
+            controller.debugTickDrawing(at: .now + 5)
+            return sidebar.debugCell(chat.id)?.fold.mark == .new
+        }
     }
 }

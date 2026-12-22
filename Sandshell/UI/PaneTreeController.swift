@@ -989,6 +989,24 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         panes.first { $0.boardOwner == id && $0.shownCanvas(in: controller)?.matches(canvas) == true }
     }
 
+    /// The app of a chat's that you're in (nil: the chat itself, or neither).
+    func focusedApp(of id: UUID) -> CanvasRef? {
+        focused?.boardOwner == id ? focused?.shownCanvas(in: controller) : nil
+    }
+
+    /// Where a chat itself is on the desk (`position(of:in:)`).
+    func position(ofChat id: UUID) -> CGRect? {
+        panes.first { $0.shownSession == id }.flatMap { position(ofCard: $0.view) }
+    }
+
+    /// From one of a chat's apps to the chat.
+    func focusChat(_ id: UUID) {
+        if let pane = panes.first(where: { $0.shownSession == id }), pane !== focused { focus(pane) }
+    }
+
+    /// The files a chat's last turn changed.
+    func filesChangedLastTurn(of id: UUID) -> Set<String> { surfaces.chats[id]?.session.filesChangedLastTurn ?? [] }
+
     /// A canvas went to another page itself (⌥⌘], a link in it, its page
     /// gone): its chat has that one open now.
     private func canvasMoved(_ pane: TerminalStackController, from old: CanvasRef) {

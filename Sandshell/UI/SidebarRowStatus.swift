@@ -54,16 +54,8 @@ struct SessionRowStatus: Equatable {
         }
     }
 
-    /// The row's title is semibold only while it's unread.
-    var titleIsEmphasized: Bool { state == .finishedUnread }
-
     /// Its agent is running: live, or busy with a turn or a question.
     func isRunning(live: Bool) -> Bool { live || [.needsYou, .working, .ready].contains(state) }
-
-    /// The title's full-strength colour: a live, unread or selected row (else 80 %).
-    func titleIsFullStrength(selected: Bool, live: Bool) -> Bool {
-        selected || live || [.needsYou, .working, .finishedUnread].contains(state)
-    }
 
     /// The time's colour: the status colour while it works or waits, the
     /// title's when unread, muted otherwise.
@@ -156,6 +148,33 @@ struct SessionRowStatus: Equatable {
         return text.hasSuffix(" ago") ? String(text.dropLast(4)) : text
     }
 
+    // MARK: The Chat row, and a folded name
+
+    /// The status in a word or two, at the end of the chat's row: "Working ·
+    /// 3/6", "Finished 4m", "Needs you"; not running: when it last did ("3d").
+    func brief(plan: String?, ago: String?) -> String {
+        switch state {
+        case .needsYou: "Needs you"
+        case .working: plan.map { "Working · \($0)" } ?? "Working"
+        case .finishedUnread, .finishedSeen: ago.map { "Finished \($0)" } ?? "Finished"
+        case .stopped: "Stopped"
+        case .ready: "Ready"
+        case .idle: ago ?? ""
+        }
+    }
+
+    /// The chat's mark on the line. `appInUse`: the spinner is on the app the
+    /// agent is working on instead.
+    func mark(appInUse: Bool) -> SidebarMark? {
+        switch state {
+        case .needsYou: .needsYou
+        case .working: appInUse ? nil : .working
+        case .finishedUnread: .new
+        case .stopped: .stopped
+        case .finishedSeen, .ready, .idle: nil
+        }
+    }
+
     // MARK: The card's detail
 
     /// What a card shows under its status line: what it asks while it needs
@@ -188,6 +207,36 @@ struct SessionRowStatus: Equatable {
     static func instruction(displayName: String, firstPrompt: String?) -> String? {
         guard let prompt = firstPrompt?.oneLine, !prompt.isEmpty, prompt != displayName.oneLine else { return nil }
         return prompt
+    }
+}
+
+/// The mark on the sidebar's line beside a chat or one of its apps.
+enum SidebarMark: Equatable, Sendable {
+    /// Changed (a chat: finished) since you last went to it.
+    case new
+    /// What the agent is working on now.
+    case working
+    case needsYou, stopped
+
+    var tone: SessionRowStatus.Tone {
+        switch self {
+        case .new: .fresh
+        case .working: .working
+        case .needsYou: .needsYou
+        case .stopped: .error
+        }
+    }
+
+    /// Whether something that changed at `changed` is news: it's after you were
+    /// last there (never: since the window opened, `since`).
+    static func isNew(changed: Date?, seen: Date?, since: Date) -> Bool {
+        changed.map { $0 > max(seen ?? since, since) } ?? false
+    }
+
+    /// A folded name's: the chat's own, else what's most pressing inside.
+    static func rolledUp(_ status: SessionRowStatus, apps: [SidebarMark]) -> SidebarMark? {
+        if let own = status.mark(appInUse: false) { return own }
+        return [.needsYou, .working, .new].first(where: apps.contains)
     }
 }
 
@@ -293,6 +342,39 @@ final class SidebarDensityMenu: NSObject, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         item.state = (item.representedObject as? String) == SidebarDensity.current.rawValue ? .on : .off
+        return true
+    }
+}
+
+/// Whether the sidebar's sessions move by themselves: whatever needs you
+/// first, then what's working, then the last active. Off, they stay where you
+/// have them, and drag.
+enum SidebarSorting {
+    static let defaultsKey = "SidebarSortsByActivity"
+    /// Posted (object nil) when it changes: every sidebar lists its sessions again.
+    static let didChange = Notification.Name("SidebarSortingDidChange")
+
+    static var byActivity: Bool {
+        get { UserDefaults.standard.bool(forKey: defaultsKey) }
+        set {
+            guard newValue != byActivity else { return }
+            UserDefaults.standard.set(newValue, forKey: defaultsKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+}
+
+/// View ▸ Sort Sessions by Activity: the menu item's target (checked while it's on).
+@MainActor
+final class SidebarSortingMenu: NSObject, NSMenuItemValidation {
+    static let shared = SidebarSortingMenu()
+
+    func item() -> NSMenuItem { NSMenuItem("Sort Sessions by Activity", action: #selector(toggle(_:)), target: self) }
+
+    @objc func toggle(_ sender: Any?) { SidebarSorting.byActivity.toggle() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.state = SidebarSorting.byActivity ? .on : .off
         return true
     }
 }

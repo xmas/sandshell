@@ -35,6 +35,8 @@ final class SidebarTableView: NSTableView {
     var onReturnKey: (() -> Void)?
     /// ← / → (true): collapse / expand; false = not handled.
     var onArrow: ((Bool) -> Bool)?
+    /// Its window came to the front, or went behind another.
+    var onKeyChange: (() -> Void)?
     private var keyObservers: [NSObjectProtocol] = []
 
     // The selection is drawn muted when the window isn't key or the list isn't
@@ -46,7 +48,7 @@ final class SidebarTableView: NSTableView {
         guard let window else { return }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.redrawRows() }
+                MainActor.assumeIsolated { self?.redrawRows(); self?.onKeyChange?() }
             })
         }
     }
@@ -54,6 +56,13 @@ final class SidebarTableView: NSTableView {
     override func resignFirstResponder() -> Bool { defer { redrawRows() }; return super.resignFirstResponder() }
     private func redrawRows() {
         enumerateAvailableRowViews { row, _ in row.needsDisplay = true }
+    }
+
+    /// Cells are as wide as their rows (AppKit insets them 6 pt): what they
+    /// draw lines up with the fill and the line the row draws.
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        let cell = super.frameOfCell(atColumn: column, row: row)
+        return cell.isEmpty ? cell : NSRect(x: bounds.minX, y: cell.minY, width: bounds.width, height: cell.height)
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -80,11 +89,13 @@ final class SidebarTableView: NSTableView {
 
 /// The sidebar: the accounts down its edge (`AccountRail`: each Claude account
 /// in each place, `AgentPlace`), and beside them the picked one's chats —
-/// its heading, a +, the search field, then this folder's chats in order
-/// (whatever needs you, what's working, the rest by recency, forks under their
-/// source), the open one with its apps under it (canvases, browsers, Files,
-/// Open…), and your other folders. Searching lists every account's. What a row
-/// says is `SessionRowStatus`; the views are in SidebarRows.swift.
+/// its heading, a +, the search field, then this folder's chats where you put
+/// them (or by activity, `SidebarSorting`; forks under their source). A session's name folds over what's under it: its Chat, its
+/// canvases and browsers, Files. What's open is bold, one row is filled (where
+/// you are), and the line they hang from has a dot where something changed
+/// since you were there, a spinner where the agent is at work. Searching lists
+/// every account's. What a row says is `SessionRowStatus`; the views are in
+/// SidebarRows.swift.
 /// Mutations route through `WorkspaceController`; the view reloads on changes.
 @MainActor
 final class SidebarListController: NSViewController {
@@ -108,7 +119,9 @@ final class SidebarListController: NSViewController {
     /// row — one of its subagents or workflows.
     enum Row: Equatable, Identifiable {
         case session(UUID), summary(UUID), subagent(SubagentInfo), workflow(UUID, WorkflowRun)
-        /// One of the shown chat's canvases, with a checkbox: beside it or not.
+        /// The chat itself, first under its session's name.
+        case chat(UUID)
+        /// One of its canvases: beside it or not.
         case canvas(UUID, CanvasSummary)
         /// One of its browsers, the same way.
         case browser(UUID, BrowserSummary)
@@ -116,14 +129,12 @@ final class SidebarListController: NSViewController {
         case moreCanvases(UUID, hidden: Int)
         /// The Files pane, beside whichever chat is open.
         case files(UUID)
-        /// "Open…": what else could be beside the chat.
-        case openApp(UUID)
         /// Searching several accounts: whose matches follow.
         case account(AgentPlace)
 
         /// Which row it is, whatever it shows now (a subagent's state, a run's progress).
         enum ID: Hashable {
-            case session(UUID), summary(UUID), subagent(UUID, String), workflow(UUID, String), files(UUID), openApp(UUID)
+            case session(UUID), summary(UUID), subagent(UUID, String), workflow(UUID, String), files(UUID), chat(UUID)
             case account(AgentPlace), canvas(UUID, CanvasRef), moreCanvases(UUID), browser(UUID, UUID)
         }
         var id: ID {
@@ -133,17 +144,18 @@ final class SidebarListController: NSViewController {
             case .subagent(let info): .subagent(info.sessionID, info.id)
             case .workflow(let session, let run): .workflow(session, run.id)
             case .files(let session): .files(session)
-            case .openApp(let session): .openApp(session)
+            case .chat(let session): .chat(session)
             case .account(let place): .account(place)
             case .canvas(let session, let canvas): .canvas(session, canvas.ref)
             case .moreCanvases(let session, _): .moreCanvases(session)
             case .browser(let session, let browser): .browser(session, browser.id)
             }
         }
-        /// One of a chat's apps, or what opens more: a click acts, it isn't picked.
+        /// A chat under its session's name, one of its apps, or what lists
+        /// more of them: a click acts, it isn't picked.
         var isApp: Bool {
             switch self {
-            case .canvas, .browser, .moreCanvases, .files, .openApp: true
+            case .chat, .canvas, .browser, .moreCanvases, .files: true
             default: false
             }
         }
@@ -159,7 +171,7 @@ final class SidebarListController: NSViewController {
             case .session(let id), .summary(let id): id
             case .subagent(let info): info.sessionID
             case .workflow(let session, _), .canvas(let session, _), .moreCanvases(let session, _), .browser(let session, _),
-                 .files(let session), .openApp(let session): session
+                 .files(let session), .chat(let session): session
             case .account: nil
             }
         }
@@ -208,8 +220,8 @@ final class SidebarListController: NSViewController {
 
     // MARK: A chat's apps (its canvases and browsers, Files)
 
-    /// The chats opened in this window: they keep Files and Open… under them,
-    /// with their canvases and browsers, when another one is open.
+    /// The chats opened in this window: they stay unfolded, with Files, when
+    /// another one is open.
     private var openedChats: Set<UUID> = []
     /// Chats whose canvases the person asked to see all of.
     private var showsAllCanvases: Set<UUID> = []
@@ -219,6 +231,11 @@ final class SidebarListController: NSViewController {
     func canvas(atRow row: Int) -> (session: UUID, canvas: CanvasSummary)? {
         guard rows.indices.contains(row), case .canvas(let session, let canvas) = rows[row] else { return nil }
         return (session, canvas)
+    }
+    /// The session whose chat this row is.
+    func chatSession(atRow row: Int) -> UUID? {
+        guard rows.indices.contains(row), case .chat(let id) = rows[row] else { return nil }
+        return id
     }
     func browser(atRow row: Int) -> (session: UUID, browser: BrowserSummary)? {
         guard rows.indices.contains(row), case .browser(let session, let browser) = rows[row] else { return nil }
@@ -241,13 +258,27 @@ final class SidebarListController: NSViewController {
         return listed.map { .canvas(id, $0) } + more
     }
 
-    /// What's under a chat: its canvases and browsers; once it's been open,
-    /// Files and Open… too.
+    /// Whether a session's name hides what's under it. Only the person folds
+    /// one; one never opened here, with nothing beside its chat, starts so.
+    func isFolded(_ id: UUID) -> Bool {
+        guard let session = controller.session(id: id) else { return true }
+        return Self.isFolded(session.isFolded, opened: openedChats.contains(id),
+                             hasApps: !controller.canvasList(of: session).isEmpty || controller.browsers[id]?.isEmpty == false)
+    }
+    nonisolated static func isFolded(_ chosen: Bool?, opened: Bool, hasApps: Bool) -> Bool { chosen ?? !(opened || hasApps) }
+
+    /// Its chevron, ← and →.
+    func setFolded(_ folded: Bool, of id: UUID) {
+        controller.setFolded(id, folded)
+        reloadAfterEvent()
+    }
+
+    /// What's under a session's name: its chat, canvases and browsers, and Files.
     private func appRows(of id: UUID) -> [Row] {
-        guard let session = controller.session(id: id) else { return [] }
-        return Self.canvasRows(of: id, controller.canvasList(of: session), open: controller.shownCanvases(of: id),
+        guard let session = controller.session(id: id), !isFolded(id) else { return [] }
+        return [.chat(id)] + Self.canvasRows(of: id, controller.canvasList(of: session), open: controller.shownCanvases(of: id),
                                all: showsAllCanvases.contains(id))
-            + (controller.browsers[id] ?? []).map { .browser(id, $0) } + (openedChats.contains(id) ? [.files(id), .openApp(id)] : [])
+            + (controller.browsers[id] ?? []).map { .browser(id, $0) } + (openedChats.contains(id) || session.isFolded == false ? [.files(id)] : [])
     }
 
     /// A chat shows: its apps are listed from now on.
@@ -266,35 +297,155 @@ final class SidebarListController: NSViewController {
     private func app(atRow row: Int) -> SidebarApp? {
         guard rows.indices.contains(row) else { return nil }
         func user(_ id: UUID, _ used: Bool) -> String? { used ? controller.session(id: id)?.agent.displayName ?? "An agent" : nil }
+        let tree = window?.paneTree
+        var app: SidebarApp, id: UUID
         switch rows[row] {
-        case .canvas(let id, let canvas):
-            let drawn = controller.drawingCanvases.contains { $0.matches(canvas.ref) }
-            return SidebarApp(canvas, tint: controller.session(id: id)?.designTint?.color, isOpen: isUp(id) && isOpen(canvas.ref, in: id),
-                              user: user(id, drawn), position: window?.paneTree?.position(of: canvas.ref, in: id))
-        case .browser(let id, let browser):
-            let now = controller.browsers[id]?.first { $0.id == browser.id } ?? browser
-            return SidebarApp(now, isOpen: isUp(id) && isOpen(now.ref, in: id), user: user(id, now.isWorking),
-                              position: window?.paneTree?.position(of: now.ref, in: id))
-        case .files(let id):
-            var files = SidebarApp(kind: .files, title: "Files")
-            files.isOpen = id == shownSession && window?.isFilesShown == true
-            files.position = files.isOpen ? window?.filesPosition : nil
-            return files
-        case .openApp: return SidebarApp(kind: .open, title: "Open…")
+        case .chat(let session):
+            id = session
+            let terminal = controller.session(id: id)?.isChat != true, status = status(id)
+            app = SidebarApp(kind: .chat(terminal: terminal), title: terminal ? "Terminal" : "Chat")
+            app.isOpen = isUp(id)
+            app.position = app.isOpen ? tree?.position(ofChat: id) : nil
+            app.mark = status.mark(appInUse: appMarks(of: id).contains(.working))
+            // (With its status on a line of its own, the name has it.)
+            if density == .oneLine { (app.note, app.noteTone) = (brief(id, status), status.tone) }
+        case .canvas(let session, let listed):
+            id = session
+            let canvas = self.canvas(listed, of: id)
+            app = SidebarApp(canvas, tint: controller.session(id: id)?.designTint?.color, isOpen: isUp(id) && isOpen(canvas.ref, in: id),
+                             user: user(id, isDrawn(canvas.ref)), position: tree?.position(of: canvas.ref, in: id))
+            app.mark = mark(of: canvas, in: id)
+            if app.mark == .new, let updated = canvas.updated { app.note = SessionRowStatus.ago(updated) }
+        case .browser(let session, let listed):
+            id = session
+            let browser = controller.browsers[id]?.first { $0.id == listed.id } ?? listed
+            app = SidebarApp(browser, isOpen: isUp(id) && isOpen(browser.ref, in: id), user: user(id, browser.isWorking),
+                             position: tree?.position(of: browser.ref, in: id))
+            app.mark = mark(of: browser, in: id)
+            if app.mark == .new { app.note = SessionRowStatus.ago(browser.usedAt) }
+        case .files(let session):
+            id = session
+            app = SidebarApp(kind: .files, title: "Files")
+            app.isOpen = id == shownSession && window?.isFilesShown == true
+            app.position = app.isOpen ? window?.filesPosition : nil
+            if let changed = changedFiles[id]?.count, changed > 0 { (app.mark, app.note) = (.new, "\(changed) changed") }
         case .moreCanvases(_, let hidden): return .more(hidden)
         default: return nil
         }
+        app.isHere = hereRow == rows[row].id
+        app.keepsMapPlace = hasMaps(id)
+        if !app.keepsMapPlace { app.position = nil }
+        return app
     }
 
-    /// The apps' rows as they are now — what's up, where on the desk, who's
-    /// using it — in place.
+    /// Maps show only while a chat has something open beside it.
+    private func hasMaps(_ id: UUID) -> Bool {
+        isUp(id) && (!controller.shownCanvases(of: id).isEmpty || id == shownSession && window?.isFilesShown == true)
+    }
+
+    // MARK: What changed since you were there
+
+    /// When you were last at a canvas or browser, in this window; before that,
+    /// when the window opened.
+    private var seen: [Row.ID: Date] = [:]
+    private let opened = Date.now
+    /// The files each chat's turns changed since you last looked at Files under it.
+    private var changedFiles: [UUID: Set<String>] = [:]
+
+    /// A canvas as it is now (a write doesn't always reload the rows).
+    private func canvas(_ listed: CanvasSummary, of id: UUID) -> CanvasSummary {
+        controller.session(id: id).flatMap { controller.canvasList(of: $0).first { $0.ref == listed.ref } } ?? listed
+    }
+    private func isDrawn(_ canvas: CanvasRef) -> Bool { controller.drawingCanvases.contains { $0.matches(canvas) } }
+
+    private func mark(of canvas: CanvasSummary, in id: UUID) -> SidebarMark? {
+        if isDrawn(canvas.ref) { return .working }
+        return SidebarMark.isNew(changed: canvas.updated, seen: seen[.canvas(id, canvas.ref)], since: opened) ? .new : nil
+    }
+    private func mark(of browser: BrowserSummary, in id: UUID) -> SidebarMark? {
+        if browser.isAsking { return .needsYou }
+        if browser.isWorking { return .working }
+        return SidebarMark.isNew(changed: browser.usedAt, seen: seen[.browser(id, browser.id)], since: opened) ? .new : nil
+    }
+
+    /// The marks of everything under a chat but the chat's own.
+    private func appMarks(of id: UUID) -> [SidebarMark] {
+        guard let session = controller.session(id: id) else { return [] }
+        return controller.canvasList(of: session).compactMap { mark(of: $0, in: id) }
+            + (controller.browsers[id] ?? []).compactMap { mark(of: $0, in: id) }
+            + (changedFiles[id]?.isEmpty == false ? [.new] : [])
+    }
+
+    /// How a session's name shows over what's under it.
+    private func fold(_ id: UUID) -> SessionCellView.Fold {
+        let folded = isFolded(id), status = status(id)
+        return .init(isFolded: folded, word: folded ? brief(id, status) : "",
+                     mark: folded ? SidebarMark.rolledUp(status, apps: appMarks(of: id)) : nil, isOpen: isUp(id))
+    }
+
+    private func brief(_ id: UUID, _ status: SessionRowStatus) -> String {
+        status.brief(plan: controller.runtime(id)?.planProgress?.compact, ago: controller.lastActivity(id).map { SessionRowStatus.ago($0) })
+    }
+
+    /// The row you're in: the app of the shown chat's that has the focus, else
+    /// the chat (folded: its name). None while other rows are picked.
+    private var hereRow: Row.ID? {
+        guard let id = shownSession, outline.selectedRowIndexes.count <= 1,
+              outline.selectedRow < 0 || sessionID(atRow: outline.selectedRow) != nil else { return nil }
+        guard !isFolded(id) else { return .session(id) }
+        guard let app = window?.paneTree?.focusedApp(of: id) else { return .chat(id) }
+        return rows.first {
+            switch $0 {
+            case .canvas(let session, let canvas): session == id && canvas.ref.matches(app)
+            case .browser(let session, let browser): session == id && browser.ref.matches(app)
+            default: false
+            }
+        }?.id ?? .chat(id)
+    }
+    /// Where you were at the last look: leaving it, you'd seen it.
+    private var lastHere: Row.ID?
+
+    /// What you're looking at has been seen, while the window is in front.
+    private func markSeen() {
+        let here = hereRow
+        defer { lastHere = here }
+        guard view.window?.isKeyWindow == true else { return }
+        for row in [here, lastHere].compactMap({ $0 }) { seen[row] = .now }
+        if let id = shownSession, window?.isFilesShown == true { (changedFiles[id], seen[.files(id)]) = (nil, .now) }
+    }
+
+    /// A chat's turn ended: its changed files are news. (Its checkpoint is
+    /// compared after the turn, so they're counted again a little later.)
+    private func turnEnded(_ id: UUID) {
+        let ended = Date.now
+        noteChangedFiles(of: id)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, (self.seen[.files(id)] ?? .distantPast) < ended else { return }
+            self.noteChangedFiles(of: id)
+            self.refreshApps()
+        }
+    }
+    private func noteChangedFiles(of id: UUID) {
+        guard let changed = window?.paneTree?.filesChangedLastTurn(of: id), !changed.isEmpty else { return }
+        changedFiles[id, default: []].formUnion(changed)
+    }
+
+    /// The rows under the names as they are now — what's up, where on the desk,
+    /// what changed, who's at work on it — and the names over them, in place.
     func refreshApps() {
-        guard !reloading, isViewLoaded else { return }
+        guard !reloading, isViewLoaded, outline.numberOfRows == rows.count else { return }
+        markSeen()
+        defer { refreshRowFills() }
         for row in 0..<outline.numberOfRows {
-            guard let app = app(atRow: row),
-                  let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarAppCellView, cell.app != app else { continue }
+            if let id = sessionID(atRow: row) {
+                let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SessionCellView
+                if let cell, cell.fold != fold(id) { updateSessionRow(id) }
+                continue
+            }
+            guard let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarAppCellView,
+                  let app = app(atRow: row), cell.app != app else { continue }
             cell.show(app)
-            (outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView)?.isOpenElsewhere = app.isOpen
         }
     }
 
@@ -305,6 +456,7 @@ final class SidebarListController: NSViewController {
     /// An app's row clicked: it comes up beside its chat, or takes the focus if
     /// it's there. `alone` (⌥): the others go.
     private func appClicked(_ canvas: CanvasRef, of id: UUID, alone: Bool) {
+        seen[canvas.browser.map { .browser(id, $0) } ?? .canvas(id, canvas)] = .now
         window?.paneTree?.pickApp(canvas, of: id, alone: alone)
     }
 
@@ -338,18 +490,26 @@ final class SidebarListController: NSViewController {
 
     /// Files under a chat: beside it, or away; another chat's comes up with it.
     private func filesClicked(_ id: UUID) {
+        changedFiles[id] = nil
+        seen[.files(id)] = .now
         guard id != shownSession else { window?.toggleFiles(); return }
         controller.selection = .session(id)
         window?.setFilesShown(true)
     }
 
-    /// "Open…" clicked: its chat comes up, and what opens goes beside it.
-    private func openAppClicked(_ id: UUID) {
+    /// Chat clicked: it comes up, or from one of its apps you're back in it.
+    private func chatClicked(_ id: UUID) {
         controller.selection = .session(id)
-        pop(openMenu(for: id), under: .openApp(id))
+        window?.paneTree?.focusChat(id)
+        refreshApps()
     }
 
-    /// "Open…" under a chat: what else could be beside it.
+    /// The + on a session's name: its chat comes up with what's opened from it.
+    func showOpenMenu(for id: UUID, below anchor: NSView) {
+        openMenu(for: id).popUp(below: anchor)
+    }
+
+    /// What else could be beside a chat.
     func openMenu(for id: UUID) -> NSMenu {
         let menu = NSMenu()
         menu.addItem(NSMenuItem("New Browser", symbol: "globe") { [weak self] in
@@ -587,14 +747,16 @@ final class SidebarListController: NSViewController {
         outline.delegate = self
         outline.allowsMultipleSelection = true
         outline.setAccessibilityLabel("Sessions")
-        outline.registerForDraggedTypes([.fileURL])
+        outline.registerForDraggedTypes([.fileURL, .sandshellSession])
         outline.setDraggingSourceOperationMask(.copy, forLocal: false)
-        // Sessions drag onto the detail area's panes (split or replace there).
+        // Sessions drag onto the detail area's panes (split or replace there),
+        // and up and down the list.
         outline.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         outline.target = self
         outline.action = #selector(rowClicked)
         outline.doubleAction = #selector(rowDoubleClicked)
         outline.menuProvider = { [weak self] row in self?.contextMenu(forRow: row) }
+        outline.onKeyChange = { [weak self] in self?.refreshApps() }
         outline.onDeleteKey = { [weak self] in self?.closeSelectedSession() }
         outline.onReturnKey = { [weak self] in
             guard let self else { return }
@@ -607,9 +769,15 @@ final class SidebarListController: NSViewController {
         outline.onArrow = { [weak self] right in
             guard let self else { return false }
             let row = self.outline.selectedRow
-            if let id = self.sessionID(atRow: row), self.childCount(of: id) > 0 {
-                guard self.childRowsShown(of: id) != right else { return false }
-                self.setShowsSubagents(right, of: id)
+            if let id = self.sessionID(atRow: row) {
+                // →: unfold it, then its subagents; ← the other way.
+                let folded = self.isFolded(id)
+                if !folded, self.childCount(of: id) > 0, self.childRowsShown(of: id) != right {
+                    self.setShowsSubagents(right, of: id)
+                    return true
+                }
+                guard folded == right else { return false }
+                self.setFolded(!right, of: id)
                 return true
             }
             // ← on a subagent: up to its session.
@@ -911,10 +1079,11 @@ final class SidebarListController: NSViewController {
                 }
             }
             if shown(self.rows) != shown(self.displayedSessionIDs.flatMap(self.appRows)) { self.reloadAfterEvent() }
+            else { self.refreshApps() }
         }.store(in: &cancellables)
-        // What an agent is using now.
-        controller.$drawingCanvases.dropFirst().removeDuplicates().map { _ in () }.merge(with: controller.$browsers.dropFirst().map { _ in () })
-            .sink { [weak self] in self?.refreshApps() }
+        // What an agent is drawing now.
+        controller.$drawingCanvases.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in self?.refreshApps() }
             .store(in: &cancellables)
         // The subagents row counts running background tasks: reload when that
         // count changes (not on every write their output gets).
@@ -1019,6 +1188,7 @@ final class SidebarListController: NSViewController {
         for id in displayedSessionIDs where controller.lastActivity(id) != nil {
             updateSessionRow(id)
         }
+        refreshApps()
         // Finished subagents and workflows say when they finished.
         let finished = (Range(outline.rows(in: outline.visibleRect)) ?? 0..<0).filter {
             subagent(atRow: $0).map { !$0.isRunning } ?? (workflow(atRow: $0) != nil)
@@ -1031,6 +1201,7 @@ final class SidebarListController: NSViewController {
     private func runtimesChanged(_ new: [UUID: SessionRuntime]) {
         var needsReorder = false
         for id in Set(new.keys).union(lastRuntimes.keys) where new[id] != lastRuntimes[id] {
+            if lastRuntimes[id]?.status == .working, new[id]?.status != .working { turnEnded(id) }
             updateSessionRow(id)
             // Rank changes (it needs you, starts or stops working) and finished
             // turns are structural: resort. Every other field (the timer,
@@ -1041,7 +1212,7 @@ final class SidebarListController: NSViewController {
         }
         lastRuntimes = new
         // (An account's tile shows no more of a chat than its rank does.)
-        if needsReorder { reload() }
+        if needsReorder { reload() } else { refreshApps() }
     }
 
     private var lastActiveSession: UUID?
@@ -1097,7 +1268,7 @@ final class SidebarListController: NSViewController {
         else { return }   // off-screen rows reconfigure fresh when they reappear
         let card = card(id)
         cell.update(status: status(id), time: timeText(id), selected: isSelected(id),
-                    live: controller.runtime(id)?.isLive == true, card: card)
+                    live: controller.runtime(id)?.isLive == true, card: card, fold: fold(id))
         // Lines came or went (a step, a quote, the ask): the row takes its new height.
         let shape = card?.shape ?? []
         if rowCardShapes[id] != shape {
@@ -1109,21 +1280,22 @@ final class SidebarListController: NSViewController {
         }
     }
 
-    /// The sessions shown in panes other than the focused one, when the window has more than one.
-    private var sessionsOpenElsewhere: Set<UUID> {
-        guard let tree = (view.window?.windowController as? MainWindowController)?.paneTree, tree.panes.count > 1
-        else { return [] }
-        return Set(tree.panes.filter { $0 !== tree.focused }.compactMap(\.shownSession))
-    }
-
-    /// Redraw the rows' fills: the selection, and which sessions another pane shows.
+    /// The rows' fills: where you are, or the rows picked when there are
+    /// several; and the line's gaps for its marks.
     private func refreshRowFills() {
-        let elsewhere = sessionsOpenElsewhere
+        let here = hereRow
         outline.enumerateAvailableRowViews { rowView, row in
-            guard let rowView = rowView as? SidebarRowView else { return }
-            rowView.isOpenElsewhere = sessionID(atRow: row).map(elsewhere.contains) ?? app(atRow: row)?.isOpen ?? false
+            guard let rowView = rowView as? SidebarRowView, rows.indices.contains(row) else { return }
+            dress(rowView, row: row, here: here)
             rowView.needsDisplay = true
         }
+    }
+
+    private func dress(_ view: SidebarRowView, row: Int, here: Row.ID?) {
+        view.isHere = rows[row].id == here
+        // The shown session's name isn't filled while its chat or an app under it is.
+        view.fillsWhenSelected = here == nil || sessionID(atRow: row) == nil
+        view.railHasMark = app(atRow: row)?.mark != nil
     }
 
     /// The folder-name segment for a session's subtitle (nil for the root
@@ -1213,11 +1385,13 @@ final class SidebarListController: NSViewController {
             entry.nestedUnder.flatMap { inPlace[$0] }.map { $0 == inPlace[entry.id] } == true
         }.map(\.id))
         rows = Self.listedRows(accounts, shown: shown, searching: searching) { id in
-            [.session(id)] + appRows(of: id) + (summary(of: id).isEmpty ? [] : [.summary(id)])
+            guard !isFolded(id) else { return [.session(id)] }
+            return [.session(id)] + appRows(of: id) + (summary(of: id).isEmpty ? [] : [.summary(id)])
                 + (showsSubagents(of: id) ? childRows(of: id) : [])
         }
         outline.reloadData()
         applySelectionToOutline(keeping: picked)
+        markSeen()
         updateEmptyState()
         refreshRowFills()
         refreshAccounts()
@@ -1329,8 +1503,7 @@ final class SidebarListController: NSViewController {
             case .browser(let id, let browser):
                 return Self.afterEvent { [weak self] in self?.appClicked(browser.ref, of: id, alone: alone) }
             case .files(let id): return Self.afterEvent { [weak self] in self?.filesClicked(id) }
-            case .openApp(let id):
-                return Self.afterEvent { [weak self] in self?.openAppClicked(id) }
+            case .chat(let id): return Self.afterEvent { [weak self] in self?.chatClicked(id) }
             case .moreCanvases(let id, let hidden):
                 if hidden > 0 { showsAllCanvases.insert(id) } else { showsAllCanvases.remove(id) }
                 return reloadAfterEvent()
@@ -1375,12 +1548,6 @@ final class SidebarListController: NSViewController {
     @objc private func addSessionFromMenu(_ sender: NSMenuItem) {
         guard let req = sender.representedObject as? NewSessionRequest else { return }
         addSession(folderID: req.folderID, agent: req.agent, containerAgent: req.containerAgent, chat: req.chat, place: req.place)
-    }
-
-    private func pop(_ menu: NSMenu, under row: Row) {
-        guard let index = rows.firstIndex(where: { $0.id == row.id }) else { return }
-        let rect = outline.rect(ofRow: index)
-        menu.popUp(positioning: nil, at: NSPoint(x: rect.minX + SidebarMetrics.rowInset, y: rect.maxY + 2), in: outline)
     }
 
     /// The folder's menu: the other folders (recent roots) — picking one opens
@@ -1737,6 +1904,13 @@ final class SidebarListController: NSViewController {
         pasteboard.writeObjects([item])
         return pasteboard
     }
+    /// The row of a chat, or of one of its apps.
+    func debugAppCell(_ id: Row.ID) -> SidebarAppCellView? {
+        rows.firstIndex { $0.id == id }.flatMap { outline.view(atColumn: 0, row: $0, makeIfNecessary: true) as? SidebarAppCellView }
+    }
+    func debugAppRowView(_ id: Row.ID) -> SidebarRowView? {
+        rows.firstIndex { $0.id == id }.flatMap { outline.rowView(atRow: $0, makeIfNecessary: true) as? SidebarRowView }
+    }
     func debugRowView(_ id: UUID) -> SidebarRowView? {
         row(of: id).flatMap { outline.rowView(atRow: $0, makeIfNecessary: true) as? SidebarRowView }
     }
@@ -1841,14 +2015,15 @@ final class SidebarListController: NSViewController {
         }
     }
 
-    private func contextMenu(forRow row: Int) -> NSMenu? {
+    private func contextMenu(forRow clicked: Int) -> NSMenu? {
         let menu = NSMenu()
+        // (A chat's row: its session's.)
+        let row = rows.indices.contains(clicked) ? chatSession(atRow: clicked).flatMap(self.row(of:)) ?? clicked : clicked
         if let info = subagent(atRow: row) { return subagentMenu(info) }
         if let wf = workflow(atRow: row) { return workflowMenu(wf.run, in: wf.session) }
         if rows.indices.contains(row) {
             switch rows[row] {
             case .account(let place): return window?.sectionMenu(place)
-            case .openApp(let id): return openMenu(for: id)
             case .files: return nil
             default: break
             }
@@ -1974,7 +2149,7 @@ extension SidebarListController: NSTableViewDataSource {
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         if let info = subagent(atRow: row) { return info.transcript as NSURL }   // its transcript, as a file
         if workflow(atRow: row) != nil { return nil }
-        guard let id = sessionID(atRow: row) else { return nil }
+        guard let id = sessionID(atRow: row) ?? chatSession(atRow: row) else { return nil }
         let item = NSPasteboardItem()
         item.setString(id.uuidString, forType: .sandshellSession)
         // Out of the app: its folder's path as text (Terminal, TextEdit…). Not
@@ -1991,7 +2166,12 @@ extension SidebarListController: NSTableViewDataSource {
     /// attachments; terminal: as sandbox-readable paths).
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard !displayedSessionIDs.isEmpty, info.draggingSource as? NSTableView !== tableView,
+        if info.draggingSource as? NSTableView === tableView {
+            guard movesSessions, !draggedSessions(info).isEmpty else { return [] }
+            tableView.setDropRow(Self.gap(proposed: row, above: dropOperation == .above, in: rows, nested: nestedForkIDs), dropOperation: .above)
+            return .move
+        }
+        guard !displayedSessionIDs.isEmpty,
               info.draggingPasteboard.canReadObject(forClasses: [NSURL.self],
                                                     options: [.urlReadingFileURLsOnly: true]) else { return [] }
         let pointer = tableView.row(at: tableView.convert(info.draggingLocation, from: nil))
@@ -2014,8 +2194,30 @@ extension SidebarListController: NSTableViewDataSource {
         return rows[target].sessionID.flatMap { rows.firstIndex(of: .session($0)) } ?? target
     }
 
+    /// Sessions stay where you put them, unless they're sorted by activity (or
+    /// the list is a search's).
+    private var movesSessions: Bool { !SidebarSorting.byActivity && searchQuery.isEmpty }
+
+    private func draggedSessions(_ info: NSDraggingInfo) -> [UUID] {
+        (info.draggingPasteboard.pasteboardItems ?? []).compactMap { $0.string(forType: .sandshellSession).flatMap(UUID.init(uuidString:)) }
+    }
+
+    /// The nearest gap between sessions (their forks and what's under them stay
+    /// with them): the row that would follow, or past the last.
+    nonisolated static func gap(proposed row: Int, above: Bool, in rows: [Row], nested: Set<UUID>) -> Int {
+        let starts = rows.indices.filter { if case .session(let id) = rows[$0] { !nested.contains(id) } else { false } }
+        let pointer = above ? row * 2 : row * 2 + 1   // (in half rows)
+        return (starts + [rows.count]).min { abs($0 * 2 - pointer) < abs($1 * 2 - pointer) } ?? rows.count
+    }
+
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
+        if info.draggingSource as? NSTableView === tableView {
+            let ids = draggedSessions(info)
+            guard movesSessions, !ids.isEmpty else { return false }
+            controller.moveSessions(ids, before: sessionID(atRow: row), after: rows.prefix(max(row, 0)).last?.sessionID)
+            return true
+        }
         guard let id = sessionID(atRow: row),
               let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                              options: [.urlReadingFileURLsOnly: true]) as? [URL],
@@ -2035,18 +2237,19 @@ extension SidebarListController: NSTableViewDelegate {
         let id = rows.indices.contains(row) ? rows[row].sessionID : nil
         if sessionID(atRow: row) != nil {
             // A fork listed under its source: on the rail, indented.
-            let nested = id.map(nestedForkIDs.contains) ?? false
-            view.indent = nested ? SidebarMetrics.childIndent : 0
-            view.drawsRail = nested
-            view.isOpenElsewhere = id.map(sessionsOpenElsewhere.contains) ?? false
+            view.indent = nest(id)
+            view.rails = nest(id) > 0 ? [SidebarMetrics.railX] : []
         } else {
-            // The subagents row and the rows it opens hang from the rail too.
-            view.indent = SidebarMetrics.childIndent
-            view.drawsRail = true
-            view.isOpenElsewhere = app(atRow: row)?.isOpen ?? false
+            // What's under a name hangs from its rail (a fork's: from both).
+            view.indent = SidebarMetrics.childIndent + nest(id)
+            view.rails = (nest(id) > 0 ? [SidebarMetrics.railX] : []) + [SidebarMetrics.railX + nest(id)]
         }
+        if rows.indices.contains(row) { dress(view, row: row, here: hereRow) }
         return view
     }
+
+    /// How much further in a fork listed under its source is, and what's under it.
+    private func nest(_ id: UUID?) -> CGFloat { id.map(nestedForkIDs.contains) == true ? SidebarMetrics.childIndent : 0 }
 
     /// The density, read once per reload's worth of rows.
     private var density: SidebarDensity { SidebarDensity.current }
@@ -2087,7 +2290,7 @@ extension SidebarListController: NSTableViewDelegate {
             }
         }
         if let app = app(atRow: row) {
-            let cell = SidebarAppCellView(app, palette: palette), id = rows[row].id
+            let cell = SidebarAppCellView(app, nested: nest(rows[row].sessionID), palette: palette), id = rows[row].id
             cell.onClose = { [weak self] in
                 guard let self, let row = self.rows.firstIndex(where: { $0.id == id }) else { return }
                 self.putAway(row: row)
@@ -2102,19 +2305,19 @@ extension SidebarListController: NSTableViewDelegate {
             return cell
         }
         if let id = summarySession(atRow: row) {
-            return SubagentSummaryCellView(summary(of: id), expanded: childRowsShown(of: id), palette: palette)
+            return SubagentSummaryCellView(summary(of: id), expanded: childRowsShown(of: id), nested: nest(id), palette: palette)
         }
-        if let info = subagent(atRow: row) { return SubagentCellView(info, palette: palette) }
+        if let info = subagent(atRow: row) { return SubagentCellView(info, nested: nest(info.sessionID), palette: palette) }
         if let wf = workflow(atRow: row) {
             let task = controller.backgroundTasks[wf.session]?.first { $0.runID == wf.run.id }
-            return SubagentCellView(workflow: wf.run, task: task, palette: palette)
+            return SubagentCellView(workflow: wf.run, task: task, nested: nest(wf.session), palette: palette)
         }
         guard let id = sessionID(atRow: row), let session = controller.session(id: id) else { return nil }
         let cell = SessionCellView(owner: self, palette: palette)
         cell.sessionID = id
         cell.configure(session, name: controller.displayName(of: session), instruction: instruction(id),
                        density: density, nested: nestedForkIDs.contains(id), status: status(id), time: timeText(id),
-                       selected: isSelected(id), live: controller.runtime(id)?.isLive == true, card: card(id))
+                       selected: isSelected(id), live: controller.runtime(id)?.isLive == true, card: card(id), fold: fold(id))
         cell.setDrawing(controller.drawingSessions.contains(id))
         return cell
     }
@@ -2126,7 +2329,7 @@ extension SidebarListController: NSTableViewDelegate {
         case .canvas(let session, let canvas): appClicked(canvas.ref, of: session, alone: false)
         case .browser(let session, let browser): appClicked(browser.ref, of: session, alone: false)
         case .files(let session): filesClicked(session)
-        case .openApp(let session): openAppClicked(session)
+        case .chat(let session): chatClicked(session)
         case .moreCanvases(let session, let hidden):
             if hidden > 0 { showsAllCanvases.insert(session) } else { showsAllCanvases.remove(session) }
             reloadAfterEvent()
@@ -2136,6 +2339,7 @@ extension SidebarListController: NSTableViewDelegate {
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !reloading, !settingSelection else { return }
+        defer { refreshRowFills() }
         let picked = outline.selectedRowIndexes
         // Nothing picked (a click below the rows): the shown session stays
         // picked. The app reads no selection as "no session" (⌘W would close

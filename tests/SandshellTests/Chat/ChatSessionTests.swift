@@ -91,6 +91,22 @@ struct ChatSessionTests {
         #expect(Set(session.items.map(\.id)).count == session.items.count)
     }
 
+    @Test func theLastTurnsChangedFilesAreItsCheckpointsElseItsEdits() {
+        func user() -> ChatItem { .user(id: UUID(), text: "Go", attachments: []) }
+        func edit(_ path: String, _ status: String = "completed") -> ChatItem {
+            .tool(.init(id: path, title: "Edit", kind: "edit", status: status, output: "",
+                        diffs: [.init(path: path, oldText: "a", newText: "b")]))
+        }
+        func changed(_ items: [ChatItem]) -> Set<String> { ChatSession.filesChangedLastTurn(in: items) }
+        #expect(changed([]).isEmpty)
+        #expect(changed([user(), edit("/w/old"), user(), edit("/w/a"), edit("/w/b", "failed"), edit("/w/a")]) == ["/w/a"])
+        #expect(changed([user(), edit("/w/.sandshell/canvas/b/a.html")]).isEmpty, "a canvas's has its own row")
+        let turn = [user(), edit("/w/a")]
+        #expect(changed(turn + [.fileChanges(turn: "1", paths: ["/w/a", "/w/made-by-a-command"], restored: false)])
+                == ["/w/a", "/w/made-by-a-command"])
+        #expect(changed(turn + [.fileChanges(turn: "1", paths: ["/w/a"], restored: true)]).isEmpty, "undone")
+    }
+
     @Test func aTurnFollowedFromAnotherAppKeepsEachTextsOwnID() {
         let read = ChatItem.ToolCall(id: "t1", title: "Read A", kind: "read", status: "pending", output: "", diffs: [])
         session.applyExternal(.init(events: [.text(messageID: "m1", "I'll read A"), .toolUse(read),

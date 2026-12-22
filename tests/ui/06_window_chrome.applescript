@@ -11,7 +11,7 @@ on run argv
 	set Helpers to load script POSIX file (thisDir & "/lib/Helpers.scpt")
 	tell Helpers to waitUntilRunning(bundleID, 20)
 
-	repeat with ident in {"sidebar-sandbox", "context-folder", "sidebar-folder", "session-files", "session-open"}
+	repeat with ident in {"sidebar-sandbox", "context-folder", "sidebar-folder", "session-files", "session-chat", "session-open"}
 		Helpers's axWaitForIdentifier(windowTitle, ident as text, 30)
 	end repeat
 	set ids to Helpers's axIdentifiers(windowTitle)
