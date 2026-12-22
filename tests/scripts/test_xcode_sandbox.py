@@ -119,7 +119,7 @@ class SharingXcode(unittest.TestCase):
         self.do("a", "run", "the page bar")
         code, output = self.do("a", "test", "FooTests")
         self.assertEqual(code, 0, output)
-        self.assertIn("Your debug app may close", output)
+        self.assertIn("Your debug app closes", output)
 
     def test_waiting_for_the_debug_app(self):
         self.do("a", "run", "first")

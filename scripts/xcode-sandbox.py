@@ -34,7 +34,7 @@ anything that builds, tests, launches or switches schemes waits for the one
 before it (a lock this sandbox's sessions share). The debug app has one owner at
 a time, written where every session on the folder sees it. Editing and building
 go on meanwhile; tests build, then wait for it to be let go of, since the app
-that hosts them has the debug app's bundle id and may close it. A build has
+that hosts them has the debug app's bundle id and closes it. A build has
 everyone's edits in it, finished or not.
 
 It drives the user's real Xcode, which must have Sandshell.xcodeproj open. A
@@ -211,7 +211,7 @@ def testing(ws, doing, work, build_first=True):
             other = others_run()
             if not other:
                 if debug_run():
-                    say("Your debug app may close: tests run in an app with its bundle id. `run` opens it again.")
+                    say("Your debug app closes for these: tests run in an app with its bundle id. `run` opens it again.")
                 return work()
         if not told:
             say(f"The tests wait: {describe(other)}. They run once it's let go of, or its time is up.")

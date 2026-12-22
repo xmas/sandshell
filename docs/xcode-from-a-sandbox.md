@@ -109,7 +109,8 @@ What it does, and the traps it works around:
     ⌘R isn't in it.
   - Building goes on while another session has the debug app. Tests build, then
     wait for it to be let go of (30 minutes at most): the app that hosts them
-    has the debug app's bundle id, and a run has been found gone after tests.
+    has the debug app's bundle id and takes its place (seen: a run Xcode had
+    running and attached before a test run was gone after it).
     An app opened with ⌘R isn't recorded, so tests don't wait for that one.
   - `StopProject` says "The app was stopped" with the test host's process id
     too, long after it ended: it's no proof that an app was open.
