@@ -962,7 +962,9 @@ function renderStatus() {
   el.send.dataset.mode = mode;
   el.send.setAttribute("aria-label", mode === "stop" ? "Stop" : "Send");
   el.send.title = mode === "stop" ? "Stop this turn (⎋)" : "Send (↩)";
-  el.send.disabled = !s || s.phase === "closed" || s.phase === "starting" || (mode === "send" && !typed);
+  // Solid while the chat's ready, typed or not (as the window's): an empty
+  // Send does nothing. Dimmed only while there's no agent to send to.
+  el.send.disabled = !s || s.phase === "closed" || s.phase === "starting";
   const off = !s || s.phase === "starting" || s.phase === "closed";
   el.composer.classList.toggle("off", off);
   el.input.disabled = !!s && s.phase === "closed";
