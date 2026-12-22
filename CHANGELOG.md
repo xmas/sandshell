@@ -13,6 +13,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 - **Pictures open large.** Click a picture in a chat to see it as big as the window; Esc or ✕ closes it.
 - **The chat stays at its end** while pictures load, instead of stopping short.
 - **A roomier build log** while a sandbox is made or rebuilt.
+- **Remote Control over Tailscale reaches the Mac when its name won't.** A browser that couldn't look up the Mac's tailnet name (MagicDNS off, or Chrome's Secure DNS) got "This site can't be reached". The chat's address now offers the Mac's Tailscale IP too: pick it under the network if the name doesn't open.
 - **Choose Folder… is always in the Open palette**, for any folder on your Mac.
 - **Notices read from the left**, an answered question's choices each on a line.
 

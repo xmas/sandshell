@@ -511,7 +511,7 @@ final class RemoteHub: ObservableObject {
     var addresses: [RemoteAddresses.Address] {
         guard let port else { return [] }
         return RemoteAddresses.current(port: port, homeNetwork: homeNetwork,
-                                       tailnet: tailscale?.dnsName.flatMap { tailscaleOn && tailscale?.running == true ? [$0] : nil } ?? [])
+                                       tailnet: tailscaleOn ? tailscale?.shareHosts ?? [] : [])
     }
 
     private func startServer() async {

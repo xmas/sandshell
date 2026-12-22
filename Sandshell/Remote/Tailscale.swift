@@ -13,9 +13,19 @@ enum Tailscale {
         let ips: [String]
         /// The tailnet issues HTTPS certificates (`tailscale serve --https`).
         let httpsCertificates: Bool
+        /// The tailnet answers its names (MagicDNS). Off, `dnsName` is still
+        /// set but no device can look it up.
+        var magicDNS = true
 
         /// Host names devices on the tailnet may use for this Mac.
         var hosts: [String] { running ? (dnsName.map { [$0] } ?? []) + ips.filter { !$0.contains(":") } : [] }
+
+        /// The addresses to share: the name while the tailnet answers it, then
+        /// the IPv4 address — for a device or browser that can't look the name
+        /// up (MagicDNS off, Chrome's Secure DNS asking a public resolver).
+        var shareHosts: [String] {
+            running ? (magicDNS ? dnsName.map { [$0] } ?? [] : []) + ips.filter { !$0.contains(":") } : []
+        }
     }
 
     /// Where the CLI is: the app's own, the one it installs, or Homebrew's.
@@ -34,7 +44,9 @@ enum Tailscale {
         return Status(running: value["BackendState"]?.string == "Running",
                       dnsName: dns.flatMap { $0.isEmpty ? nil : $0 },
                       ips: me?["TailscaleIPs"]?.array?.compactMap(\.string) ?? [],
-                      httpsCertificates: !(value["CertDomains"]?.array ?? []).isEmpty)
+                      httpsCertificates: !(value["CertDomains"]?.array ?? []).isEmpty,
+                      // Older CLIs don't say: assume the default (on).
+                      magicDNS: value["CurrentTailnet"]?["MagicDNSEnabled"]?.bool ?? true)
     }
 
     /// How long the CLI gets to answer.

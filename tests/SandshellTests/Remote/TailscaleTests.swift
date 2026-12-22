@@ -14,6 +14,20 @@ struct TailscaleStatusTests {
         #expect(status.httpsCertificates)
         // Names a browser puts in Host: the MagicDNS name and the IPv4 address.
         #expect(status.hosts == ["rowan-mentor-pro.tailf110dc.ts.net", "100.72.200.61"])
+        // Shared: the name, and the number for a device that can't look it up.
+        #expect(status.magicDNS)
+        #expect(status.shareHosts == ["rowan-mentor-pro.tailf110dc.ts.net", "100.72.200.61"])
+    }
+
+    @Test(.tags(.edgeCase)) func magicDNSOffSharesOnlyTheNumber() throws {
+        let json = """
+        {"BackendState":"Running","CurrentTailnet":{"Name":"me@example.com","MagicDNSSuffix":"tailf110dc.ts.net","MagicDNSEnabled":false},
+         "Self":{"DNSName":"mac.tailf110dc.ts.net.","TailscaleIPs":["100.72.200.61","fd7a:115c:a1e0::1a31:c83e"]}}
+        """
+        let status = try #require(Tailscale.parse(Data(json.utf8)))
+        #expect(!status.magicDNS)
+        #expect(status.shareHosts == ["100.72.200.61"])
+        #expect(status.hosts == ["mac.tailf110dc.ts.net", "100.72.200.61"], "a name still served if it's used")
     }
 
     @Test(.tags(.edgeCase)) func signedOutOrStopped() throws {
@@ -23,6 +37,7 @@ struct TailscaleStatusTests {
         #expect(status.dnsName == nil)
         #expect(!status.httpsCertificates)
         #expect(status.hosts.isEmpty)
+        #expect(status.shareHosts.isEmpty)
     }
 
     @Test(.tags(.edgeCase)) func notJSON() {
