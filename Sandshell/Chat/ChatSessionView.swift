@@ -24,7 +24,12 @@ final class ChatSessionView: NSView {
         let accent = ComposerSendButton.accent(sidebarHex: sidebarHex, dark: dark)
         composer.sendButton.accent = accent
         transcript.sendAccent = ("#" + accent.fill.hexString, "#" + accent.ink.hexString)
+        noteGround.layer?.backgroundColor = accent.fill.withAlphaComponent(0.16).cgColor
     }
+    /// What you're working on is the page's (`#working-on`, the same tint);
+    /// this carries its bar down behind the window's own chat bar.
+    private let noteGround = NSView()
+    private var historyPopover: NSPopover?
     #if DEBUG
     var debugSendAccent: NSColor? { composer.sendButton.accent?.fill }
     #endif
@@ -335,6 +340,8 @@ final class ChatSessionView: NSView {
         bar.attachButton.action = #selector(showAttachMenu(_:))
         mcpButton.target = self
         mcpButton.action = #selector(showMCP)
+        bar.historyButton.target = self
+        bar.historyButton.action = #selector(showWorkingOnHistory)
         bar.readoutButton.target = self
         bar.readoutButton.action = #selector(showDetails)
         transcript.onUndo = { [weak self] turn in self?.undo(turn) }
@@ -401,6 +408,20 @@ final class ChatSessionView: NSView {
             transcript.bottomAnchor.constraint(equalTo: bottomAnchor).isActive = true
             return
         }
+        noteGround.wantsLayer = true
+        noteGround.layer?.cornerRadius = ChatComposerView.minHeight / 2
+        noteGround.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        noteGround.isHidden = true
+        noteGround.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(noteGround, positioned: .below, relativeTo: bottom)
+        NSLayoutConstraint.activate([
+            noteGround.topAnchor.constraint(equalTo: transcript.bottomAnchor),
+            noteGround.leadingAnchor.constraint(equalTo: bottom.leadingAnchor),
+            noteGround.trailingAnchor.constraint(equalTo: bottom.trailingAnchor),
+            noteGround.bottomAnchor.constraint(equalTo: bottom.bottomAnchor),
+        ])
+        session.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.showWorkingOn() }.store(in: &bag)
+        showWorkingOn()
         NSLayoutConstraint.activate([
             bottom.topAnchor.constraint(equalTo: transcript.bottomAnchor, constant: 6),
             bottom.leadingAnchor.constraint(equalTo: readable.leadingAnchor, constant: 16),
@@ -526,6 +547,22 @@ final class ChatSessionView: NSView {
             try? await Task.sleep(for: PlanPinView.lingerAfterDone)
             guard !Task.isCancelled else { return }
             self?.planView.hide()
+        }
+    }
+
+    /// The page's note, carried down behind the chat bar; hidden, its history is a button under it.
+    private func showWorkingOn() {
+        let isHidden = session.workingOn.shown?.isHidden
+        noteGround.isHidden = isHidden ?? true
+        bar.showsHistory = isHidden ?? false
+    }
+
+    @objc private func showWorkingOnHistory() {
+        NSPopover.toggle(&historyPopover, below: bar.historyButton) {
+            .hosting(WorkingOnHistoryView(jobs: session.workingOn.note.jobs) { [weak self] in
+                self?.historyPopover?.close()
+                self?.session.workingOn.setHidden(false)
+            })
         }
     }
 

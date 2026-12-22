@@ -365,21 +365,46 @@ details[open] > summary::after { transform: rotate(90deg); }
   width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel);
 }
 
-/* What you're working on, over the chat bar: plain bullets, in line with what you type. */
-.working-on {
-  list-style: none; margin: 0 auto; width: 100%; max-width: 832px; flex: none;
-  padding: 8px max(37px, env(safe-area-inset-right)) 4px max(37px, env(safe-area-inset-left));
-  font-size: var(--t-ui); line-height: 1.5;
+/* What you're working on: a bar the chat bar sits in, both in the folder's
+   color (Send's), its words in a shade of it that reads on any color: the
+   hue kept, the lightness ours. The window's own composer is drawn on the
+   same tint (ChatSessionView.noteGround): keep the two at 16 %. */
+.working-on, .pill-box { --tint: var(--send-accent-fill, var(--muted)); --tint-ink: oklch(from var(--tint) 0.33 min(c, 0.13) h); }
+.working-on { flex: none; color: var(--tint-ink); font-size: var(--t-ui); }
+.pill-box { max-width: 800px; margin: 0 auto; border-radius: 24px; }
+.pill-box.noted { background: color-mix(in srgb, var(--tint) 16%, transparent); }
+.transcript-only .working-on {
+  width: calc(100% - 32px); max-width: 800px; margin: 0 auto; border-radius: 24px 24px 0 0;
+  background: color-mix(in srgb, var(--tint) 16%, transparent);
 }
-.working-on li { position: relative; padding-left: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.working-on li::before { content: "•"; position: absolute; left: 0; color: var(--muted); }
+.wo-bar { display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 16px; min-height: 36px; }
+.wo-bar .wo-icon:first-child { margin-right: -4px; }
+.working-on button { border: 0; background: none; color: inherit; }
+.wo-job { flex: 1; min-width: 0; padding: 0; text-align: left; line-height: 1.4; }
+.wo-job > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wo-title { font-weight: 600; }
+.wo-job[aria-expanded="true"] > span { white-space: normal; }
+.wo-icon { width: 24px; height: 24px; padding: 0; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.wo-icon svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.working-on .wo-icon:hover, .working-on .wo-icon[aria-expanded="true"] { background: color-mix(in srgb, var(--tint) 24%, transparent); }
+.wo-history { padding: 13px 20px 9px; max-height: 38vh; overflow-y: auto; border-bottom: 1px solid color-mix(in srgb, var(--tint) 28%, transparent); }
+.wo-history dl { display: grid; grid-template-columns: max-content 1fr max-content; gap: 4px 14px; margin: 0; align-items: baseline; }
+.wo-history dt, .wo-history .took { font-size: var(--t-small); font-variant-numeric: tabular-nums; }
+.wo-history dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.wo-history .day { grid-column: 1 / -1; font-weight: 600; }
+.wo-again { display: flex; align-items: center; gap: 7px; padding: 9px 20px; cursor: pointer; }
+.wo-again input { margin: 0; accent-color: var(--tint); }
+@media (prefers-color-scheme: dark) {
+  .working-on, .pill-box { --tint-ink: oklch(from var(--tint) 0.87 min(c, 0.1) h); }
+}
+@media (pointer: coarse) { .wo-icon { width: 34px; height: 34px; } }
 
 /* Composer: the pill (what you type, Send/Stop inside) and the bar under it
    — the window's and a device's, one look (ChatComposerView, ComposerBar). */
 .composer {
   padding: 6px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
-.composer-pill, .composer-bar { max-width: 800px; margin: 0 auto; }
+.composer-bar { max-width: 800px; margin: 0 auto; }
 .composer-pill {
   background: var(--pill); border: 1px solid var(--pill-border); border-radius: 24px;
   min-height: 48px; display: flex; flex-direction: column; justify-content: center;

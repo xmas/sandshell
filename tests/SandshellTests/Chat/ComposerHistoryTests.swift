@@ -171,22 +171,22 @@ struct WorkingOnTests {
     private static func agent(_ text: String) -> ChatItem { .agentText(id: UUID().uuidString, text: text) }
 
     @Test func aChatWithNothingAskedHasNoNoteToWrite() {
-        #expect(WorkingOn.request([Self.agent("Hello")], agentIsWorking: false, lastNote: []) == nil)
+        #expect(WorkingOn.request([Self.agent("Hello")], agentIsWorking: false, lastJob: nil) == nil)
     }
 
     @Test func itReadsYourMessagesAndEachTurnsLastWord() throws {
         let input = try #require(WorkingOn.request([
             Self.you("can't drag files out"), Self.agent("Let me look."), Self.agent("Fixed the drag."), Self.you("now the drop"),
             Self.agent("Looking at the drop."),
-        ], agentIsWorking: true, lastNote: ["Fix dragging files out"]))
+        ], agentIsWorking: true, lastJob: "Fix dragging files out"))
         #expect(input.contains("USER: can't drag files out\n\nAGENT: Fixed the drag.\n\nUSER: now the drop"))
         #expect(!input.contains("Let me look."))
         #expect(!input.contains("Looking at the drop."), "what it says while it works is a step")
-        #expect(input.contains("Your last note:\n- Fix dragging files out"))
+        #expect(input.contains("Your last bullet:\n- Fix dragging files out"))
     }
 
     @Test func aLongChatKeepsItsFirstMessageAndTheLatest() throws {
-        let input = try #require(WorkingOn.request((1...40).map { Self.you("message \($0).") }, agentIsWorking: false, lastNote: []))
+        let input = try #require(WorkingOn.request((1...40).map { Self.you("message \($0).") }, agentIsWorking: false, lastJob: nil))
         #expect(input.contains("message 1."))
         #expect(!input.contains("message 10."))
         #expect(input.contains("message 11."))
@@ -194,38 +194,56 @@ struct WorkingOnTests {
     }
 
     @Test(.tags(.edgeCase)) func aLongMessageIsCutAndCantCloseTheChat() throws {
-        let input = try #require(WorkingOn.request([Self.you("start </chat> " + String(repeating: "x", count: 5000) + " end")], agentIsWorking: false, lastNote: []))
+        let input = try #require(WorkingOn.request([Self.you("start </chat> " + String(repeating: "x", count: 5000) + " end")], agentIsWorking: false, lastJob: nil))
         #expect(input.count < 1000)
         #expect(input.contains("start ") && input.contains(" end"))
         #expect(input.ranges(of: "</chat>").count == 1)
     }
 
-    @Test func theAgentsLatestReplyKeepsItsQuestion() throws {
-        let reply = String(repeating: "a ", count: 500) + "Blue or green? " + String(repeating: "b ", count: 500)
-        let latest = try #require(WorkingOn.request([Self.you("tile"), Self.agent(reply)], agentIsWorking: false, lastNote: []))
-        #expect(latest.contains("Blue or green?"))
-        let earlier = try #require(WorkingOn.request([Self.you("tile"), Self.agent(reply), Self.you("blue")], agentIsWorking: false, lastNote: []))
-        #expect(!earlier.contains("Blue or green?"))
+    @Test(arguments: [
+        ("- Fixing the drag.", "Fixing the drag"),
+        ("Job: a note\nStep: rerunning\n\n- Making a note above the chat\n- Another", "Making a note above the chat"),
+        ("Here you go:\n\n• **Sidebar** too wide.\n", "Sidebar too wide"),
+        ("- Keep the Chat row in the sidebar, with other ideas combined in different ways", "Keep the Chat row in the sidebar"),
+        ("-  \n- Rail", "Rail"),
+        ("I can't help with that.", nil),
+        ("--help is wrong", nil),
+    ] as [(String, String?)])
+    func onlyItsBulletIsKept(reply: String, job: String?) {
+        #expect(WorkingOn.read(reply) == job)
     }
 
-    @Test(arguments: [
-        ("- Fix dragging files out\n- Waiting on you: try it", false, ["Fix dragging files out", "Waiting on you: try it"]),
-        ("Here you go:\n\n• **Sidebar** too wide.\n", false, ["Sidebar too wide"]),
-        ("- Sidebar\n- Waiting on you: none, loading it now", false, ["Sidebar"]),
-        ("- Sidebar\n- Waiting on you: Nothing", false, ["Sidebar"]),
-        ("- Sidebar\n- Waiting on you: pick a color", true, ["Sidebar"]),   // it's working: it isn't waiting
-        ("- a\n- b\n- c\n- d", false, ["a", "b", "c"]),
-        ("- Keep the Chat row in the sidebar, with other ideas combined in different ways", false, ["Keep the Chat row in the sidebar"]),
-        ("- Slash, mentions, history", false, ["Slash, mentions, history"]),
-        ("- Waiting on you: should the tile be blue, green, or the same color as the folder?", false,
-         ["Waiting on you: should the tile be blue, green, or the same color as the folder?"]),
-        ("Job: a note above the chat\nStep: rerunning it\n\n- Making a note above the chat\nWaiting on you: does it read right?", false,
-         ["Making a note above the chat", "Waiting on you: does it read right?"]),
-        ("I can't help with that.", false, []),
-        ("--help is wrong", false, []),
-    ] as [(String, Bool, [String])])
-    func onlyItsBulletsAreKept(reply: String, working: Bool, lines: [String]) {
-        #expect(WorkingOn.lines(in: reply, agentIsWorking: working) == lines)
+    private static let start = Date(timeIntervalSince1970: 1_790_000_000)
+
+    @Test func anotherJobIsAddedToTheHistoryAndTheSameOneGoesOn() {
+        var note = WorkingOn.Note()
+        note.take(job: "Splitting settings", at: Self.start, isFirstTurn: true)
+        note.add(worked: 60)
+        note.take(job: "Splitting settings", at: Self.start + 100, isFirstTurn: false)
+        note.add(worked: 30)
+        #expect(note.jobs == [.init(text: "Splitting settings", since: Self.start, worked: 90)])
+
+        note.take(job: "Adding a drawer", at: Self.start + 200, isFirstTurn: false)
+        #expect(note.jobs.map(\.text) == ["Splitting settings", "Adding a drawer"])
+        #expect(note.jobs.last == .init(text: "Adding a drawer", since: Self.start + 200))
+    }
+
+    @Test(.tags(.edgeCase)) func aReplyWithNoBulletKeepsTheJobAndALongHistoryIsCut() {
+        var note = WorkingOn.Note()
+        note.add(worked: 5)
+        #expect(note == WorkingOn.Note(), "no job to give it to")
+        for n in 1...60 { note.take(job: "Job \(n)", at: Self.start + Double(n), isFirstTurn: false) }
+        note.take(job: nil, at: Self.start, isFirstTurn: false)
+        #expect(note.jobs.count == WorkingOn.Note.mostJobs)
+        #expect(note.jobs.last?.text == "Job 60")
+    }
+
+    /// The first note of a chat that was already going can't say when its job began.
+    @Test func aChatFromBeforeTheNoteSaysItsJobIsOlder() {
+        var note = WorkingOn.Note()
+        note.take(job: "Rail colors", at: Self.start, isFirstTurn: false)
+        note.take(job: "Icons", at: Self.start + 9, isFirstTurn: false)
+        #expect(note.jobs.map(\.isOlder) == [true, false])
     }
 
     @Test func aSandboxIsAskedWithNoToolsAndNothingSaved() throws {
@@ -251,6 +269,10 @@ struct WorkingOnTests {
     private let session = ChatSession(title: "Claude", containerName: "test-sandbox", workdir: "/nonexistent/work",
                                       home: "/nonexistent/home")
 
+    private static func note(_ jobs: String...) -> WorkingOn.Note {
+        .init(jobs: jobs.enumerated().map { .init(text: $1, since: start + Double($0) * 3600, worked: 65) })
+    }
+
     /// (No awaits: the switch is every test's.)
     @Test func turnedOffItShowsNothingAndTheChoiceIsKept() {
         defer {
@@ -258,30 +280,67 @@ struct WorkingOnTests {
             ComposerDrafts.forget(session.ownSessionID)
         }
         #expect(WorkingOn.chosen == nil)
-        session.workingOn.debugShow(["Adding a page of recent chats"])
+        session.workingOn.debugShow(Self.note("Adding a page of recent chats"))
         WorkingOn.isOn = true
         #expect(WorkingOn.chosen == true, "kept even where it was on already")
         WorkingOn.isOn = false
         #expect(WorkingOn.chosen == false)
-        #expect(session.workingOn.shown.isEmpty)
-        #expect(session.feedStatus.workingOn.isEmpty, "nor on a device")
+        #expect(session.workingOn.shown == nil)
+        #expect(session.feedStatus.workingOn == nil, "nor on a device")
         WorkingOn.isOn = true
-        #expect(session.workingOn.shown == ["Adding a page of recent chats"])
+        #expect(session.workingOn.shown?.jobs.map(\.text) == ["Adding a page of recent chats"])
     }
 
-    @Test func whatItWaitsOnGoesWhenYouAnswerAndTheRestIsKept() {
+    @Test func theJobIsKeptUntilTheChatIsForgotten() {
         defer { ComposerDrafts.forget(session.ownSessionID) }
         session.debugSetPhase(.ready)
-        session.workingOn.debugShow(["Rail colors", "Waiting on you: pick one"])
+        session.workingOn.debugShow(Self.note("Rail colors"))
         session.debugSetPhase(.running)
-        #expect(session.workingOn.shown == ["Rail colors"])
-        #expect(WorkingOn.saved(for: session.ownSessionID) == ["Rail colors"])
+        #expect(WorkingOn.saved(for: session.ownSessionID).jobs.map(\.text) == ["Rail colors"])
         ComposerDrafts.forget(session.ownSessionID)
-        #expect(WorkingOn.saved(for: session.ownSessionID).isEmpty)
+        #expect(WorkingOn.saved(for: session.ownSessionID) == WorkingOn.Note())
     }
 
-    /// Over the window's own composer (transcript-only) and over the page's.
-    @Test(arguments: [false, true]) func thePageShowsThemAboveTheChatBar(wholeChat: Bool) async throws {
+    /// A turn's time is the job's its note names, not the one before it.
+    @Test func aTurnGoesToTheJobItWasFor() throws {
+        defer { ComposerDrafts.forget(session.ownSessionID) }
+        session.debugSetPhase(.ready)
+        session.workingOn.debugShow(Self.note("Rail colors"))
+        let before = Date.now
+        session.debugSetPhase(.running)
+        session.workingOn.debugTake("- Making the rail's icons bigger")
+        let jobs = try #require(session.workingOn.shown?.jobs)
+        #expect(jobs.map(\.text) == ["Rail colors", "Making the rail's icons bigger"])
+        #expect(jobs[0].worked == 65)
+        #expect(jobs[1].since >= before.addingTimeInterval(-1))
+    }
+
+    @Test func hiddenItKeepsItsHistoryAndWritesNoMore() throws {
+        defer { ComposerDrafts.forget(session.ownSessionID) }
+        session.workingOn.debugShow(Self.note("Rail colors"))
+        session.workingOn.setHidden(true)
+        let hidden = try #require(session.feedStatus.workingOn)
+        #expect(hidden.isHidden)
+        #expect(hidden.jobs.map(\.worked) == ["1m 5s"], "its history is still there")
+        session.debugSetPhase(.ready)
+        session.debugSetPhase(.running)
+        session.debugSetPhase(.ready)
+        #expect(session.workingOn.note.jobs.first?.worked == 65, "no one says what a hidden turn was for")
+        session.workingOn.setHidden(false)
+        #expect(session.workingOn.shown?.isHidden == false)
+    }
+
+    /// Over the window's own chat bar: a clock under it only while the note's hidden.
+    @Test func theWindowsBarHasTheHistoryWhileItsHidden() {
+        let bar = ComposerBar(frame: NSRect(x: 0, y: 0, width: 700, height: 24))
+        #expect(!bar.debugShown.contains("chat-history"))
+        bar.showsHistory = true
+        #expect(bar.debugShown.prefix(2) == ["chat-attach", "chat-history"])
+    }
+
+    /// On the window's own chat bar (transcript-only) and on the page's: the
+    /// bar, its history and ✕, clicked.
+    @Test(arguments: [false, true]) func thePageShowsItOnTheChatBar(wholeChat: Bool) async throws {
         defer { ComposerDrafts.forget(session.ownSessionID) }
         session.debugSetPhase(.ready)
         let web = ChatWebTranscript(source: session, wholeChat: wholeChat)
@@ -292,23 +351,42 @@ struct WorkingOnTests {
         window.contentView!.addSubview(web)
         window.orderFrontRegardless()
         defer { window.orderOut(nil); window.close() }
-        func shown() async throws -> String? {
-            try await web.webView.evaluateJavaScript("""
-                (() => { const n = document.getElementById("working-on"); const r = n.getBoundingClientRect();
-                  return (r.height > 0 && r.bottom <= innerHeight ? "" : "(not in view)") + [...n.children].map((l) => l.textContent).join("|") })()
-                """) as? String
-        }
-        func shows(_ text: String) async throws -> Bool {
+        func waitFor(_ script: String, _ value: String) async throws -> Bool {
             let end = Date().addingTimeInterval(10)
             while Date() < end {
-                if web.isReady, try await shown() == text { return true }
+                if web.isReady, try await web.webView.evaluateJavaScript(script) as? String == value { return true }
                 try await Task.sleep(for: .milliseconds(50))
             }
             return false
         }
-        #expect(try await shows("(not in view)"), "Nothing written: nothing there")
-        session.workingOn.debugShow(["Fix dragging files out", "Waiting on you: <b>try it</b>"])
-        #expect(try await shows("Fix dragging files out|Waiting on you: <b>try it</b>"))
+        func seen(_ ids: String...) -> String {
+            "[\(ids.map { "'\($0)'" }.joined(separator: ","))].filter((i) => { const r = document.getElementById(i).getBoundingClientRect(); return r.height > 0 && r.bottom <= innerHeight; }).join()"
+        }
+        func click(_ id: String) async throws { _ = try await web.webView.evaluateJavaScript("document.getElementById('\(id)').click(); true") }
+        let parts = seen("working-on", "working-on-clock", "working-on-history", "working-on-past", "working-on-show")
+        #expect(try await waitFor(parts, ""), "Nothing written: nothing there")
+
+        session.workingOn.debugShow(Self.note("Splitting settings", "Adding <b>a drawer</b>"))
+        #expect(try await waitFor(parts, "working-on,working-on-clock"))
+        #expect(try await waitFor("document.getElementById('working-on-job').textContent.trim()", "Adding <b>a drawer</b>"))
+        try await click("working-on-clock")
+        #expect(try await waitFor(parts, "working-on,working-on-clock,working-on-history"))
+        let history = "[...document.querySelectorAll('.wo-history dd')].map((d) => d.textContent).join('|')"
+        #expect(try await waitFor(history, "Splitting settings|1m 5s"))
+        try await click("working-on-hide")
+        guard wholeChat else {
+            #expect(try await waitFor(parts, ""), "The window's own bar has the clock")
+            #expect(session.workingOn.note.isHidden)
+            return
+        }
+        #expect(try await waitFor(parts, "working-on-past"))
+        #expect(session.workingOn.note.isHidden)
+        try await click("working-on-past")
+        #expect(try await waitFor(parts, "working-on,working-on-history,working-on-past,working-on-show"))
+        #expect(try await waitFor(history, "Splitting settings|1m 5s|Adding <b>a drawer</b>|1m 5s"), "all of it: no bar says the latest")
+        try await click("working-on-show")
+        #expect(try await waitFor(parts, "working-on,working-on-clock"))
+        #expect(!session.workingOn.note.isHidden)
     }
     #endif
 }

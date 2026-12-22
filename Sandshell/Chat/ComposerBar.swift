@@ -375,6 +375,9 @@ final class ComposerBar: NSView {
     let attachButton = NSButton()
     /// MCP, on the bar only while a server isn't working (else it's in `+`).
     let mcpButton = NSButton()
+    /// What the chat was on: here only while the note above the chat bar is hidden.
+    let historyButton = NSButton()
+    var showsHistory = false { didSet { if showsHistory != oldValue { apply(); needsLayout = true } } }
     let statusLabel = NSTextField(labelWithString: "")
     /// Whose Claude and where: "you@home.example · Sandbox" (it gives way
     /// before any control does).
@@ -401,6 +404,7 @@ final class ComposerBar: NSView {
 
     private let stack = NSStackView()
     private lazy var attachChip = HoverChip(attachButton)
+    private lazy var historyChip = HoverChip(historyButton)
     private lazy var mcpChip = HoverChip(mcpButton)
     private lazy var modeChip = HoverChip(modeButton, inset: 2)
     private lazy var chooserChip = HoverChip(chooserButton, inset: 2)
@@ -432,6 +436,13 @@ final class ComposerBar: NSView {
         attachButton.contentTintColor = .secondaryLabelColor
         attachButton.toolTip = "Attach files, mention a workspace file (@), MCP servers"
         attachButton.setAccessibilityIdentifier("chat-attach")
+
+        historyButton.isBordered = false
+        historyButton.image = NSImage(systemSymbolName: "clock", accessibilityDescription: "What this chat was on")?.withSymbolConfiguration(symbol)
+        historyButton.imagePosition = .imageOnly
+        historyButton.contentTintColor = .secondaryLabelColor
+        historyButton.toolTip = "What this chat was on"
+        historyButton.setAccessibilityIdentifier("chat-history")
 
         mcpButton.isBordered = false
         mcpButton.image = NSImage(systemSymbolName: "point.3.connected.trianglepath.dotted",
@@ -486,7 +497,8 @@ final class ComposerBar: NSView {
         stack.spacing = 2
         stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.setViews([attachChip, mcpChip, placeLabel, statusLabel, modeChip, chooserChip, readoutChip], in: .leading)
+        stack.setViews([attachChip, historyChip, mcpChip, placeLabel, statusLabel, modeChip, chooserChip, readoutChip], in: .leading)
+        stack.setCustomSpacing(8, after: historyChip)
         stack.setCustomSpacing(8, after: mcpChip)
         stack.setCustomSpacing(8, after: placeLabel)
         stack.setCustomSpacing(8, after: statusLabel)
@@ -664,6 +676,7 @@ final class ComposerBar: NSView {
 
     private func apply() {
         func show(_ chip: NSView, _ on: Bool) { if chip.isHidden == on { chip.isHidden = !on } }
+        show(historyChip, showsHistory)
         show(mcpChip, pieces.mcp && mcpFailing)
         show(placeLabel, place != nil && !compact)
         show(modeChip, !modeTitle.isEmpty)

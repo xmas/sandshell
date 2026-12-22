@@ -42,10 +42,27 @@
     </header>
     <div id="transcript" class="transcript" aria-live="polite"></div>
     <div id="cards"></div>
-    <!-- What you're working on in this chat (WorkingOn), a plain line each. -->
-    <ul id="working-on" class="working-on" aria-label="What you’re working on" hidden></ul>
+    <!-- What you're working on in this chat (WorkingOn): a bar on the chat bar, its
+         history over it. In the composer's pill-box where the composer is this page's. -->
+    <section id="working-on" class="working-on" aria-label="What you’re working on" hidden>
+      <div id="working-on-history" class="wo-history" hidden></div>
+      <div class="wo-bar">
+        <button id="working-on-clock" class="wo-icon" type="button" aria-label="History" title="History" aria-controls="working-on-history" aria-expanded="false">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.3 1.5"/></svg>
+        </button>
+        <button id="working-on-job" class="wo-job" type="button" aria-controls="working-on-history" aria-expanded="false">
+          <span class="wo-title"></span>
+        </button>
+        <button id="working-on-hide" class="wo-icon" type="button" aria-label="Hide in this chat" title="Hide in this chat">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+        </button>
+      </div>
+      <!-- Hidden, its history (from the clock under the chat bar) has the way back. -->
+      <label id="working-on-again" class="wo-again" hidden><input id="working-on-show" type="checkbox"> Show above the chat bar</label>
+    </section>
     <form id="composer" class="composer" autocomplete="off">
       <!-- The pill: what you type, Send/Stop inside (ChatComposerView's look). -->
+      <div id="pill-box" class="pill-box">
       <div class="composer-pill">
         <!-- What a / or @ being typed could be. -->
         <div id="completions" class="completions" role="listbox" aria-label="Suggestions" hidden></div>
@@ -64,10 +81,14 @@
           </button>
         </div>
       </div>
+      </div>
       <!-- Under it (ComposerBar): +, what's out of the ordinary, the approval mode, the model, the context ring. -->
       <div class="composer-bar">
         <button id="plus" class="bar-button plus" type="button" aria-label="Attach and more" title="Attach and more" aria-haspopup="menu">
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+        <button id="working-on-past" class="bar-button" type="button" aria-label="What this chat was on" title="What this chat was on" aria-controls="working-on" aria-expanded="false" hidden>
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.3 1.5"/></svg>
         </button>
         <span id="place" class="place" hidden></span>
         <span id="status" class="status" role="status"></span>

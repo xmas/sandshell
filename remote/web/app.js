@@ -17,7 +17,7 @@ const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
   host: $("host"), conn: $("conn"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
   back: $("back"), title: $("chat-title"), sub: $("chat-sub"),
-  transcript: $("transcript"), cards: $("cards"), workingOn: $("working-on"), composer: $("composer"), input: $("input"),
+  transcript: $("transcript"), cards: $("cards"), workingOn: $("working-on"), pillBox: $("pill-box"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
   completions: $("completions"), mirror: $("mirror"), useSuggestion: $("use-suggestion"),
   plus: $("plus"), place: $("place"), mode: $("mode"), modeTitle: $("mode-title"), chooser: $("chooser"), chooserTitle: $("chooser-title"), ring: $("ring"), ringText: $("ring-text"),
@@ -1313,20 +1313,85 @@ function renderStatus() {
   el.status.title = text;
   renderChooser(s);
   renderRing(s?.usage);
-  renderWorkingOn(s?.workingOn || []);
+  renderWorkingOn(s?.workingOn);
 }
 
-// What you're working on here: a few plain lines the Mac wrote (WorkingOn).
-function renderWorkingOn(lines) {
-  el.workingOn.hidden = !lines.length;
-  if ([...el.workingOn.children].map((li) => li.textContent).join("\n") === lines.join("\n")) return;
-  el.workingOn.replaceChildren(...lines.map((line) => {
-    const li = document.createElement("li");
-    li.textContent = li.title = line;
-    return li;
-  }));
+// What you're working on here (WorkingOn): the job,
+// and over them, asked for, the jobs before it with when each began.
+const noteBar = {
+  history: $("working-on-history"), job: $("working-on-job"), title: el.workingOn.querySelector(".wo-title"),
+  clock: $("working-on-clock"), hide: $("working-on-hide"), bar: el.workingOn.querySelector(".wo-bar"),
+  again: $("working-on-again"), show: $("working-on-show"), past: $("working-on-past"),
+  open: new Set(),   // the chats whose history is open
+  drawn: null,
+};
+// On this page's own chat bar; over the window's, where the page ends.
+if (!transcriptOnly) el.pillBox.prepend(el.workingOn);
+
+const clockTime = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+function dayName(t) {
+  const day = (d) => new Date(d).setHours(0, 0, 0, 0);
+  const ago = Math.round((day(Date.now()) - day(t)) / 86400000);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  return new Date(t).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
 }
 
+function renderWorkingOn(w) {
+  // Hidden, it's a clock under the chat bar (the window's own has its own).
+  const hidden = !!w?.isHidden && !transcriptOnly;
+  const open = noteBar.open.has(state.current) && (hidden || w?.jobs.length > 0);
+  const shown = hidden ? open : !!w && !w.isHidden && w.jobs.length > 0;
+  const drawn = JSON.stringify([w, open, state.current, dayName(Date.now())]);
+  if (drawn === noteBar.drawn) return;
+  noteBar.drawn = drawn;
+  el.workingOn.hidden = !shown;
+  el.pillBox.classList.toggle("noted", shown && !transcriptOnly);
+  noteBar.past.hidden = !hidden;
+  for (const b of [noteBar.job, noteBar.clock, noteBar.past]) b.setAttribute("aria-expanded", String(open));
+  if (!shown) return;
+  noteBar.bar.hidden = hidden;
+  noteBar.again.hidden = !hidden;
+  noteBar.show.checked = false;
+  noteBar.history.hidden = !open;
+  if (open) drawNoteHistory(hidden ? w.jobs : w.jobs.slice(0, -1));
+  if (hidden) return;
+  const job = w.jobs.at(-1);
+  noteBar.title.textContent = noteBar.title.title = job.text;
+}
+
+function drawNoteHistory(jobs) {
+  const list = document.createElement("dl");
+  const add = (tag, cls, text) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    node.textContent = text;
+    list.append(node);
+  };
+  let day = null;
+  for (const job of jobs) {
+    if (dayName(job.since) !== day) { day = dayName(job.since); add("dt", "day", day); }
+    add("dt", "", (job.isOlder ? "before " : "") + clockTime(job.since));
+    add("dd", "", job.text);
+    add("dd", "took", job.worked || "");
+  }
+  if (!jobs.length) add("dd", "day", "Nothing before this yet");
+  noteBar.history.replaceChildren(list);
+  noteBar.history.scrollTop = noteBar.history.scrollHeight;   // the latest is nearest
+}
+
+for (const b of [noteBar.job, noteBar.clock, noteBar.past]) {
+  b.addEventListener("click", () => {
+    if (!noteBar.open.delete(state.current)) noteBar.open.add(state.current);
+    renderWorkingOn(state.status?.workingOn);
+  });
+}
+noteBar.hide.addEventListener("click", () => { noteBar.open.delete(state.current); command("workingOn", { action: "hide" }, noteBar.hide); });
+noteBar.show.addEventListener("change", async () => {
+  if (await command("workingOn", { action: "show" }, noteBar.show)) noteBar.open.delete(state.current);
+  else noteBar.show.checked = false;
+  renderWorkingOn(state.status?.workingOn);
+});
 // The chooser's sections, from what the Mac says the chat has: who it's
 // signed in as, Claude's model and effort (or another agent's own models),
 // approvals — as the window's chooser (ComposerBar.chooserMenu).
@@ -1406,7 +1471,7 @@ el.mode.addEventListener("click", () => openMenu(el.mode, modeSections(state.sta
 // (cards, composer) is what the jump-to-newest button sits above.
 const belowSizes = new ResizeObserver(() => {
   renderChooser(state.status);
-  document.documentElement.style.setProperty("--below", (el.cards.offsetHeight + el.workingOn.offsetHeight + el.composer.offsetHeight) + "px");
+  document.documentElement.style.setProperty("--below", (el.cards.offsetHeight + (transcriptOnly ? el.workingOn.offsetHeight : el.composer.offsetHeight)) + "px");
 });
 belowSizes.observe(el.composer);
 belowSizes.observe(el.cards);

@@ -453,7 +453,8 @@ final class ChatWebTranscript: NSView {
         default:
             // The chat's own commands (send, cancel, answers, mode, model):
             // the same as a device's, with what only the window may do.
-            guard wholeChat, let chat = source as? ChatSession else { return (nil, "Not a command: \(name)") }
+            // (What you're working on is this page's even over the window's own composer.)
+            guard wholeChat || name == "workingOn", let chat = source as? ChatSession else { return (nil, "Not a command: \(name)") }
             let text = body["text"] as? String ?? ""
             if name == "send", case .mac? = ChatSession.localCommand(text),
                !ChatSessionView.confirmMacCommands(in: window) {

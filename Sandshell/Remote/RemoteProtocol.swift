@@ -198,8 +198,8 @@ enum RemoteWire {
         var account: [String] = []
         /// Whose Claude and where it runs ("you@x · Sandbox"), beside the chooser.
         var place: String? = nil
-        /// What you're working on here, a line each, above the chat bar (`WorkingOn`).
-        var workingOn: [String] = []
+        /// What you're working on here, on the chat bar (`WorkingOn`); nil: nothing to show.
+        var workingOn: WorkingOnNote? = nil
         /// The agent's guess at your next message (the placeholder; Tab takes it).
         var suggestion: String? = nil
         /// What's typed and not sent, and by which page.
@@ -219,6 +219,24 @@ enum RemoteWire {
         var plan: Plan? = nil
         /// It stopped on its own, and can be started again (`reconnect`).
         var canReconnect: Bool? = nil
+    }
+
+    /// The bar on the chat bar: the job, and what came before.
+    /// Times are milliseconds since 1970, for the page to say in its own way.
+    struct WorkingOnNote: Codable, Equatable, Sendable {
+        /// Put away in this chat: just its history, and the way back.
+        var isHidden = false
+        /// Oldest first; the last is what it's on.
+        var jobs: [Job] = []
+
+        struct Job: Codable, Equatable, Sendable {
+            let text: String
+            let since: Double
+            /// It began some time before `since`.
+            let isOlder: Bool
+            /// How long the agent worked on it ("1h 05m"); nil: not a second yet.
+            let worked: String?
+        }
     }
 
     struct Queued: Codable, Equatable, Sendable {
@@ -630,7 +648,7 @@ extension RemoteWire.Status {
                   claude: chat.agent == .claude && chat.applyClaudeModel != nil ? RemoteWire.ClaudeChooser(chat) : nil,
                   account: chat.account?.chooserLines ?? [],
                   place: chat.placeText?(),
-                  workingOn: chat.workingOn.shown,
+                  workingOn: chat.workingOn.shown.map(RemoteWire.WorkingOnNote.init),
                   suggestion: chat.suggestedPrompt,
                   draft: chat.draft,
                   runs: RemoteWire.Runs(sandbox: chat.whereItRuns(.sandbox("")), mac: chat.whereItRuns(.mac(""))),
@@ -651,6 +669,15 @@ extension RemoteWire.Status {
                   start: chat.showsStartDetails ? RemoteWire.Start(chat) : nil,
                   plan: chat.turnPlan.flatMap(RemoteWire.Plan.init),
                   canReconnect: chat.needsReconnect && chat.onReconnect != nil ? true : nil)
+    }
+}
+
+extension RemoteWire.WorkingOnNote {
+    init(_ note: WorkingOn.Note) {
+        self.init(isHidden: note.isHidden, jobs: note.jobs.map {
+                      .init(text: $0.text, since: ($0.since.timeIntervalSince1970 * 1000).rounded(), isOlder: $0.isOlder,
+                            worked: $0.worked >= 1 ? Format.workTime($0.worked) : nil)
+                  })
     }
 }
 
