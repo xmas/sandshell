@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import QuartzCore
 import SwiftUI
 
@@ -220,6 +221,92 @@ final class DeskSplitController: NSSplitViewController {
         let gap = NSRect(x: isSidebars ? drawn.minX : drawn.maxX - DeskView.gap, y: drawn.minY,
                          width: DeskView.gap, height: drawn.height)
         return gap.insetBy(dx: -DeskView.grabMargin, dy: 0)
+    }
+}
+
+// MARK: - Full screen
+
+/// Black rounded corners on a window in full screen, so its square ones don't
+/// meet the display's edge (Settings ▸ Appearance; on unless turned off). They
+/// curve around the desk's cards. Layers over the window's content, not views:
+/// clicks go through, and a split view would take a view for one of its panes.
+@MainActor
+final class ScreenCorners {
+    static let defaultsKey = "RoundCornersInFullScreen"
+    /// Posted (object nil) when the setting changes.
+    static let didChange = Notification.Name("RoundCornersInFullScreenDidChange")
+    static let radius = DeskView.cardRadius + DeskView.gap
+
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
+        set {
+            guard newValue != isOn else { return }
+            UserDefaults.standard.set(newValue, forKey: defaultsKey)
+            NotificationCenter.default.post(name: didChange, object: nil)
+        }
+    }
+
+    private weak var window: NSWindow?
+    private let isOn: () -> Bool
+    private var isFullScreen: Bool
+    private var observers: Set<AnyCancellable> = []
+    private(set) var layers: [CAShapeLayer] = []
+
+    init(_ window: NSWindow, isOn: @escaping () -> Bool = { ScreenCorners.isOn }) {
+        self.window = window
+        self.isOn = isOn
+        isFullScreen = window.styleMask.contains(.fullScreen)
+        // Gone before the window shrinks back: it has corners of its own.
+        for (name, full) in [(NSWindow.didEnterFullScreenNotification, true), (NSWindow.willExitFullScreenNotification, false)] {
+            NotificationCenter.default.publisher(for: name, object: window).sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isFullScreen = full
+                    self?.update()
+                }
+            }.store(in: &observers)
+        }
+        NotificationCenter.default.publisher(for: NSWindow.didResizeNotification, object: window)
+            .merge(with: NotificationCenter.default.publisher(for: Self.didChange))
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.update() } }
+            .store(in: &observers)
+        update()
+    }
+
+    private func update() {
+        guard isFullScreen, isOn(), let content = window?.contentView else {
+            layers.forEach { $0.removeFromSuperlayer() }
+            layers = []
+            return
+        }
+        content.wantsLayer = true
+        guard let host = content.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if layers.isEmpty {
+            // The same four whichever way up the content is.
+            layers = [(0, 0), (1, 0), (0, 1), (1, 1)].map { Self.corner(right: $0 == 1, far: $1 == 1) }
+        }
+        for layer in layers where layer.superlayer !== host { host.addSublayer(layer) }
+        let bounds = host.bounds, r = Self.radius
+        for (layer, at) in zip(layers, [(bounds.minX, bounds.minY), (bounds.maxX - r, bounds.minY),
+                                        (bounds.minX, bounds.maxY - r), (bounds.maxX - r, bounds.maxY - r)]) {
+            layer.frame = CGRect(x: at.0, y: at.1, width: r, height: r)
+        }
+    }
+
+    /// A square of black, less the quarter circle on its inner side.
+    private static func corner(right: Bool, far: Bool) -> CAShapeLayer {
+        let r = radius, path = CGMutablePath()
+        path.addRect(CGRect(x: 0, y: 0, width: r, height: r))
+        path.addEllipse(in: CGRect(x: right ? -r : 0, y: far ? -r : 0, width: 2 * r, height: 2 * r))
+        let layer = CAShapeLayer()
+        layer.path = path
+        layer.fillRule = .evenOdd
+        layer.fillColor = .black
+        layer.masksToBounds = true   // the rest of the circle
+        layer.zPosition = 1000       // over the views' own layers
+        return layer
     }
 }
 

@@ -145,6 +145,7 @@ private struct AppAccountsPane: View {
 /// and terminal theme are its own (Folder Settings).
 private struct AppAppearancePane: View {
     @ObservedObject private var appearance = AppAppearance.shared
+    @State private var roundsCorners = ScreenCorners.isOn
 
     var body: some View {
         Form {
@@ -156,6 +157,11 @@ private struct AppAppearancePane: View {
             } footer: {
                 Text("A folder’s icon, colors and terminal theme: its Folder Settings ▸ General and Terminal.")
                     .font(.role(.meta)).foregroundStyle(.secondary)
+            }
+            Section("Full Screen") {
+                Toggle("Round the window’s corners", isOn: $roundsCorners)
+                    .onChange(of: roundsCorners) { _, on in ScreenCorners.isOn = on }
+                    .accessibilityIdentifier("settings-round-corners")
             }
         }
         .formStyle(.grouped)

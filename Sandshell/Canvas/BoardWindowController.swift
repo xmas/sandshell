@@ -10,6 +10,7 @@ final class BoardWindowController: NSWindowController, NSWindowDelegate {
 
     let folder: URL
     private let canvas = CanvasView()
+    private var screenCorners: ScreenCorners?
 
     /// Open `folder`'s board in its window (made full screen) on `page`, or bring it forward.
     @discardableResult
@@ -49,6 +50,7 @@ final class BoardWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         window.contentView = canvas
+        screenCorners = ScreenCorners(window)
         canvas.show(folder, page: page)
         window.title = canvas.board?.title ?? folder.lastPathComponent
         window.subtitle = "Canvas"

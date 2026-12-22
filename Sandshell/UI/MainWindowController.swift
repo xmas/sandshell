@@ -278,6 +278,7 @@ final class MainWindowController: NSWindowController {
         // (A saved split may remember it open: it opens only when asked.)
         trayItem.isCollapsed = true
         installDebugTapeIfNeeded()
+        screenCorners = ScreenCorners(window)
         window.setContentSize(NSSize(width: 1240, height: 780))
         if UserDefaults.standard.object(forKey: "NSSplitView Subview Frames MainSplit-" + thisWindow) == nil {
             splitView.setPosition(AccountRail.width + 262, ofDividerAt: 0)
@@ -368,6 +369,9 @@ final class MainWindowController: NSWindowController {
             defaults.removeObject(forKey: "NSToolbar Configuration MainWindowToolbar" + version)
         }
     }
+
+    /// Rounds the window's corners in full screen.
+    private var screenCorners: ScreenCorners?
 
     /// DEBUG-only: a faint construction-tape watermark inserted **behind** the
     /// title bar's controls (into the titlebar view), so a debug build is

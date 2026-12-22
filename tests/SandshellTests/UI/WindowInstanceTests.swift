@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Sandshell
@@ -61,5 +62,59 @@ struct PaneLayoutKeyTests {
     @Test func theKeyNamesTheStandardizedFolder() {
         let unstandardized = URL(fileURLWithPath: "/srv/other/../project")
         #expect(PaneTreeController.layoutKey(root: unstandardized, instanceIndex: 1) == "paneLayout:/srv/project#1")
+    }
+}
+
+/// Black rounded corners, only in full screen (`ScreenCorners`). The window
+/// isn't really taken there: it's told it was, as AppKit does.
+@MainActor
+struct ScreenCornersTests {
+    private let window: NSWindow = {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }()
+
+    private func post(_ name: Notification.Name) { NotificationCenter.default.post(name: name, object: window) }
+
+    /// Whether a point of the content is under black.
+    private func isBlack(_ corners: ScreenCorners, _ x: CGFloat, _ y: CGFloat) -> Bool {
+        corners.layers.contains { layer in
+            layer.frame.contains(CGPoint(x: x, y: y))
+                && layer.path?.contains(CGPoint(x: x - layer.frame.minX, y: y - layer.frame.minY), using: .evenOdd) == true
+        }
+    }
+
+    @Test func theyComeAndGoWithFullScreenAndFollowItsSize() throws {
+        let corners = ScreenCorners(window, isOn: { true })
+        #expect(corners.layers.isEmpty, "a window has its own corners")
+        post(NSWindow.didEnterFullScreenNotification)
+        for size in [NSSize(width: 400, height: 300), NSSize(width: 640, height: 500)] {
+            window.setContentSize(size)
+            post(NSWindow.didResizeNotification)
+            let (w, h) = (try #require(window.contentView).bounds.width, try #require(window.contentView).bounds.height)
+            for (x, y) in [(1, 1), (w - 1, 1), (1, h - 1), (w - 1, h - 1)] { #expect(isBlack(corners, x, y), "\(x), \(y)") }
+            let r = ScreenCorners.radius + 1   // past the corner's own edge
+            for (x, y) in [(r, r), (w - r, r), (r, h - r), (w - r, h - r), (r / 2, r / 2), (w / 2, 1), (w / 2, h / 2)] {
+                #expect(!isBlack(corners, x, y), "\(x), \(y)")
+            }
+        }
+        #expect(window.contentView?.layer?.sublayers?.filter { $0 is CAShapeLayer }.count == 4)
+        post(NSWindow.willExitFullScreenNotification)
+        #expect(corners.layers.isEmpty && window.contentView?.layer?.sublayers?.contains { $0 is CAShapeLayer } != true)
+    }
+
+    @Test func turnedOffOrOnWhileInFullScreen() {
+        var isOn = false
+        let corners = ScreenCorners(window, isOn: { isOn })
+        post(NSWindow.didEnterFullScreenNotification)
+        #expect(corners.layers.isEmpty)
+        isOn = true
+        NotificationCenter.default.post(name: ScreenCorners.didChange, object: nil)
+        #expect(corners.layers.count == 4)
+        isOn = false
+        NotificationCenter.default.post(name: ScreenCorners.didChange, object: nil)
+        #expect(corners.layers.isEmpty)
     }
 }
