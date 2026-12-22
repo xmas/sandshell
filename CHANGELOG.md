@@ -10,6 +10,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 - **Agents ask for the browser above their chat**, not only in the browser beside it: the question was easy to miss, and agents gave up.
 - **One canvas per board.** A board with several pages was a row and a pane for each page; now it’s one row and one canvas, with arrows and a menu at its top to go from page to page (or All Pages). Agents keep a chat’s designs on one board, starting another only when you ask or the subject changes entirely.
 - **A canvas opened from a link fits what it names**, instead of a speck in the middle.
+- **Both sides' switches are at the top of the sidebar:** one hides the sidebar, the other shows or hides Files. The This Mac / Sandbox mark can be read on every sidebar color.
 - **Your Claude account by name.** The sidebar shows the email your sandboxes are signed in as, not "Claude · sbx's sign-in".
 - **Pictures open large.** Click a picture in a chat to see it as big as the window; Esc or ✕ closes it.
 - **The chat stays at its end** while pictures load, instead of stopping short.

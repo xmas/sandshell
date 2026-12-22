@@ -133,6 +133,7 @@ final class MainWindowController: NSWindowController {
         sidebarVC.onStopTask = { [weak self] sid, task in await self?.detail?.surfaces.chats[sid]?.session.stopBackgroundTask(task) ?? false }
         sidebarVC.onDropFiles = { [weak self] id, urls in
             self?.workspace?.selection = .session(id)
+        sidebarVC.onToggleFiles = { [weak self] in self?.toggleFiles() }
             self?.detail?.dropFiles(urls, on: id)
         }
         // (A plain item, not a "sidebar" one: those come with a backing of their
@@ -603,7 +604,7 @@ final class MainWindowController: NSWindowController {
     /// and the folder it shows.
     private func filesVisibilityChanged() {
         let shown = isFilesShown
-        // The top-right strip's Files toggle shows it pressed.
+        // The sidebar's Files toggle, and the top-right strip's, show it pressed.
         detail?.filesShown = shown
         sidebar?.refreshApps()
         UserDefaults.standard.set(shown, forKey: filesVisibleKey)
@@ -691,6 +692,7 @@ final class MainWindowController: NSWindowController {
 
     /// "Continue on This Mac…", "Continue in Sandbox…": one for each section
     /// the session could move to, the account named when that's what differs.
+        sidebar?.filesShown = shown
     func moveItems(for id: UUID) -> [NSMenuItem] {
         guard let workspace, let session = workspace.session(id: id) else { return [] }
         let here = workspace.place(of: session)

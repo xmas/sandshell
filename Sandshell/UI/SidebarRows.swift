@@ -371,8 +371,8 @@ final class SidebarFolderHeader: SidebarMenuHeader {
 }
 
 /// Under the folder, small: the account whose chats are listed, then where it
-/// runs as the title strip's chip (a blue Sandbox, an amber This Mac; just its
-/// icon when narrow). A click anywhere opens its menu (its sandbox, its
+/// runs as the title strip's chip (a blue Sandbox, an amber This Mac, or the
+/// sidebar's own ink where those can't be read; just its icon when narrow). A click anywhere opens its menu (its sandbox, its
 /// sign-in, Remove).
 final class SidebarAccountHeader: SidebarMenuHeader {
     private(set) var section: SidebarSection?
@@ -385,10 +385,6 @@ final class SidebarAccountHeader: SidebarMenuHeader {
 
     init() {
         super.init(chevron: 8)
-        boxChip.tint = .systemBlue
-        boxChip.restingColor = NSColor.systemBlue.withAlphaComponent(0.14)
-        macChip.tint = .systemOrange
-        macChip.restingColor = NSColor.systemOrange.withAlphaComponent(0.14)
         for view in [nameLabel, boxChip, macChip, chevron] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -431,6 +427,15 @@ final class SidebarAccountHeader: SidebarMenuHeader {
     override func layout() {
         let chip = self.chip
         chip.showsLabel = true
+        // Blue or amber where it reads on the folder's color: amber on a brown sidebar doesn't.
+        let hue: NSColor = section.place.isMac ? .systemOrange : .systemBlue
+        let fill = palette.background.mixed(with: hue, 0.14)
+        var reads = false
+        NSAppearance(named: palette.isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            reads = hue.contrast(with: fill) >= 4.5
+        }
+        chip.tint = reads ? hue : palette.foreground
+        chip.restingColor = reads ? hue.withAlphaComponent(0.14) : palette.selectedFill
         let room = bounds.width - SidebarMetrics.rowPadding - 6 - 4 - chevron.intrinsicContentSize.width - 6
         chip.showsLabel = ceil(nameLabel.intrinsicContentSize.width) + chip.naturalWidth <= room
         let width = ceil(chip.naturalWidth)
@@ -464,6 +469,7 @@ final class SidebarHeadingCellView: NSTableCellView {
     init(_ title: String, id: String, palette: SidebarPalette) {
         super.init(frame: .zero)
         label.stringValue = title
+    var debugChipColors: (ink: NSColor, fill: NSColor) { (chip.tint, chip.restingColor) }
         label.textColor = palette.muted
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)

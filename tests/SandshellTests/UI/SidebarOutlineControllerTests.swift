@@ -521,6 +521,22 @@ struct DeskColorsTests {
           [true, false])
     func textReads(_ hex: String, dark: Bool) {
         let d = DeskColors(sidebarHex: hex, dark: dark)
+    /// Amber on a brown sidebar couldn't be read: there it's the sidebar's own ink.
+    @Test("The chip reads on every sidebar color", arguments: SidebarTheme.all.map(\.deep) + ["7A3F12", "E0442B", "1E4FD8", "FFFFFF", "000000"], [true, false])
+    func theChipReads(_ hex: String, dark: Bool) throws {
+        let palette = SidebarPalette(DeskColors(sidebarHex: hex, dark: dark))
+        for place in [AgentPlace.mac, .sandbox] {
+            let header = SidebarAccountHeader()
+            header.show(SidebarSection(place: place, account: AccountTitle(name: "you"), state: place.isMac ? nil : .running),
+                        tip: nil, palette: palette)
+            let (ink, fill) = header.debugChipColors
+            try #require(NSAppearance(named: palette.isDark ? .darkAqua : .aqua)).performAsCurrentDrawingAppearance {
+                let under = palette.background.mixed(with: fill.withAlphaComponent(1), fill.alphaComponent)
+                #expect(ink.contrast(with: under) >= 4.4, "\(place) on \(hex)")
+            }
+        }
+    }
+
         #expect(contrast(d.ink, d.side) >= 7 && contrast(d.ink, d.rail) >= 7)
         #expect(contrast(d.dim, d.side) >= 4.5)
         #expect(contrast(d.workInk, d.workBar) >= 4.5 && contrast(d.ink, d.workBar) >= 7)
@@ -529,6 +545,30 @@ struct DeskColorsTests {
     @Test func theColorFadesOutAcrossTheDesk() {
         let d = DeskColors(sidebarHex: "2B3550", dark: true)
         #expect(d.color(at: 0) == d.side && d.color(at: 2000) == d.end)
+/// The top band's two toggles.
+@MainActor
+struct SidebarHeaderControlsTests {
+    @Test func filesHasAToggle() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "sidebar-header-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = WorkspaceController(workspace: Workspace(rootURL: root, containerName: "sidebar-header"),
+                                             store: try WorkspaceStore.shared(root: root))
+        let sidebar = SidebarListController(controller: controller)
+        sidebar.view.frame = NSRect(x: 0, y: 0, width: 260, height: 600)
+        sidebar.view.layoutSubtreeIfNeeded()
+        var pressed: [String] = []
+        sidebar.onToggleFiles = { pressed.append("files") }
+        sidebar.onToggleSidebar = { pressed.append("sidebar") }
+        let files = sidebar.debugFilesToggle
+        #expect(files.accessibilityPerformPress() && pressed == ["files"])
+        #expect(files.accessibilityLabel() == "Show Files")
+        sidebar.filesShown = true
+        #expect(files.accessibilityLabel() == "Hide Files")
+        #expect(files.frame.maxX <= sidebar.view.bounds.maxX && files.frame.minX > PaneStripView.trafficLightsWidth)
+    }
+}
+
         let shares = [0, 150, 314, 600, 834].map { d.color(at: $0).hslComponents.saturation }
         #expect(shares == shares.sorted(by: >), "less and less of it")
     }

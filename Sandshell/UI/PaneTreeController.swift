@@ -520,13 +520,9 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         }
         let leading = corner(root, trailing: false), trailing = corner(root, trailing: true)
         for p in panes {
-            p.setWindowCorners(leading: p === leading && sidebarHidden, besideRail: railShown, trailing: p === trailing && showsFilesToggle, filesShown: filesShown)
+            p.setWindowCorners(leading: p === leading && sidebarHidden, besideRail: railShown, trailing: p === trailing && sidebarHidden, filesShown: filesShown)
         }
     }
-
-    /// Files' row is under the open chat in the sidebar: with no sidebar, or
-    /// no chat open, the top-right strip has its toggle.
-    private var showsFilesToggle: Bool { sidebarHidden || !panes.contains { $0.shownSession != nil } }
 
     /// The top card's distance from the window's top. With nothing beside the
     /// desk (no sidebar, no rail) the traffic lights are on that card: its
@@ -1180,14 +1176,9 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             // An app's little map (with no chat up, there's nothing to arrange).
             pane.deskPosition = chats.contains { $0.shownSession == pane.boardOwner } ? position(ofCard: pane.view) : nil
         }
-        if showsFilesToggle != filesToggleShown {
-            filesToggleShown = showsFilesToggle
-            updateWindowCorners()
-        }
         placeCards()
         onDeskChange?()
     }
-    private var filesToggleShown: Bool?
 
     #if DEBUG
     /// Self-test: how strong the light behind a pane is (0: none).

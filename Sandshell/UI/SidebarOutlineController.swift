@@ -651,6 +651,11 @@ final class SidebarListController: NSViewController {
         // ── The search field — the sidebar's one search.
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.onChange = { [weak self] text in
+    /// Beside it, show or hide Files, at the window's other side: brighter while it's shown.
+    private let filesToggle = SidebarIconButton(
+        symbolName: "sidebar.right", configuration: .role(.body), accessibilityDescription: "Show Files")
+    var onToggleFiles: (() -> Void)?
+    var filesShown = false { didSet { if filesShown != oldValue { styleFilesToggle() } } }
             self?.searchQuery = text
             self?.reload()
         }
@@ -683,7 +688,7 @@ final class SidebarListController: NSViewController {
         footerBorder.translatesAutoresizingMaskIntoConstraints = false
         footerBorder.wantsLayer = true
 
-        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, searchField, scroll, emptyStateStack,
+        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, filesToggle, searchField, scroll, emptyStateStack,
                   footerBorder, footer] as [NSView] {
             container.addSubview(v)
         }
@@ -697,7 +702,7 @@ final class SidebarListController: NSViewController {
 
             // The traffic lights' band, with the sidebar's toggle at its end.
             sidebarToggle.centerYAnchor.constraint(equalTo: container.topAnchor, constant: TrafficLightInsetWindow.lightsCenter),
-            sidebarToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10),
+            sidebarToggle.trailingAnchor.constraint(equalTo: filesToggle.leadingAnchor, constant: -4),
             sidebarToggle.widthAnchor.constraint(equalToConstant: 26),
             sidebarToggle.heightAnchor.constraint(equalToConstant: 26),
             folderHeader.topAnchor.constraint(equalTo: container.topAnchor, constant: 42),
@@ -808,6 +813,10 @@ final class SidebarListController: NSViewController {
         addAccountButton.isHidden = showsRail
         guard rail.tiles != self.rail.tiles || rail.shown != self.rail.shown || rail.colors != railHost.rootView.colors else { return }
         self.rail = rail
+        filesToggle.translatesAutoresizingMaskIntoConstraints = false
+        filesToggle.target = self
+        filesToggle.action = #selector(filesToggleClicked)
+        filesToggle.setAccessibilityIdentifier("sidebar-files")
         railHost.rootView = rail
     }
 
@@ -862,6 +871,10 @@ final class SidebarListController: NSViewController {
         controller.$revision.dropFirst().sink { [weak self] _ in
             self?.reload()
         }.store(in: &cancellables)
+            filesToggle.centerYAnchor.constraint(equalTo: sidebarToggle.centerYAnchor),
+            filesToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            filesToggle.widthAnchor.constraint(equalToConstant: 26),
+            filesToggle.heightAnchor.constraint(equalToConstant: 26),
         // Reflect programmatic selection changes (e.g. ⌘⇧[/] cycling) in the
         // outline highlight without reloading.
         controller.$selection.sink { [weak self] sel in
@@ -915,6 +928,7 @@ final class SidebarListController: NSViewController {
             .sink { [weak self] _ in self?.reload() }
             .store(in: &cancellables)
         // Only when a row would change: a running subagent's or workflow's
+        styleFilesToggle()
         // transcripts are written all the time, and every poll would rebuild
         // the list. (One reload for a poll that changes both.)
         controller.$subagents.dropFirst().map { $0.mapValues { $0.map(\.asShown) } }.removeDuplicates().sink { [weak self] _ in
@@ -976,6 +990,19 @@ final class SidebarListController: NSViewController {
             emptyStateStack.isHidden = false
         }
     }
+    @objc private func filesToggleClicked() { onToggleFiles?() }
+    private func styleFilesToggle() {
+        let p = palette, label = filesShown ? "Hide Files" : "Show Files"
+        filesToggle.contentTintColor = filesShown ? p.foreground : p.muted
+        filesToggle.restingBackgroundColor = filesShown ? p.selectedFill : .clear
+        filesToggle.hoverBackgroundColor = filesShown ? p.selectedFill : p.hoverFill
+        filesToggle.toolTip = label + " (⇧⌥⌘0)"
+        filesToggle.setAccessibilityLabel(label)
+    }
+    #if DEBUG
+    /// Tests: the Files toggle.
+    var debugFilesToggle: SidebarIconButton { filesToggle }
+    #endif
 
     /// Working rows' elapsed time, every second (the workspace clock).
     private func tickWorkingTimers() {
