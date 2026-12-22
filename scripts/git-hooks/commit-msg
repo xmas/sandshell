@@ -1,0 +1,32 @@
+#!/bin/sh
+# Every commit names the issue it's for: xmas-sandshell-abc, anywhere in the
+# message. git runs this once scripts/session-start.sh has pointed it here
+# (core.hooksPath). Without one: a line "No-Issue: why". Releases, merges,
+# reverts and fixups need neither.
+message=$(sed '/^# -* >8 -*$/,$d; /^#/d' "$1")
+first=$(printf '%s\n' "$message" | grep -m1 .)
+case "$first" in
+  "Release "[0-9]*|"Merge "*|"Revert "*|fixup!*|squash!*|amend!*|"") exit 0 ;;
+esac
+printf '%s\n' "$message" | grep -Eq '^No-Issue: *[^ ].{7,}' && exit 0
+
+ids=$(printf '%s\n' "$message" | grep -Eo 'xmas-sandshell-[a-z0-9]+(\.[0-9]+)*' | sort -u)
+if [ -z "$ids" ]; then
+  cat >&2 <<'END'
+This commit names no issue. Put its id in the message (xmas-sandshell-abc):
+  bd search "words"          find it
+  bd create --title=…        or make it, then bd update <id> --claim
+Work that needs none: a line "No-Issue: why".
+END
+  exit 1
+fi
+
+# One bd doesn't know is a typo. No bd, or bd busy: the message is taken at its word.
+command -v bd >/dev/null 2>&1 || exit 0
+for id in $ids; do
+  said=$( (bd show "$id" 2>&1 & bd=$!; (sleep 10; kill $bd 2>/dev/null) >/dev/null 2>&1 & timer=$!; wait $bd; kill $timer 2>/dev/null) )
+  case "$said" in
+    *"Issue $id not found"*) echo >&2 "There's no issue $id (bd search \"words\" finds it)."; exit 1 ;;
+  esac
+done
+exit 0

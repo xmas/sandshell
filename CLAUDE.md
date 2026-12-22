@@ -266,12 +266,25 @@ If the user says to go ahead without it, do — but once `bd` is back, file bead
 bd ready              # Find available work
 bd show <id>          # View issue details
 bd update <id> --claim  # Claim work
-bd close <id>         # Complete work
+bd close <id> --reason="how it was checked"
 ```
 
 ### Rules
 
 - Use `bd` for ALL task tracking — do NOT use TodoWrite, TaskCreate, or markdown TODO lists
+### How we track work here
+
+An issue goes `open` → `in_progress` → `to_check` → `closed`.
+
+- **Start:** find it (`bd search`) or file it, then `bd update <id> --claim`. A claim carries your chat's name, and `bd` keeps other sessions off it: see who has it (`bd show`) before you pick something up, and never `--force` a live session's. Claim only what you're working on now.
+- **Commit:** the message names the issue (`xmas-sandshell-abc`), or the commit is refused (`scripts/git-hooks/commit-msg`). A line `No-Issue: why` is for the rare change that has none; never `--no-verify`.
+- **Built, but someone has to look** (UI, a real device, a real sign-in): `bd update <id> --status to_check -a "" --append-notes "what to look at"`. Not `in_progress`, not closed. `bd list --status=to_check` is what to go through in a debug run.
+- **Close** only what's been checked, saying how: `bd close <id> --reason="how it was checked"` (`bd` refuses an empty or very short one). What's left over is its own issue.
+- **Stop halfway:** `bd update <id> --status open -a "" --append-notes "what's done, what's left"`.
+- **Forgotten claims:** `bd stale --days 3 --status in_progress`. If that session isn't open (`ListAgents`), its notes and commits say which way it goes: `to_check` or back to `open`, with `--force`. Not `bd reclaim`: a lease lasts 5 minutes, so it would take claims from sessions still working.
+
+`scripts/session-start.sh` sets this up as each Claude session starts.
+
 - Run `bd prime` for detailed command reference and session close protocol
 - Use `bd remember` for persistent knowledge — do NOT use MEMORY.md files
 

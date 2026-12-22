@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""This session's name for bd (BEADS_ACTOR): what the sidebar calls the chat, so
+a claim says which one has it, and bd keeps the others off it. The first real
+name sticks (.sandshell/bd-actors.json): bd lets only the same name close a claim,
+and a chat can be renamed. Outside Sandshell it prints nothing: bd's own default."""
+import json
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+NAMES = Path(os.environ.get("SANDSHELL_BD_ACTORS", ROOT / ".sandshell/bd-actors.json"))
+STATE = Path(os.environ.get("SANDSHELL_STATE", ROOT / ".sandshell/state.json"))
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def sidebar_name(session):
+    pending = [read(STATE)]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if str(item.get("id", "")).lower() == session.lower():
+                name = item.get("name") or ""
+                return (item.get("generatedName") or "") if name.startswith("New ") else name
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return ""
+
+
+def actor(session):
+    names = read(NAMES)
+    if names.get(session):
+        return names[session]
+    name = " ".join(sidebar_name(session).split())
+    if not name:
+        return f"Session {session[:8]}"
+    if name in names.values():
+        name += f" ({session[:4]})"
+    NAMES.parent.mkdir(parents=True, exist_ok=True)
+    partial = NAMES.with_suffix(f".{os.getpid()}")
+    partial.write_text(json.dumps({**names, session: name}, indent=1))
+    partial.replace(NAMES)
+    return name
+
+
+if __name__ == "__main__":
+    session = os.environ.get("SANDSHELL_SESSION")
+    if session:
+        print(actor(session))

@@ -4,6 +4,10 @@
       {
         "hooks": [
           {
+            "command": "sh \"$CLAUDE_PROJECT_DIR/scripts/session-start.sh\"",
+            "type": "command"
+          },
+          {
             "command": "bd prime --hook-json",
             "type": "command"
           }
