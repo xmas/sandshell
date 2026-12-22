@@ -236,6 +236,8 @@ struct AccountRail: View {
         let placeLine: String
         var needsYou = false
         var isWorking = false
+        /// Its sandbox is being made, rebuilt, started or stopped.
+        var isBuilding = false
         var id: AgentPlace { place }
 
         /// The first letter or digit of its name ("?" when there's none).
@@ -320,7 +322,13 @@ private struct AccountTile: View {
                         .offset(x: 4, y: 3)
                 }
                 .overlay(alignment: .topLeading) {
-                    if tile.needsYou || tile.isWorking {
+                    if tile.isBuilding {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .frame(width: 14, height: 14)
+                            .background(Color(nsColor: colors.rail), in: .circle)
+                            .offset(x: -2, y: -2)
+                    } else if tile.needsYou || tile.isWorking {
                         Circle().fill(Color(nsColor: tile.needsYou ? SidebarPalette.needsYou : .sessionWorking))
                             .frame(width: 10, height: 10)
                             .padding(2)
@@ -333,7 +341,8 @@ private struct AccountTile: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help("\(tile.title)\n\(tile.placeLine)")
-        .accessibilityLabel("\(tile.title), \(tile.placeLine)" + (tile.needsYou ? ", needs you" : tile.isWorking ? ", working" : ""))
+        .accessibilityLabel("\(tile.title), \(tile.placeLine)"
+                            + (tile.isBuilding ? ", building" : tile.needsYou ? ", needs you" : tile.isWorking ? ", working" : ""))
         .accessibilityAddTraits(isShown ? .isSelected : [])
         .accessibilityIdentifier(tile.place.isMac ? "sidebar-account-mac" : "sidebar-account-sandbox")
     }

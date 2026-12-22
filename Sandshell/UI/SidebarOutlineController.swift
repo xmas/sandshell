@@ -792,11 +792,14 @@ final class SidebarListController: NSViewController {
         accountHeader.show(section(shownPlace), tip: sectionTip(shownPlace), palette: palette)
         var rail = self.rail
         rail.shown = shownPlace
+        let sandboxBuilding = controller.containerPhases[controller.sandboxAgent]?.isBuilding == true
+            || controller.sandboxBusy.contains(controller.containerName(for: controller.sandboxAgent))
         rail.tiles = controller.places.map { place in
             let states = controller.sessions(in: place).map { SessionRowStatus.state(of: controller.runtime($0.id)) }
             let section = section(place)
             return .init(place: place, title: section.account.text, placeLine: section.placeLine,
-                         needsYou: states.contains(.needsYou), isWorking: states.contains(.working))
+                         needsYou: states.contains(.needsYou), isWorking: states.contains(.working),
+                         isBuilding: !place.isMac && sandboxBuilding)
         }
         // One account needs no rail: Add Account waits in the footer.
         let showsRail = rail.tiles.count > 1
