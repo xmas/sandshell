@@ -427,6 +427,15 @@ final class SidebarAccountHeader: SidebarMenuHeader {
         chevron.contentTintColor = palette.muted
         boxChip.isHidden = section.place.isMac
         macChip.isHidden = !section.place.isMac
+        // Blue or amber where it reads on the folder's color: amber on a brown sidebar doesn't.
+        let hue: NSColor = section.place.isMac ? .systemOrange : .systemBlue
+        let fill = palette.background.mixed(with: hue, 0.14)
+        var reads = false
+        NSAppearance(named: palette.isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
+            reads = hue.contrast(with: fill) >= 4.5
+        }
+        chip.tint = reads ? hue : palette.foreground
+        chip.restingColor = reads ? hue.withAlphaComponent(0.14) : palette.selectedFill
         chip.set(title: section.shortPlaceLine, tip: "")
         toolTip = [section.account.text + " · " + section.placeLine, tip].compactMap(\.self).joined(separator: "\n")
         setAccessibilityIdentifier(section.place.isMac ? "sidebar-mac" : "sidebar-sandbox")
@@ -437,15 +446,6 @@ final class SidebarAccountHeader: SidebarMenuHeader {
     override func layout() {
         let chip = self.chip
         chip.showsLabel = true
-        // Blue or amber where it reads on the folder's color: amber on a brown sidebar doesn't.
-        let hue: NSColor = section.place.isMac ? .systemOrange : .systemBlue
-        let fill = palette.background.mixed(with: hue, 0.14)
-        var reads = false
-        NSAppearance(named: palette.isDark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
-            reads = hue.contrast(with: fill) >= 4.5
-        }
-        chip.tint = reads ? hue : palette.foreground
-        chip.restingColor = reads ? hue.withAlphaComponent(0.14) : palette.selectedFill
         let room = bounds.width - SidebarMetrics.rowPadding - 6 - 4 - chevron.intrinsicContentSize.width - 6
         chip.showsLabel = ceil(nameLabel.intrinsicContentSize.width) + chip.naturalWidth <= room
         let width = ceil(chip.naturalWidth)
@@ -469,6 +469,7 @@ final class SidebarAccountHeader: SidebarMenuHeader {
     /// Tests: the chip's word as shown (nil: only its icon), and the name's color.
     var debugChipWord: String? { chip.showsLabel && !chip.isHidden ? chip.label.stringValue : nil }
     var debugNameColor: NSColor? { nameLabel.textColor }
+    var debugChipColors: (ink: NSColor, fill: NSColor) { (chip.tint, chip.restingColor) }
     #endif
 }
 
@@ -479,7 +480,6 @@ final class SidebarHeadingCellView: NSTableCellView {
     init(_ title: String, id: String, palette: SidebarPalette) {
         super.init(frame: .zero)
         label.stringValue = title
-    var debugChipColors: (ink: NSColor, fill: NSColor) { (chip.tint, chip.restingColor) }
         label.textColor = palette.muted
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)

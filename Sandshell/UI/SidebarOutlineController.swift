@@ -657,6 +657,11 @@ final class SidebarListController: NSViewController {
         symbolName: "sidebar.left", configuration: .role(.body), accessibilityDescription: "Hide Sidebar")
     /// The window hides the sidebar (its toggle in the band).
     var onToggleSidebar: (() -> Void)?
+    /// Beside it, show or hide Files, at the window's other side: brighter while it's shown.
+    private let filesToggle = SidebarIconButton(
+        symbolName: "sidebar.right", configuration: .role(.body), accessibilityDescription: "Show Files")
+    var onToggleFiles: (() -> Void)?
+    var filesShown = false { didSet { if filesShown != oldValue { styleFilesToggle() } } }
 
     /// Overlay shown in place of the (empty) list: the container's build
     /// status while one is coming up, else "No sessions yet"/"No matches".
@@ -815,15 +820,14 @@ final class SidebarListController: NSViewController {
         sidebarToggle.action = #selector(sidebarToggleClicked)
         sidebarToggle.toolTip = "Hide Sidebar (⌃⌘S)"
         sidebarToggle.setAccessibilityIdentifier("sidebar-hide")
+        filesToggle.translatesAutoresizingMaskIntoConstraints = false
+        filesToggle.target = self
+        filesToggle.action = #selector(filesToggleClicked)
+        filesToggle.setAccessibilityIdentifier("sidebar-files")
 
         // ── The search field — the sidebar's one search.
         searchField.translatesAutoresizingMaskIntoConstraints = false
         searchField.onChange = { [weak self] text in
-    /// Beside it, show or hide Files, at the window's other side: brighter while it's shown.
-    private let filesToggle = SidebarIconButton(
-        symbolName: "sidebar.right", configuration: .role(.body), accessibilityDescription: "Show Files")
-    var onToggleFiles: (() -> Void)?
-    var filesShown = false { didSet { if filesShown != oldValue { styleFilesToggle() } } }
             self?.searchQuery = text
             self?.reload()
         }
@@ -868,11 +872,16 @@ final class SidebarListController: NSViewController {
             railHost.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             railWidth,
 
-            // The traffic lights' band, with the sidebar's toggle at its end.
+            // The traffic lights' band, with the window's two toggles at its
+            // end, as its sides are: the sidebar's, then Files'.
             sidebarToggle.centerYAnchor.constraint(equalTo: container.topAnchor, constant: TrafficLightInsetWindow.lightsCenter),
             sidebarToggle.trailingAnchor.constraint(equalTo: filesToggle.leadingAnchor, constant: -4),
             sidebarToggle.widthAnchor.constraint(equalToConstant: 26),
             sidebarToggle.heightAnchor.constraint(equalToConstant: 26),
+            filesToggle.centerYAnchor.constraint(equalTo: sidebarToggle.centerYAnchor),
+            filesToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            filesToggle.widthAnchor.constraint(equalToConstant: 26),
+            filesToggle.heightAnchor.constraint(equalToConstant: 26),
             folderHeader.topAnchor.constraint(equalTo: container.topAnchor, constant: 42),
             folderHeader.leadingAnchor.constraint(equalTo: railHost.trailingAnchor, constant: SidebarMetrics.rowInset),
             folderHeader.trailingAnchor.constraint(lessThanOrEqualTo: newSessionButton.leadingAnchor, constant: -6),
@@ -926,6 +935,7 @@ final class SidebarListController: NSViewController {
         newSessionButton.layer?.cornerRadius = 8
         sidebarToggle.contentTintColor = p.muted
         sidebarToggle.hoverBackgroundColor = p.hoverFill
+        styleFilesToggle()
         footerBorder.layer?.backgroundColor = p.separator.cgColor
         for button in [terminalButton, debugButton, addAccountButton] { button.contentTintColor = p.muted }
         rail.colors = desk
@@ -981,16 +991,26 @@ final class SidebarListController: NSViewController {
         addAccountButton.isHidden = showsRail
         guard rail.tiles != self.rail.tiles || rail.shown != self.rail.shown || rail.colors != railHost.rootView.colors else { return }
         self.rail = rail
-        filesToggle.translatesAutoresizingMaskIntoConstraints = false
-        filesToggle.target = self
-        filesToggle.action = #selector(filesToggleClicked)
-        filesToggle.setAccessibilityIdentifier("sidebar-files")
         railHost.rootView = rail
     }
 
     private var window: MainWindowController? { view.window?.windowController as? MainWindowController }
 
     @objc private func sidebarToggleClicked() { onToggleSidebar?() }
+    @objc private func filesToggleClicked() { onToggleFiles?() }
+    private func styleFilesToggle() {
+        let p = palette, label = filesShown ? "Hide Files" : "Show Files"
+        filesToggle.contentTintColor = filesShown ? p.foreground : p.muted
+        filesToggle.restingBackgroundColor = filesShown ? p.selectedFill : .clear
+        filesToggle.hoverBackgroundColor = filesShown ? p.selectedFill : p.hoverFill
+        filesToggle.toolTip = label + " (⇧⌥⌘0)"
+        filesToggle.setAccessibilityLabel(label)
+    }
+    #if DEBUG
+    /// Tests: the Files toggle, and the folder's menu.
+    var debugFilesToggle: SidebarIconButton { filesToggle }
+    func debugWorkspaceMenu() -> NSMenu { workspaceMenu() }
+    #endif
     @objc private func addAccountClicked() { window?.addSection() }
     @objc private func statusDebugClicked() { openStatusDebugWindow() }
     @objc private func networkRequestsClicked() { NetworkRequestsWindowController.shared.show() }
@@ -1039,10 +1059,6 @@ final class SidebarListController: NSViewController {
         controller.$revision.dropFirst().sink { [weak self] _ in
             self?.reload()
         }.store(in: &cancellables)
-            filesToggle.centerYAnchor.constraint(equalTo: sidebarToggle.centerYAnchor),
-            filesToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            filesToggle.widthAnchor.constraint(equalToConstant: 26),
-            filesToggle.heightAnchor.constraint(equalToConstant: 26),
         // Reflect programmatic selection changes (e.g. ⌘⇧[/] cycling) in the
         // outline highlight without reloading.
         controller.$selection.sink { [weak self] sel in
@@ -1097,7 +1113,6 @@ final class SidebarListController: NSViewController {
             .sink { [weak self] _ in self?.reload() }
             .store(in: &cancellables)
         // Only when a row would change: a running subagent's or workflow's
-        styleFilesToggle()
         // transcripts are written all the time, and every poll would rebuild
         // the list. (One reload for a poll that changes both.)
         controller.$subagents.dropFirst().map { $0.mapValues { $0.map(\.asShown) } }.removeDuplicates().sink { [weak self] _ in
@@ -1159,19 +1174,6 @@ final class SidebarListController: NSViewController {
             emptyStateStack.isHidden = false
         }
     }
-    @objc private func filesToggleClicked() { onToggleFiles?() }
-    private func styleFilesToggle() {
-        let p = palette, label = filesShown ? "Hide Files" : "Show Files"
-        filesToggle.contentTintColor = filesShown ? p.foreground : p.muted
-        filesToggle.restingBackgroundColor = filesShown ? p.selectedFill : .clear
-        filesToggle.hoverBackgroundColor = filesShown ? p.selectedFill : p.hoverFill
-        filesToggle.toolTip = label + " (⇧⌥⌘0)"
-        filesToggle.setAccessibilityLabel(label)
-    }
-    #if DEBUG
-    /// Tests: the Files toggle.
-    var debugFilesToggle: SidebarIconButton { filesToggle }
-    #endif
 
     /// Working rows' elapsed time, every second (the workspace clock).
     private func tickWorkingTimers() {
