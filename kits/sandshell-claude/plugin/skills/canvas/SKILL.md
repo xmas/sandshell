@@ -23,22 +23,31 @@ Use a short kebab-case board name (`onboarding`, `pricing-page`). Make the
 folder and files with your ordinary file tools; the user opens the board with
 Open… under this chat in Sandshell's sidebar (say so when you make a new one).
 
-Before making a new board, look for the blank one the user may have opened
-beside you: a `board.json` with no pages whose `session` is
-`$SANDSHELL_SESSION`. Draw on that one, give it a fitting title, and keep its
-`session`.
+**One board per conversation.** Sandshell shows a board as one canvas beside
+the chat, with arrows from page to page; every new board is another canvas the
+user has to find. So keep adding pages to the board you already have — even for
+a new question — and make another board only when the user asks for one, or
+the work is about something else entirely (another app or product, not another
+screen of this one). Find yours first:
 
 ```sh
 grep -l "$SANDSHELL_SESSION" .sandshell/canvas/*/board.json
 ```
+
+If you have none, look for the blank one the user may have opened
+beside you: a `board.json` with no pages whose `session` is
+`$SANDSHELL_SESSION`. Draw on that one, give it a fitting title, and keep its
+`session`. When you make a board, give it a `session` of `$SANDSHELL_SESSION`
+too, so you can find it again.
 
 ## board.json
 
 A board has **pages**, one per question you're working on; a page has
 **designs**, the options that answer it (A, B, C…); a design has one screen,
 or several **screens** — its states or steps (A1, A2…). Sandshell shows one
-page at a time, each design a row, its screens left to right; the user
-has each page as a row under this chat in the sidebar, and can open several.
+page at a time, each design a row, its screens left to right. The board is
+one row under this chat in the sidebar and one canvas beside it; the user goes
+from page to page with the arrows at its top (⌥⌘[ ⌥⌘]).
 
 ```json
 {
@@ -98,7 +107,8 @@ has each page as a row under this chat in the sidebar, and can open several.
 
 A board is shared by the whole conversation, so it fills up with designs for
 different questions (a title bar, then a loading screen…). Give each its own
-page, so the user sees one question at a time:
+page on that board — not a board of its own — so the user sees one question
+at a time and steps between them with the page bar (‹ ›) at the canvas's top:
 
 - A new question: a new page, at the end. A later round on the same
   question: more designs on its page (the next letter), never a new page.

@@ -55,9 +55,21 @@ final class CanvasView: NSView {
     private(set) var stepIndex: Int? { didSet { updateCatchers() } }
     /// Letters typed toward a design's label ("1", then "10"), and when.
     private var typed = (text: "", at: Date.distantPast)
-    /// Opened on its own, not beside a chat (whose pages are its rows in the
-    /// sidebar): it has All Pages.
+    /// Opened on its own, not beside a chat.
     private(set) var isStandalone = true
+    /// Whether the board has pages to go between (the page bar, All Pages).
+    var hasPages: Bool { (board?.pages.count ?? 0) > 1 }
+
+    /// At the top while the board has more than one page: ‹ the page › — its
+    /// name a menu of them all, and All Pages.
+    private let pageBar = NSStackView()
+    private let pageMenuButton = NSButton(title: "", target: nil, action: nil)
+    private let previousPageButton = NSButton.symbol("chevron.left", label: "Previous Page (⌥⌘[)", pointSize: 13, tint: .labelColor,
+                                                     size: NSSize(width: 26, height: 24), target: nil, action: #selector(previousPage),
+                                                     id: "canvas-previous-page")
+    private let nextPageButton = NSButton.symbol("chevron.right", label: "Next Page (⌥⌘])", pointSize: 13, tint: .labelColor,
+                                                 size: NSSize(width: 26, height: 24), target: nil, action: #selector(nextPage),
+                                                 id: "canvas-next-page")
     /// The page asked for, until the board is read.
     private var wantedPage: String?
 
@@ -181,6 +193,7 @@ final class CanvasView: NSView {
             stepper.trailingAnchor.constraint(lessThanOrEqualTo: commentButton.leadingAnchor, constant: -12),
             stepLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
         ])
+        buildPageBar()
         restyleBars()
         NSLayoutConstraint.activate([
             commentButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
@@ -458,7 +471,7 @@ final class CanvasView: NSView {
 
     /// Every page as a card: a picture of each design's first screens.
     @objc func showAllPages() {
-        guard isStandalone, let board, !board.pages.isEmpty, !showsAllPages else { return }
+        guard hasPages, let board, !showsAllPages else { return }
         clearPage()
         showsAllPages = true
         layoutArtboards(board)
@@ -629,7 +642,7 @@ final class CanvasView: NSView {
 
     private func updateStepper() {
         let screens = pageScreens, page = pageID.flatMap { board?.page($0) }
-        let pages = board?.pages.count ?? 0, canGoUp = isStandalone && pages > 1
+        let pages = board?.pages.count ?? 0, canGoUp = hasPages
         if let i = stepIndex, !screens.indices.contains(i) { stepIndex = nil }
         let design = openDesign
         stepper.isHidden = (board?.artboards.isEmpty ?? true) || (design == nil && !showsAllPages && screens.count < 2 && !canGoUp)
@@ -647,8 +660,86 @@ final class CanvasView: NSView {
             stepLabel.stringValue = page.map(Self.openHint) ?? ""
         }
         showScreenButtons(design)
+        updatePageBar()
         restyleBars()
     }
+
+    // MARK: The page bar
+
+    private func buildPageBar() {
+        previousPageButton.target = self
+        nextPageButton.target = self
+        pageMenuButton.isBordered = false
+        pageMenuButton.target = self
+        pageMenuButton.action = #selector(pageMenuClicked(_:))
+        pageMenuButton.refusesFirstResponder = true
+        pageMenuButton.lineBreakMode = .byTruncatingTail
+        pageMenuButton.toolTip = "Go to another page"
+        pageMenuButton.setAccessibilityIdentifier("canvas-page")
+        pageMenuButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        pageBar.setViews([previousPageButton, pageMenuButton, nextPageButton], in: .leading)
+        pageBar.orientation = .horizontal
+        pageBar.spacing = 2
+        pageBar.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
+        pageBar.wantsLayer = true
+        pageBar.layer?.cornerRadius = 9
+        pageBar.layer?.borderWidth = 1
+        pageBar.translatesAutoresizingMaskIntoConstraints = false
+        pageBar.isHidden = true
+        addSubview(pageBar)
+        NSLayoutConstraint.activate([
+            pageBar.centerXAnchor.constraint(equalTo: centerXAnchor),
+            pageBar.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            pageBar.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+            pageMenuButton.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+        ])
+    }
+
+    /// "Proposal · 2 of 6", or "All 6 pages"; the arrows stop at the ends.
+    private func updatePageBar() {
+        guard let pages = board?.pages, pages.count > 1 else { pageBar.isHidden = true; return }
+        pageBar.isHidden = false
+        let index = pageID.flatMap { id in pages.firstIndex { $0.id == id } }
+        let title = showsAllPages ? "All \(pages.count) pages"
+            : index.map { "\(pages[$0].title)  ·  \($0 + 1) of \(pages.count)" } ?? "\(pages.count) pages"
+        let text = NSMutableAttributedString(string: title + " ", attributes: [
+            .font: NSFont.role(.meta, weight: .semibold), .foregroundColor: NSColor.labelColor])
+        if let chevron = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold)) {
+            let attachment = NSTextAttachment()
+            attachment.image = chevron
+            text.append(NSAttributedString(attachment: attachment))
+        }
+        pageMenuButton.attributedTitle = text
+        pageMenuButton.setAccessibilityLabel(title)
+        previousPageButton.isEnabled = showsAllPages || (index ?? 0) > 0
+        nextPageButton.isEnabled = showsAllPages || (index ?? pages.count) < pages.count - 1
+    }
+
+    @objc private func previousPage() { stepPage(by: -1) }
+    @objc private func nextPage() { stepPage(by: 1) }
+
+    /// The board's pages, the shown one checked, then All Pages.
+    @objc private func pageMenuClicked(_ sender: NSButton) {
+        guard let board else { return }
+        let menu = NSMenu()
+        for page in board.pages {
+            let item = NSMenuItem("\(page.title)   \(Self.count(page))") { [weak self] in self?.showPage(page.id) }
+            item.state = !showsAllPages && page.id == pageID ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let all = NSMenuItem("All Pages") { [weak self] in self?.showAllPages() }
+        all.state = showsAllPages ? .on : .off
+        menu.addItem(all)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 4 : -4), in: sender)
+    }
+
+    #if DEBUG
+    /// The page bar's text (nil while it's hidden), and whether its arrows go (tests).
+    var debugPageBar: String? { pageBar.isHidden ? nil : pageMenuButton.accessibilityLabel() }
+    var debugPageArrows: (previous: Bool, next: Bool) { (previousPageButton.isEnabled, nextPageButton.isEnabled) }
+    #endif
 
     /// "Click one, or type A to J"
     static func openHint(_ page: CanvasBoard.Page) -> String {
@@ -701,7 +792,7 @@ final class CanvasView: NSView {
     /// buttons white on it.
     private func restyleBars() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            for bar in [stepper, notesBar] {
+            for bar in [stepper, notesBar, pageBar] {
                 bar.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
                 bar.layer?.borderColor = NSColor.separatorColor.cgColor
             }
@@ -856,7 +947,7 @@ final class CanvasView: NSView {
         case ([.command, .option], "["): stepPage(by: -1); return true
         default: break
         }
-        if flags == .command, event.specialKey == .upArrow, stepIndex != nil || (isStandalone && (board?.pages.count ?? 0) > 1) { goBack(); return true }
+        if flags == .command, event.specialKey == .upArrow, stepIndex != nil || hasPages { goBack(); return true }
         return super.performKeyEquivalent(with: event)
     }
 

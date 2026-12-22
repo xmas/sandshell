@@ -563,17 +563,22 @@ struct CanvasPagesTests {
         #expect(items.filter { $0.state == .on }.map(\.title) == ["A2 · GitHub"])
     }
 
-    @Test func besideAChatItOpensOnItsPageAndHasNoAllPages() throws {
+    /// Beside a chat a board is one canvas: the page bar goes page to page, and All Pages is there too.
+    @Test func besideAChatItOpensOnItsPageAndGoesPageToPage() throws {
         let (canvas, window, folder) = try canvas()
         defer { close(canvas, window, folder) }
         canvas.show(nil)
         canvas.show(folder, page: "connections", standalone: false)
         #expect(canvas.pageID == "connections")
-        #expect(canvas.debugBack == nil)
+        #expect(canvas.debugPageBar?.hasPrefix("Connections") == true && canvas.debugPageBar?.hasSuffix("2 of 2") == true)
+        #expect(canvas.debugPageArrows == (true, false), "the last page: only back")
+        canvas.stepPage(by: -1)
+        #expect(canvas.pageID == "people")
+        #expect(canvas.debugPageBar?.hasSuffix("1 of 2") == true && canvas.debugPageArrows == (false, true))
         canvas.showAllPages()
-        #expect(!canvas.showsAllPages, "its other pages are rows under the chat")
-        canvas.show(folder, page: "people", standalone: false)
-        #expect(canvas.pageID == "people", "the same board, another of its canvases")
+        #expect(canvas.showsAllPages && canvas.debugPageBar == "All 2 pages")
+        canvas.show(folder, page: "connections", standalone: false)
+        #expect(canvas.pageID == "connections", "a link to another page: the same canvas goes there")
     }
 
     @Test func allPagesShowsACardEachAndOneOpensItsPage() throws {

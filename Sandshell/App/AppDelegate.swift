@@ -1266,8 +1266,7 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(showAllCanvasPages(_:)):
             guard let canvas = CanvasView.target(in: NSApp.keyWindow) else { return false }
             item.state = canvas.showsAllPages ? .on : .off
-            // (Beside a chat, its canvases are the chat's rows in the sidebar.)
-            return canvas.isStandalone && (canvas.board?.pages.count ?? 0) > 1
+            return canvas.hasPages
         case #selector(openRemoteControl(_:)):
             return RemoteHub.shared.localURL != nil
         case #selector(showRemoteDevices(_:)):

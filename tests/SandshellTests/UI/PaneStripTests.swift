@@ -407,6 +407,23 @@ final class CanvasLinkTests {
         #expect(shown == ["one", "two"], "back: both again")
     }
 
+    /// Another page of a board that's open: the same canvas goes there, no column added.
+    @Test func aBoardIsOneCanvasPageToPage() throws {
+        defer { done() }
+        let folder = CanvasBoard.boardsFolder(root: root).appending(path: "pages", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let page = { (id: String) in #"{"id":"\#(id)","title":"\#(id)","designs":[{"id":"\#(id)-a","title":"A","file":"a.html","width":390,"height":844}]}"# }
+        try Data(#"{"title":"Pages","pages":[\#(page("one")),\#(page("two"))]}"#.utf8).write(to: folder.appending(path: CanvasBoard.fileName))
+        #expect(controller.adoptBoard(folder, for: chat.id))
+        controller.selection = .session(chat.id)
+        #expect(shown == ["pages"])
+        let session = try #require(controller.session(id: chat.id))
+        #expect(controller.canvasList(of: session).map(\.title) == ["Pages"], "one row for the board")
+        controller.openCanvas(CanvasRef(board: ".sandshell/canvas/pages", page: "two"), in: chat.id, alone: false)
+        #expect(shown == ["pages"] && tree.panes.count == 2, "the same canvas, on its other page")
+        #expect(controller.shownCanvases(of: chat.id) == [CanvasRef(board: ".sandshell/canvas/pages", page: "two")])
+    }
+
     @Test func choosingAChatFromACanvasKeepsTheChatsPlace() throws {
         defer { done() }
         #expect(controller.adoptBoard(try Self.board("one", in: root), for: chat.id))

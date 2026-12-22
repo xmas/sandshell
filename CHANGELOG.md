@@ -8,6 +8,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 - **Keep what you installed when a sandbox is rebuilt.** Before any rebuild Sandshell asks about, it looks for what was installed in the sandbox and offers Keep as Kit & Rebuild, so the new one installs it again.
 - **Sandboxes ask before reaching a new host, and you see it.** A request for a host no rule allows used to fail quietly, and agents gave up. Now the chat in that sandbox shows a card (Allow, Allow Everywhere, Don’t Allow), the sidebar and the menu bar count what’s waiting in every sandbox, a notification comes while Sandshell is in the background, and Window ▸ Network Requests (⌥⌘K) lists them all. Block Everywhere stops a host such as a telemetry service in every sandbox at once.
 - **Agents ask for the browser above their chat**, not only in the browser beside it: the question was easy to miss, and agents gave up.
+- **One canvas per board.** A board with several pages was a row and a pane for each page; now it’s one row and one canvas, with arrows and a menu at its top to go from page to page (or All Pages). Agents keep a chat’s designs on one board, starting another only when you ask or the subject changes entirely.
 - **A canvas opened from a link fits what it names**, instead of a speck in the middle.
 - **Your Claude account by name.** The sidebar shows the email your sandboxes are signed in as, not "Claude · sbx's sign-in".
 - **Pictures open large.** Click a picture in a chat to see it as big as the window; Esc or ✕ closes it.

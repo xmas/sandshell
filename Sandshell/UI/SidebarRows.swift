@@ -1001,7 +1001,8 @@ struct SidebarApp: Equatable {
     init(_ canvas: CanvasSummary, tint: NSColor?, isOpen: Bool, user: String?, position: CGRect?) {
         self.init(kind: .canvas, title: canvas.title)
         let chosen = canvas.chosen.map { ", chose \($0)" } ?? "", when = canvas.updated.map { ", changed \(Format.ago($0))" } ?? ""
-        detail = "\(canvas.options) option\(canvas.options == 1 ? "" : "s")\(chosen)\(when)"
+        let count = canvas.pages > 1 ? "\(canvas.pages) pages" : "\(canvas.options) option\(canvas.options == 1 ? "" : "s")"
+        detail = "\(count)\(chosen)\(when)"
         (self.tint, self.isOpen, self.user, self.position) = (tint, isOpen, user, position)
     }
 

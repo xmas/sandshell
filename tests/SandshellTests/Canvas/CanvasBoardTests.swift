@@ -146,6 +146,23 @@ struct CanvasBoardTests {
         #expect(CanvasSummary.chosen(in: "Recommended: A") == nil)
     }
 
+    @Test func aBoardIsOneCanvasHoweverManyPagesItHas() throws {
+        let board = try parse("""
+            {"title": "Settings: app vs. folder", "pages": [
+              {"id": "today", "title": "Where settings live today", "designs": [{"title": "Today", "file": "t.html"}]},
+              {"id": "proposal", "title": "Proposal", "note": "Chosen: A", "designs": [{"title": "A", "file": "a.html"}, {"title": "B", "file": "b.html"}]}]}
+            """)
+        let single = try parse("""
+            {"title": "Onboarding", "pages": [{"id": "home", "title": "Home", "designs": [{"title": "One", "file": "o.html"}]}]}
+            """)
+        let pages = CanvasSummary.list(of: board, at: ".sandshell/canvas/settings") + CanvasSummary.list(of: single, at: ".sandshell/canvas/onboarding")
+        let boards = CanvasSummary.boards(pages)
+        #expect(boards.map(\.ref) == [CanvasRef(board: ".sandshell/canvas/settings"), CanvasRef(board: ".sandshell/canvas/onboarding")])
+        #expect(boards.map(\.title) == ["Settings: app vs. folder", "Home"], "several pages: the board's title; one: its page's")
+        #expect(boards.map(\.detail) == ["2 pages", "1 option"])
+        #expect(boards[0].ref.matches(CanvasRef(board: ".sandshell/canvas/settings", page: "proposal")), "open on any of its pages, it's open")
+    }
+
     @Test func anIdNamesAScreenADesignOrAPage() throws {
         let board = try parse("""
             {"pages": [{"id": "p", "title": "P", "designs": [

@@ -614,9 +614,10 @@ struct CanvasNote: Equatable, Sendable {
     }
 }
 
-/// A canvas as the sidebar lists it under its chat: one page of a board.
+/// A canvas as the sidebar lists it under its chat: a board, or (as a board
+/// reads it) one of its pages.
 struct CanvasSummary: Equatable, Sendable, Identifiable {
-    /// Which one (its page is always named).
+    /// Which one: a page's names its page, a board's doesn't.
     let ref: CanvasRef
     let title: String
     /// How many options are on it.
@@ -625,21 +626,50 @@ struct CanvasSummary: Equatable, Sendable, Identifiable {
     let chosen: String?
     /// When one of its files last changed.
     let updated: Date?
+    /// How many pages it has: a board's, one canvas that goes page to page.
+    var pages: Int = 1
+    /// Its board's title.
+    var boardTitle: String? = nil
 
     var id: CanvasRef { ref }
 
     func titled(_ title: String) -> CanvasSummary {
-        CanvasSummary(ref: ref, title: title, options: options, chosen: chosen, updated: updated)
+        CanvasSummary(ref: ref, title: title, options: options, chosen: chosen, updated: updated, pages: pages, boardTitle: boardTitle)
     }
 
-    /// The quiet text after its name: what was chosen, else how many options.
-    var detail: String { chosen.map { "Chose \($0)" } ?? "\(options) option\(options == 1 ? "" : "s")" }
+    /// The quiet text after its name: how many pages, else what was chosen, else how many options.
+    var detail: String {
+        if pages > 1 { return "\(pages) pages" }
+        return chosen.map { "Chose \($0)" } ?? "\(options) option\(options == 1 ? "" : "s")"
+    }
 
-    /// A board's canvases, in its order, but for pages with nothing on them.
+    /// A board's pages, in its order, but for pages with nothing on them.
     static func list(of board: CanvasBoard, at path: String) -> [CanvasSummary] {
         board.pages.filter { !$0.screens.isEmpty }.map { page in
             CanvasSummary(ref: CanvasRef(board: path, page: page.id), title: page.title, options: page.designs.count,
-                          chosen: page.note.flatMap(chosen(in:)), updated: board.dates(of: page).updated)
+                          chosen: page.note.flatMap(chosen(in:)), updated: board.dates(of: page).updated, boardTitle: board.title)
+        }
+    }
+
+    /// Pages as canvases: one per board, in the order their boards come. A
+    /// board of one page is that page by name; of several, the board's title
+    /// (else its first page's), when any of them changed, and how many there are.
+    static func boards(_ pages: [CanvasSummary]) -> [CanvasSummary] {
+        var order: [String] = [], byBoard: [String: [CanvasSummary]] = [:]
+        for page in pages {
+            if byBoard[page.ref.board] == nil { order.append(page.ref.board) }
+            byBoard[page.ref.board, default: []].append(page)
+        }
+        return order.compactMap { board in
+            guard let pages = byBoard[board], let first = pages.first else { return nil }
+            let ref = CanvasRef(board: board)
+            guard pages.count > 1 else {
+                return CanvasSummary(ref: ref, title: first.title, options: first.options, chosen: first.chosen,
+                                     updated: first.updated, boardTitle: first.boardTitle)
+            }
+            let title = first.boardTitle.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 } ?? first.title
+            return CanvasSummary(ref: ref, title: title, options: pages.reduce(0) { $0 + $1.options }, chosen: nil,
+                                 updated: pages.compactMap(\.updated).max(), pages: pages.count, boardTitle: first.boardTitle)
         }
     }
 

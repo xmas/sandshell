@@ -2793,11 +2793,13 @@ extension WorkspaceController {
     // MARK: A chat's canvases
 
     /// The canvases to show beside a chat now (none while they're put away),
-    /// but for boards that are gone.
+    /// but for boards that are gone; a board once (it goes page to page).
     func shownCanvases(of id: UUID) -> [CanvasRef] {
         guard let session = session(id: id), !session.boardHidden else { return [] }
+        var boards = Set<String>()
         return session.openCanvases.filter { ref in
-            if let browser = ref.browser { browsers[id]?.contains { $0.id == browser } == true } else { boardFolder(ref.board) != nil }
+            if let browser = ref.browser { browsers[id]?.contains { $0.id == browser } == true }
+            else { boardFolder(ref.board) != nil && boards.insert(ref.board).inserted }
         }
     }
 
@@ -2831,14 +2833,14 @@ extension WorkspaceController {
         if let there = open.last(where: { $0.browser != nil }) { replaceCanvas(there, with: ref, in: id) } else { openCanvas(ref, in: id, alone: false) }
     }
 
-    /// The canvases listed under a chat: its boards' pages, the last changed
-    /// first, then any not its own it has open, and a board with nothing on
-    /// it yet while that's open.
+    /// The canvases listed under a chat: its boards, each one canvas however
+    /// many pages it has, the last changed first, then any not its own it has
+    /// open, and a board with nothing on it yet while that's open.
     func canvasList(of session: Session) -> [CanvasSummary] {
-        let own = session.boards.flatMap { canvases[$0] ?? [] }
-        let guests = session.openCanvases.filter { !session.boards.contains($0.board) }.compactMap { ref in
-            canvases[ref.board]?.first { $0.ref.matches(ref) }
-        }
+        let own = CanvasSummary.boards(session.boards.flatMap { canvases[$0] ?? [] })
+        let visiting = session.openCanvases.filter { $0.browser == nil && !session.boards.contains($0.board) }.map(\.board)
+        let guests = CanvasSummary.boards(visiting.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+            .flatMap { canvases[$0] ?? [] })
         let blank = session.openCanvases.filter { canvases[$0.board]?.isEmpty == true }.map {
             CanvasSummary(ref: $0, title: "Canvas", options: 0, chosen: nil, updated: nil)
         }
@@ -2859,10 +2861,17 @@ extension WorkspaceController {
 
     /// Show a canvas beside a chat: after the ones open, or (`alone`) instead
     /// of them.
+    /// A board already open goes to the page asked for, in its place: a board
+    /// is one canvas, however many pages it has.
     func openCanvas(_ ref: CanvasRef, in id: UUID, alone: Bool) {
         changeCanvases(of: id) { session in
-            let open = session.boardHidden || alone ? [] : session.openCanvases
-            session.openCanvases = open.contains { $0.matches(ref) } ? open : open + [ref]
+            var open = session.boardHidden || alone ? [] : session.openCanvases
+            if ref.browser == nil, let i = open.firstIndex(where: { $0.browser == nil && $0.board == ref.board }) {
+                if ref.page != nil { open[i] = ref }
+            } else if !open.contains(where: { $0.matches(ref) }) {
+                open.append(ref)
+            }
+            session.openCanvases = open
             session.boardHidden = false
         }
     }
