@@ -11,6 +11,13 @@ MCP to the gateway itself, through the sandbox's proxy.
   scripts/xcode-sandbox.py test                 build, then every test, in batches
   scripts/xcode-sandbox.py test FooTests ...    build, then these suites or tests
   scripts/xcode-sandbox.py log [warning]        the last build's issues
+  scripts/xcode-sandbox.py status               who has Xcode, and the debug app
+  scripts/xcode-sandbox.py run "what for"       build and open the debug app (only
+                                                when the user asked); it's yours
+                                                until `stop`, or for 30 minutes
+                                                (--wait: wait for its turn;
+                                                --take: the user said to take it)
+  scripts/xcode-sandbox.py stop                 close it and let it go
   scripts/xcode-sandbox.py release 1.2.3        start a release on the Mac (Publish
                                                 scheme); it asks there first
   scripts/xcode-sandbox.py tools                what Xcode offers
@@ -22,12 +29,21 @@ after one can too, so results come from the build log and a run's own summary.
 The gateway ends a call at about a minute while Xcode carries on, so a test run
 longer than that reads as no result: run fewer suites.
 
+Several sessions share the checkout and the one Xcode, so they take turns:
+anything that builds, tests, launches or switches schemes waits for the one
+before it (a lock this sandbox's sessions share). The debug app has one owner at
+a time, written where every session on the folder sees it; editing, building and
+testing go on meanwhile. A build has everyone's edits in it, finished or not.
+
 It drives the user's real Xcode, which must have Sandshell.xcodeproj open. A
 new source file needs `xcodegen generate` on the Mac first.
 """
+import fcntl
 import json
+import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -37,6 +53,160 @@ PROJECT = "Sandshell.xcodeproj"
 TARGET = "SandshellTests"
 SESSION_FILE = Path("/tmp/sandshell-xcode-session")
 TIMEOUT = 570
+
+ROOT = Path(__file__).resolve().parent.parent
+LOCK_FILE = Path(os.environ.get("SANDSHELL_XCODE_LOCK", "/tmp/sandshell-xcode.lock"))
+DEBUG_RUN = Path(os.environ.get("SANDSHELL_DEBUG_RUN", ROOT / ".sandshell/xcode/debug-run.json"))
+DEBUG_RUN_MINUTES = 30
+QUEUE_MINUTES = 30
+# Reading Xcode disturbs nobody; every other tool waits its turn.
+READ_ONLY = re.compile(r"Get|XcodeList|DocumentationSearch$|LocalizationStatus$|StringCatalogRead")
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def clock(seconds):
+    return time.strftime("%H:%M", time.localtime(seconds))
+
+
+def me():
+    """This session: its id, and its name in Sandshell's sidebar."""
+    session = os.environ.get("SANDSHELL_SESSION") or os.environ.get("CLAUDE_CODE_SESSION_ID") or f"pid {os.getppid()}"
+    return {"session": session, "name": session_name(session)}
+
+
+def session_name(session):
+    try:
+        pending = [json.loads((ROOT / ".sandshell/state.json").read_text())]
+    except (OSError, ValueError):
+        return session[:8]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if str(item.get("id", "")).lower() == session.lower():
+                name = item.get("name") or ""
+                # Until it's renamed, the sidebar shows what the chat's about.
+                return (item.get("generatedName") if name.startswith("New ") else name) or name or session[:8]
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return session[:8]
+
+
+class Turn:
+    """Xcode, for one session's command at a time. The system lets go of the
+    lock when the process ends, however it ends."""
+
+    def __init__(self, doing):
+        self.doing = doing
+
+    def __enter__(self):
+        self.file = open(LOCK_FILE, "a+")
+        started, told = time.time(), None
+        while True:
+            try:
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                holder = Turn.holder() or "another session"
+                if holder != told:
+                    say(f"Waiting for Xcode: {holder}")
+                    told = holder
+                if time.time() - started > QUEUE_MINUTES * 60:
+                    sys.exit(f"Still waiting after {QUEUE_MINUTES} minutes: {holder}")
+                time.sleep(0.5)
+        if told:
+            say(f"Xcode is free (waited {time.time() - started:.0f} s)")
+        self.file.truncate(0)
+        self.file.write(f"{me()['name']}: {self.doing} (since {clock(time.time())})")
+        self.file.flush()
+        return self
+
+    def __exit__(self, *_):
+        self.file.truncate(0)
+        self.file.close()
+
+    @staticmethod
+    def holder():
+        try:
+            return LOCK_FILE.read_text().strip()
+        except OSError:
+            return ""
+
+
+def debug_run():
+    """Whose the debug app is, or None: let go of, or past its time."""
+    try:
+        run = json.loads(DEBUG_RUN.read_text())
+        return run if run["until"] > time.time() else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def describe(run):
+    return f"{run['name']} has the debug app until {clock(run['until'])}: {run['why']} (built {clock(run['since'])})"
+
+
+def others_run():
+    run = debug_run()
+    return run if run and run["session"] != me()["session"] else None
+
+
+def run_app(ws, why, wait=False, take=False):
+    """Open the debug app as this session's; not over another's."""
+    started, told = time.time(), False
+    while True:
+        with Turn("opening the debug app"):
+            other = None if take else others_run()
+            if not other:
+                call("StopProject", {"workspaceIdentifier": ws})  # RunProject alone can leave the last copy open
+                since = time.time()
+                DEBUG_RUN.parent.mkdir(parents=True, exist_ok=True)
+                DEBUG_RUN.write_text(json.dumps({**me(), "why": why, "since": since, "until": since + DEBUG_RUN_MINUTES * 60}))
+                answer = call("RunProject", {"workspaceIdentifier": ws, "attachDebugger": True})
+                if "launched successfully" in answer:
+                    say(f"The debug app is open, yours until {clock(since + DEBUG_RUN_MINUTES * 60)}. `stop` when done.")
+                    return True
+                if not answer.strip():  # the gateway's minute ended first
+                    if issues(ws, wait=True):
+                        say("Built, with no word on whether it opened (GetConsoleOutput says). It's yours until you `stop`.")
+                        return True
+                DEBUG_RUN.unlink(missing_ok=True)
+                say(f"The debug app didn't open: {answer[:1500]}")
+                return False
+        if not wait or time.time() - started > QUEUE_MINUTES * 60:
+            say(describe(other))
+            say("Edits made before it was built are in it: look at that one, or ask its session (SendMessage) to "
+                "`stop`. `run --wait` waits; `run --take` only if the user says so.")
+            return False
+        if not told:
+            say(f"Waiting: {describe(other)}")
+            told = True
+        time.sleep(5)
+
+
+def stop_app(ws, take=False):
+    with Turn("closing the debug app"):
+        other = None if take else others_run()
+        if other:
+            say(f"Not stopped. {describe(other)}")
+            return False
+        say(call("StopProject", {"workspaceIdentifier": ws}))
+        DEBUG_RUN.unlink(missing_ok=True)
+        return True
+
+
+def status():
+    with open(LOCK_FILE, "a+") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            say("Xcode: free")
+        except BlockingIOError:
+            say(f"Xcode: {Turn.holder() or 'busy'}")
+    run = debug_run()
+    say(f"Debug app: {describe(run)}" if run else "Debug app: nobody's")
 
 
 def post(body, session=None, timeout=TIMEOUT):
@@ -105,23 +275,49 @@ def workspace():
     sys.exit(f"Xcode doesn't have {PROJECT} open.")
 
 
-def issues(ws, severity="error"):
+def issues(ws, severity="error", wait=False):
     """Print the build log's issues, once each; whether the build succeeded."""
     log = json.loads(call("GetBuildLog", {"workspaceIdentifier": ws, "severity": severity}))
-    seen = set()
+    for _ in range(300):  # the gateway can end the call before the build does
+        if not wait or not log.get("buildIsRunning"):
+            break
+        time.sleep(2)
+        log = json.loads(call("GetBuildLog", {"workspaceIdentifier": ws, "severity": severity}))
+    seen, recent = set(), {}
     for entry in log.get("buildLogEntries", []):
         for issue in entry.get("emittedIssues", []):
             key = (issue.get("path"), issue.get("line"), issue.get("message"))
             if key not in seen:
                 seen.add(key)
-                print(f"  {Path(issue.get('path') or '?').name}:{issue.get('line')}: {issue.get('message')}")
+                path = Path(issue.get("path") or "?")
+                print(f"  {path.name}:{issue.get('line')}: {issue.get('message')}")
+                if severity == "error" and path.exists() and time.time() - path.stat().st_mtime < 300:
+                    recent[path.name] = int(time.time() - path.stat().st_mtime)
+    if recent:
+        print("Changed in the last 5 minutes (not by you? another session is mid-edit: try again shortly): "
+              + ", ".join(f"{name} {age} s ago" for name, age in recent.items()))
     print(log.get("buildResult"))
     return "succeeded" in (log.get("buildResult") or "") and not log.get("buildIsRunning")
 
 
 def build(ws):
     call("BuildProject", {"workspaceIdentifier": ws, "buildForTesting": True})
-    return issues(ws)
+    return issues(ws, wait=True)
+
+
+def run_tests(tool, arguments):
+    """A test run's answer, once the one going on (the user's own, or one the
+    gateway's minute ended early) is over."""
+    told = False
+    for _ in range(120):
+        answer = call(tool, arguments)
+        if "already running" not in answer:
+            return answer
+        if not told:
+            say("Waiting for the tests Xcode is running now")
+            told = True
+        time.sleep(5)
+    return answer
 
 
 def test(ws, names):
@@ -133,7 +329,7 @@ def test(ws, names):
     run = {}
     for _ in range(2):  # the first run after a build can answer with nothing
         try:
-            run = json.loads(call(tool, arguments) or "{}")
+            run = json.loads(run_tests(tool, arguments) or "{}")
         except ValueError:
             run = {}
         if run.get("summary"):
@@ -202,7 +398,7 @@ def test_all(ws):
         run = {}
         for _ in range(12):
             arguments = {"workspaceIdentifier": ws, "tests": [{"targetName": TARGET, "testIdentifier": n} for n in batch]}
-            answer = call("RunSomeTests", arguments)
+            answer = run_tests("RunSomeTests", arguments)
             try:
                 run = json.loads(answer or "{}")
             except ValueError:
@@ -233,17 +429,42 @@ def main():
         for tool in rpc("tools/list", {})[-1]["result"]["tools"]:
             print(tool["name"])
     elif command == "call":
-        print(call(sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}))
+        tool, arguments = sys.argv[2], json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+        if tool == "RunProject":
+            return 0 if run_app(workspace(), "a debug run") else 1
+        if tool == "StopProject":
+            return 0 if stop_app(workspace()) else 1
+        if READ_ONLY.match(tool):
+            print(call(tool, arguments))
+        else:
+            with Turn(tool):
+                print(call(tool, arguments))
+    elif command == "status":
+        status()
+    elif command in ("run", "stop"):
+        flags = {a for a in sys.argv[2:] if a.startswith("--")}
+        if flags - {"--wait", "--take"}:
+            sys.exit(f"Unknown: {' '.join(sorted(flags - {'--wait', '--take'}))}")
+        if command == "stop":
+            return 0 if stop_app(workspace(), "--take" in flags) else 1
+        why = " ".join(a for a in sys.argv[2:] if not a.startswith("--"))
+        if not why:
+            sys.exit('Say what it\'s for: run "checking the rebuild question"')
+        return 0 if run_app(workspace(), why, "--wait" in flags, "--take" in flags) else 1
     elif command == "log":
         issues(workspace(), sys.argv[2] if len(sys.argv) > 2 else "error")
     elif command == "build":
-        return 0 if build(workspace()) else 1
+        with Turn("building"):
+            return 0 if build(workspace()) else 1
     elif command == "release":
-        release(workspace(), sys.argv[2] if len(sys.argv) > 2 else "")
+        # (A build while Xcode is on the Publish scheme would be a release's.)
+        with Turn("starting a release"):
+            release(workspace(), sys.argv[2] if len(sys.argv) > 2 else "")
     elif command == "test":
         ws = workspace()
         names = sys.argv[2:]
-        return 0 if build(ws) and (test(ws, names) if names else test_all(ws)) else 1
+        with Turn(f"testing {', '.join(names[:3])}{'…' if len(names) > 3 else ''}" if names else "running every test"):
+            return 0 if build(ws) and (test(ws, names) if names else test_all(ws)) else 1
     else:
         print(__doc__)
     return 0

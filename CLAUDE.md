@@ -30,7 +30,7 @@ First build resolves the `libghostty-spm` SwiftPM package and downloads the xcfr
 
 ### Debug runs: their own world
 
-A debug run never competes with the Sandshell you work in (the installed app, `com.xmas.sandshell`). Only ever one is open, and it's run through Xcode: the user presses ⌘R, or, only when they ask for a run, an agent calls `StopProject` first (`RunProject` alone left the previous copy open), then `RunProject` with `"attachDebugger": true` (`scripts/xcode-sandbox.py call …`; the `Sandshell` scheme, never `Publish`). Otherwise build and test, and say it's ready to run.
+A debug run never competes with the Sandshell you work in (the installed app, `com.xmas.sandshell`). Only ever one is open, and it's run through Xcode: the user presses ⌘R, or, only when they ask for a run, an agent runs `scripts/xcode-sandbox.py run "what for"` (it closes the last copy and opens this one with the debugger, on the `Sandshell` scheme, never `Publish`). Otherwise build and test, and say it's ready to run.
 
 - The Debug configuration's bundle id is `com.xmas.sandshell.debug`: its own settings, saved windows, keychain and notifications, so it runs beside the installed app. It's called "Sandshell - Debug" in the menu bar, Dock and ⌘⇥ (`SANDSHELL_APP_NAME`).
 - The scheme passes `-SandshellDebugProfile YES` (`DebugProfile`, `Diagnostics/AutomatedRun.swift`): each workspace keeps its state in `.sandshell/debug/` (its own session list; its config seeded from the real one) and its sandboxes are `<name>-debug` — its own agents, not your sessions'.
@@ -58,6 +58,18 @@ scripts/xcode-sandbox.py test                    # build, then every test
 scripts/xcode-sandbox.py test AgentQuestionTests # build, then these suites
 scripts/xcode-sandbox.py build                   # scripts/xcode-sandbox.py log warning for warnings
 ```
+
+**Several sessions work in this checkout at once, with one Xcode.** `xcode-sandbox.py` has them take turns: a build, test, launch or release waits for the one before it (it says whose), so don't work around a wait or drive Xcode any other way. The debug app has one owner at a time; everyone goes on editing, building and testing meanwhile.
+
+```bash
+scripts/xcode-sandbox.py status          # who has Xcode, and the debug app
+scripts/xcode-sandbox.py run "what for"  # only when the user asks: yours for 30 minutes (--wait for its turn)
+scripts/xcode-sandbox.py stop            # when you're done looking
+```
+
+- Refused a run? The one open has every edit made before it was built, yours too: look at that one, or ask its session to `stop` (`SendMessage`). `--take` only if the user says so.
+- A build has everyone's unfinished edits in it. An error in a file you didn't touch is another session mid-edit: wait a little and build again, never fix or revert it. Keep your own edits building: make a change that spans files in one go.
+- Commit your own hunks as soon as they pass, and only those.
 
 It drives the user's real Xcode. A new source file needs `xcodegen generate` on the Mac first; self-tests and UI tests need the Mac.
 

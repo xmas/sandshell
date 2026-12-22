@@ -58,7 +58,9 @@ scripts/xcode-sandbox.py build                 # build app + tests; prints error
 scripts/xcode-sandbox.py test                  # build, then every suite in batches
 scripts/xcode-sandbox.py test FooTests BarTests
 scripts/xcode-sandbox.py log warning           # the last build's warnings
-scripts/xcode-sandbox.py call RunProject '{"workspaceIdentifier": "…"}'   # launch the Debug build
+scripts/xcode-sandbox.py run "what for"        # launch the Debug build; it's this session's until `stop`
+scripts/xcode-sandbox.py stop
+scripts/xcode-sandbox.py status                # who has Xcode, and the debug app
 scripts/xcode-sandbox.py tools                 # every tool Xcode offers
 scripts/xcode-sandbox.py release 1.2.3         # start a release (asks on the Mac)
 ```
@@ -93,8 +95,21 @@ What it does, and the traps it works around:
   time.
   - A "Test 'X' not found" answer means a helper type looked like a suite.
     The script drops it from the batch and retries.
-- **`RunProject` launches the Debug build in Xcode.** Xcode stops the
-  previous run itself.
+- **`RunProject` can leave the previous run open.** `run` calls
+  `StopProject` first.
+- **Several agents can share the checkout and Xcode.**
+  - Everything that builds, tests, launches or switches schemes holds a file
+    lock (`/tmp/sandshell-xcode.lock`) while it does. The system drops it with
+    the process, so a killed session never blocks the others. It covers the
+    sessions in one sandbox. "Tests are already running", which another sandbox
+    or the user's own ⌘U can still cause, is waited out.
+  - The debug app outlives the command that opened it, so its owner is a file,
+    `.sandshell/xcode/debug-run.json`: the session, what for, and until when
+    (30 minutes). `run` and `stop` refuse another session's. A run started with
+    ⌘R isn't in it.
+  - Building and testing don't close an open debug app, so they go on.
+  - `python3 -B -m unittest discover tests/scripts` checks this with a fake
+    Xcode.
 
 To adapt it, change `PROJECT` (the `.xcodeproj` name), `TARGET` (the
 unit-test target), the test folder in `suites()`, `SLOW`, and the scheme name
