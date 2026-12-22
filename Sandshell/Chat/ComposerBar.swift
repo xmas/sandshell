@@ -675,9 +675,13 @@ final class ComposerBar: NSView {
 }
 
 /// The context window's fill as a ring: green, then orange past 70 %, red
-/// past 90 % (where auto-compact comes).
+/// past 90 % (where auto-compact comes). Drawn the same in the page
+/// (style.css `.ring`): 16 pt, a 2.6 pt line on a track at 40 %.
 enum ContextRing {
-    static let side: CGFloat = 14
+    static let side: CGFloat = 16
+    static let lineWidth: CGFloat = 2.6
+    /// The empty part's share of the secondary label color (fainter vanished on a dark chat).
+    static let trackAlpha: CGFloat = 0.4
 
     static func color(_ fraction: Double) -> NSColor {
         fraction >= 0.9 ? .systemRed : fraction >= 0.7 ? .systemOrange : .systemGreen
@@ -686,11 +690,11 @@ enum ContextRing {
     static func image(fraction: Double) -> NSImage {
         let f = min(max(fraction, 0), 1)
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            let lw: CGFloat = 2.2
+            let lw = lineWidth
             let ring = rect.insetBy(dx: lw / 2 + 0.5, dy: lw / 2 + 0.5)
             let track = NSBezierPath(ovalIn: ring)
             track.lineWidth = lw
-            NSColor.secondaryLabelColor.withAlphaComponent(0.25).setStroke()
+            NSColor.secondaryLabelColor.withAlphaComponent(trackAlpha).setStroke()
             track.stroke()
             guard f > 0 else { return true }
             let arc = NSBezierPath()

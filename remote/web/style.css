@@ -348,8 +348,9 @@ details[open] > summary::after { transform: rotate(90deg); }
 .status.error { color: var(--danger); }
 .ring { display: inline-flex; align-items: center; flex: none; margin-left: 6px; font-family: var(--mono); font-size: var(--t-small); }
 .ring svg { transform: rotate(-90deg); }
-.ring .track { fill: none; stroke: var(--muted); stroke-opacity: 0.25; stroke-width: 2.2; }
-.ring .fill { fill: none; stroke: var(--ring-ok); stroke-width: 2.2; stroke-linecap: round;
+/* As the window's (ContextRing): 16 px, a 2.6 px line on a track at 40 %. */
+.ring .track { fill: none; stroke: var(--muted); stroke-opacity: 0.4; stroke-width: 2.6; }
+.ring .fill { fill: none; stroke: var(--ring-ok); stroke-width: 2.6; stroke-linecap: round;
   stroke-dasharray: var(--fill, 0) 100; }
 .ring[data-level="high"] .fill { stroke: var(--ring-high); }
 .ring[data-level="full"] .fill { stroke: var(--ring-full); }
