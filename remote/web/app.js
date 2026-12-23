@@ -15,7 +15,7 @@ const inWindow = !!native && document.documentElement.classList.contains("in-win
 const transcriptOnly = document.documentElement.classList.contains("transcript-only");
 const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
-  host: $("host"), conn: $("conn"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
+  host: $("host"), conn: $("conn"), theme: $("theme"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
   back: $("back"), title: $("chat-title"), sub: $("chat-sub"),
   transcript: $("transcript"), cards: $("cards"), workingOn: $("working-on"), pillBox: $("pill-box"), composer: $("composer"), input: $("input"),
   send: $("send"), file: $("file"), attachments: $("attachments"), status: $("status"),
@@ -248,8 +248,7 @@ function setSessions(list) {
 // ---------- Session list ----------
 
 // The Mac's colors for a chat's folder (its sidebar's), for how this page is shown.
-const darkPage = matchMedia("(prefers-color-scheme: dark)");
-function folderShades(s) { return s?.color?.[darkPage.matches ? "dark" : "light"]; }
+function folderShades(s) { return s?.color?.[pageTheme.dark ? "dark" : "light"]; }
 
 // The list wears the open chat's folder color, as the window's sidebar does,
 // and Send is filled with it. With none open: the folder's all the chats
@@ -268,7 +267,17 @@ function wearFolderColor() {
     else document.documentElement.style.removeProperty(name);
   }
 }
-darkPage.addEventListener("change", () => renderList());
+
+// The sun or moon over the list: the other of light and dark (index.html).
+function showTheme() {
+  const label = pageTheme.dark ? "Use light mode" : "Use dark mode";
+  el.theme.classList.toggle("dark", pageTheme.dark);
+  el.theme.title = label;
+  el.theme.setAttribute("aria-label", label);
+}
+el.theme.addEventListener("click", () => pageTheme.toggle());
+addEventListener("themechange", () => { showTheme(); renderList(); });
+showTheme();
 
 function renderList() {
   wearFolderColor();

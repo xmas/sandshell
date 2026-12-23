@@ -130,6 +130,10 @@ button { cursor: pointer; }
   font-size: 26px; line-height: 1; /* a glyph (‹), not text */
 }
 .icon-button:hover { background: var(--hover); }
+/* Light or dark (index.html's pageTheme): the moon in light, the sun in dark. */
+.theme { margin: -4px -6px -4px 0; }
+.theme svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.theme:not(.dark) .i-sun, .theme.dark .i-moon { display: none; }
 .pill {
   border: 1px solid var(--line); background: var(--panel); border-radius: 999px;
   padding: 5px 12px; font-size: var(--t-ui);
@@ -155,7 +159,7 @@ select#mode {
 }
 /* The folder's color, as the window's sidebar has it (wearFolderColor). */
 #list-pane.tinted { --bg: var(--folder-ground); background: var(--folder-ground); color: var(--folder-ink); }
-#list-pane.tinted :is(.sessions, .empty) { --muted: var(--folder-dim); }
+#list-pane.tinted :is(.sessions, .empty, .theme) { --muted: var(--folder-dim); }
 #list-pane.tinted .sessions a.current { background: rgba(255, 255, 255, 0.77); }
 @media (prefers-color-scheme: dark) {
   #list-pane.tinted .sessions a.current { background: rgba(255, 255, 255, 0.11); }

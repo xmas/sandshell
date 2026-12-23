@@ -11,6 +11,54 @@
 <title>Sandshell</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
+<script>
+// Light or dark: the device's own, or what was picked here (the sun or moon
+// over the list; kept in this browser). Before the page draws, so it never
+// flashes the other one. A pick makes the (prefers-color-scheme) rules, here
+// and in style.css, always or never apply: each color is written once.
+const pageTheme = (() => {
+  const system = matchMedia("(prefers-color-scheme: dark)");
+  const embedded = !!window.webkit?.messageHandlers?.sandshell;   // Sandshell's own window: its appearance
+  const KEY = "sandshell-theme";
+  let picked = null;
+  const read = () => { try { const v = localStorage.getItem(KEY); return v === "dark" || v === "light" ? v : null; } catch { return null; } };
+  const themed = [];
+  function find(rules) {
+    for (const rule of rules) {
+      if (rule.media?.mediaText.includes("prefers-color-scheme")) themed.push([rule.media, rule.media.mediaText]);
+    }
+  }
+  function apply() {
+    for (const [media, own] of themed) {
+      media.mediaText = !picked ? own : own.includes(picked) ? "all" : "not all";
+    }
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+      meta.dataset.media ??= meta.media;
+      meta.media = !picked ? meta.dataset.media : meta.dataset.media.includes(picked) ? "all" : "not all";
+    }
+    document.documentElement.style.colorScheme = picked ?? "";
+    dispatchEvent(new Event("themechange"));
+  }
+  if (!embedded) {
+    for (const sheet of document.styleSheets) find(sheet.cssRules);
+    picked = read();
+    if (picked) apply();
+    // Picked in another tab.
+    addEventListener("storage", (e) => { if (e.key === KEY || e.key === null) { picked = read(); apply(); } });
+  }
+  system.addEventListener("change", () => dispatchEvent(new Event("themechange")));
+  return {
+    get dark() { return picked ? picked === "dark" : system.matches; },
+    // The other one. Back to what the device has, it follows the device again.
+    toggle() {
+      const dark = !this.dark;
+      picked = dark === system.matches ? null : dark ? "dark" : "light";
+      try { if (picked) localStorage.setItem(KEY, picked); else localStorage.removeItem(KEY); } catch { /* private browsing: for this visit */ }
+      apply();
+    },
+  };
+})();
+</script>
 </head>
 <body>
 <div id="app">
@@ -20,6 +68,10 @@
         <span class="mark" aria-hidden="true"></span>
         <span id="host">Sandshell</span>
       </div>
+      <button id="theme" class="icon-button theme" type="button">
+        <svg class="i-moon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.2 9.9A5.8 5.8 0 0 1 6.1 2.8a5.8 5.8 0 1 0 7.1 7.1Z"/></svg>
+        <svg class="i-sun" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="2.9"/><path d="M8 1.3v1.5M8 13.2v1.5M1.3 8h1.5M13.2 8h1.5M3.3 3.3l1 1M11.7 11.7l1 1M12.7 3.3l-1 1M4.3 11.7l-1 1"/></svg>
+      </button>
       <span id="conn" class="conn" title="Connecting…" aria-live="polite"></span>
     </header>
     <div id="inbox" class="inbox" hidden></div>
