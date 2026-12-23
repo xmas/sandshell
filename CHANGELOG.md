@@ -2,6 +2,11 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.73
+- **Sandboxes start again after updating sbx.** sbx 0.56 and 0.57 can refuse to build kits over what an older sbx left behind (“Kit storage … ownership cannot be verified”), and then no sandbox with a kit to build could be made. Sandshell clears it where sbx can (0.58), and otherwise says what's wrong and offers Use a New Builder.
+- **A sandbox that couldn't start** no longer says the error twice, and its buttons stay in view.
+- **Light or dark on the web.** Remote Control's page has a sun or moon at the top of its list of chats. It follows the device until you pick, and remembers your pick in that browser.
+
 ## v0.2.72
 - **No more crash on Esc.** Pressing Esc in a chat that wasn't working could quit Sandshell.
 - **Sandboxes keep up with Sandshell.** A sandbox made by an earlier Sandshell is offered a rebuild when its window opens, so its agents get this version's skills and tools (the browser, now); the chats it restored could swallow the question.

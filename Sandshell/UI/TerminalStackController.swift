@@ -700,6 +700,8 @@ final class TerminalStackController: NSViewController {
     /// A launch failure over kits sbx can't use here (`LegacyKitsError`): turn them off and go again.
     private let turnOffKitsButton = NSButton(title: "Turn Off Kit", target: nil, action: nil)
     private var kitsToTurnOff: [String] = []
+    /// A launch failure over sbx's own kit builder (`KitBuildQueue.isRefusedStorage`): make one under another name.
+    private let newBuilderButton = NSButton(title: "Use a New Builder", target: nil, action: nil)
     private var editSettingsPane: FolderSettingsPane = .kits
 
     private let host = NSView()
@@ -986,7 +988,13 @@ final class TerminalStackController: NSViewController {
     private func showLaunchFailure(_ message: String) {
         let session = shownSession.flatMap { controller.session(id: $0) }
         let inSandbox = session.map { !controller.runsOnMac($0) } ?? true
-        showStatus("Couldn't start \(inSandbox ? "the sandbox" : "it on this Mac")\n\n" + message, busy: false)
+        let title = "Couldn't start \(inSandbox ? "the sandbox" : "it on this Mac")"
+        // Not once the other builder's in use: then it isn't the way out.
+        let refusedBuilder = inSandbox && KitBuildQueue.isRefusedStorage(message) && !KitBuilderOverride.isOn
+        // The same words are in sbx's output below: not said twice.
+        let logged = inSandbox ? session.flatMap { controller.buildLogs[$0.containerAgentKind] }?.ends(with: message) == true : false
+        showStatus(refusedBuilder ? title + "\n\n" + Self.refusedBuilderNote
+                   : logged ? title : title + "\n\n" + message, busy: false)
         // Its sandbox's build failed: what sbx printed up to then.
         if inSandbox, let agent = session?.containerAgentKind,
            case .failed = controller.containerPhases[agent] {
@@ -1003,9 +1011,33 @@ final class TerminalStackController: NSViewController {
         turnOffKitsButton.title = kitsToTurnOff.count == 1
             ? "Turn Off “\(KitStore.displayName(kitsToTurnOff[0]))”" : "Turn Off \(kitsToTurnOff.count) Kits"
         turnOffKitsButton.isHidden = kitsToTurnOff.isEmpty
+        newBuilderButton.isHidden = !refusedBuilder
+        newBuilderButton.isEnabled = true
         turnOffKitsButton.keyEquivalent = kitsToTurnOff.isEmpty ? "" : "\r"
-        retryButton.keyEquivalent = kitsToTurnOff.isEmpty ? "\r" : ""
+        newBuilderButton.keyEquivalent = kitsToTurnOff.isEmpty && !newBuilderButton.isHidden ? "\r" : ""
+        retryButton.keyEquivalent = kitsToTurnOff.isEmpty && newBuilderButton.isHidden ? "\r" : ""
         failureActions.isHidden = false
+    }
+
+    private static let refusedBuilderNote = "Your kits are fine. sbx 0.56 and 0.57 can’t build kits over the build cache "
+        + "an older sbx left on this Mac; Docker has fixed it for sbx 0.58. Until then, a new builder with an empty "
+        + "cache works. It adds Docker’s builder image (\(KitBuilderOverride.source)) to the kit sources sbx allows."
+
+    @objc private func useNewBuilderForFailure() {
+        guard let id = shownSession else { return }
+        newBuilderButton.isEnabled = false
+        Task { [weak self] in
+            do {
+                try await SbxClient.shared.useNewKitBuilder()
+                guard let self else { return }
+                surfaces.launchFailures[id] = nil
+                surfaces.declinedRestores.remove(id)
+                refresh()
+            } catch {
+                self?.newBuilderButton.isEnabled = true
+                Alerts.inform("Couldn’t set up a new builder", error.localizedDescription, style: .warning, in: self?.view.window)
+            }
+        }
     }
 
     @objc private func turnOffKitsForFailure() {
@@ -1146,15 +1178,18 @@ final class TerminalStackController: NSViewController {
         emptyActions.setViews([emptyNewButton, emptyCloseButton], in: .leading)
         emptyActions.isHidden = true
         statusStack.addArrangedSubview(emptyActions)
-        for b in [retryButton, editSettingsButton, turnOffKitsButton] { b.bezelStyle = .rounded; b.target = self }
+        for b in [retryButton, editSettingsButton, turnOffKitsButton, newBuilderButton] { b.bezelStyle = .rounded; b.target = self }
         turnOffKitsButton.action = #selector(turnOffKitsForFailure)
         turnOffKitsButton.setAccessibilityIdentifier("turnOffKits")
+        newBuilderButton.action = #selector(useNewBuilderForFailure)
+        newBuilderButton.setAccessibilityIdentifier("newKitBuilder")
+        newBuilderButton.isHidden = true
         retryButton.action = #selector(retryLaunch)
         retryButton.keyEquivalent = "\r"
         editSettingsButton.action = #selector(editSettingsForFailure)
         failureActions.orientation = .horizontal
         failureActions.spacing = 10
-        failureActions.setViews([editSettingsButton, turnOffKitsButton, retryButton], in: .leading)
+        failureActions.setViews([editSettingsButton, turnOffKitsButton, retryButton, newBuilderButton], in: .leading)
         failureActions.isHidden = true
         statusStack.addArrangedSubview(failureActions)
 
@@ -1214,6 +1249,12 @@ final class TerminalStackController: NSViewController {
                      buildLogView.heightAnchor.constraint(equalToConstant: 440)] {
             size.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
             size.isActive = true
+        }
+        // A tall message takes its room from the log, not from the buttons under it.
+        for edge in [statusStack.topAnchor.constraint(greaterThanOrEqualTo: titleStrip.bottomAnchor, constant: 12),
+                     statusStack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -20)] {
+            edge.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 5)
+            edge.isActive = true
         }
         self.view = container
         applyTheme()
@@ -1695,6 +1736,7 @@ final class TerminalStackController: NSViewController {
                 showStatus("“\(controller.displayName(of: session))”’s \(session.agent.displayName) history is no longer available.", busy: false)
                 editSettingsButton.isHidden = true
                 turnOffKitsButton.isHidden = true
+                newBuilderButton.isHidden = true
                 retryButton.keyEquivalent = "\r"
                 failureActions.isHidden = false
                 return

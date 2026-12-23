@@ -401,9 +401,9 @@ actor SbxClient {
                 await ticket?.release()
                 return sandbox
             } catch {
-                // A builder left stuck (by builds run together, by sbx elsewhere): a fresh one,
-                // and once more — if the create stopped before there was a sandbox.
-                if ticket != nil, !retried, KitBuildQueue.isStuckBuilder(error.localizedDescription),
+                // A builder left stuck (by builds run together, by sbx elsewhere), or
+                // refused over an older sbx's build cache: a fresh one, and once more — if the create stopped before there was a sandbox.
+                if ticket != nil, !retried, KitBuildQueue.needsNewBuilder(error.localizedDescription),
                    let listed = try? await list(), !listed.contains(where: { $0.name == name }) {
                     retried = true
                     await resetKitBuilder(onProgress: onProgress)
@@ -431,10 +431,33 @@ actor SbxClient {
     /// `sbx kit builder rm --force`: a stuck builder (and its build cache)
     /// goes; the next build makes a new one. Only while holding `kitBuilds`.
     private func resetKitBuilder(onProgress: ProgressHandler?) async {
-        Log.error(.sbx, "sbx's kit builder lost a build's output; removing it and building again")
+        Log.error(.sbx, "sbx's kit builder is stuck or refused; removing it and building again")
         await onProgress?(["sbx's kit builder is stuck; starting a new one and building again…"])
         let out = try? await run(["kit", "builder", "rm", "--force"], timeout: 120)
         if out?.ok != true { Log.error(.sbx, "sbx kit builder rm failed: \(out?.stderr ?? "didn't run")") }
+    }
+
+    /// Build kits in a builder under another name from now on
+    /// (`KitBuilderOverride`): its address joins the sources sbx allows, whose
+    /// other entries stay as they are, then every sbx call names it.
+    func useNewKitBuilder() async throws {
+        let setting = KitBuilderOverride.setting
+        let read = try await run(["--no-input", "settings", "get", "--json", setting], timeout: 30)
+        guard read.ok, let sources = KitBuilderOverride.allowedSources(in: read.stdout) else {
+            Log.error(.sbx, "couldn't read \(setting): \(read.stderr) \(read.stdout)")
+            throw SbxError.command("Couldn’t read sbx’s list of allowed kit sources (\(setting)), so nothing was changed."
+                + (read.stderr.isEmpty ? "" : "\n\n" + Self.clean(read.stderr)))
+        }
+        if let value = KitBuilderOverride.adding(to: sources) {
+            let write = try await run(["--no-input", "settings", "set", setting, value], timeout: 30)
+            guard write.ok else {
+                throw SbxError.command("sbx didn’t allow the new builder’s image:\n\n" + Self.clean(write.stderr))
+            }
+            // sbx takes a new setting up within about five seconds.
+            try? await Task.sleep(for: .seconds(6))
+        }
+        KitBuilderOverride.isOn = true
+        Log.info(.sbx, "kits build with \(KitBuilderOverride.image) from now on")
     }
 
     /// Kick off an `sbx create …` invocation without blocking on it (`sbx create`
@@ -859,7 +882,7 @@ actor SbxClient {
         let ticket = await waitForKitBuilder(for: name, onProgress: onProgress)
         do {
             var out = try await runKitAdd(sandbox: name, ref: ref, cwd: cwd, onProgress: onProgress)
-            if !out.ok, KitBuildQueue.isStuckBuilder(out.stderr + "\n" + out.stdout) {
+            if !out.ok, KitBuildQueue.needsNewBuilder(out.stderr + "\n" + out.stdout) {
                 await resetKitBuilder(onProgress: onProgress)
                 out = try await runKitAdd(sandbox: name, ref: ref, cwd: cwd, onProgress: onProgress)
             }
@@ -1028,7 +1051,7 @@ actor SbxClient {
         // Inherit the patched process environment (PATH fix from PathFixer).
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "MCP_GATEWAY_URL")
-        proc.environment = environment
+        proc.environment = KitBuilderOverride.apply(to: environment)
         return proc
     }
 

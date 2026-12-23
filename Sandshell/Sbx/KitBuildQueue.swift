@@ -77,4 +77,63 @@ actor KitBuildQueue {
         message.contains("kit-build/out-") && message.contains("out.tar")
             && message.contains("no such file or directory")
     }
+
+    /// sbx 0.56 and 0.57 won't make their builder on the build cache 0.55
+    /// left behind, and can't remove it either (docker/sbx-releases#993), so
+    /// no source kit builds. From 0.58 `sbx kit builder rm` clears it; before
+    /// that, a builder under another name does (`KitBuilderOverride`).
+    nonisolated static func isRefusedStorage(_ message: String) -> Bool {
+        message.contains("\"sbx-kit-builder\" has Kit storage") && message.contains("ownership cannot be verified")
+    }
+
+    /// Whether removing the builder and building again may be all it takes.
+    nonisolated static func needsNewBuilder(_ message: String) -> Bool {
+        isStuckBuilder(message) || isRefusedStorage(message)
+    }
+}
+
+/// Docker's way around a builder sbx refuses to make (`KitBuildQueue.isRefusedStorage`):
+/// the same image by another address, which gives the builder another name and
+/// an empty cache. sbx takes it from the environment, each time it makes the
+/// builder, and only from an address its `kit.allowedSources` setting has.
+/// Chosen by the person (the launch failure's Use a New Builder), then kept.
+enum KitBuilderOverride {
+    static let variable = "SBX_KIT_BUILDER_KIT"
+    static let source = "registry-1.docker.io/docker/sbx-kit-builder"
+    static let image = source + ":1"
+    static let setting = "kit.allowedSources"
+    private static let key = "kitBuilderOverride"
+
+    static var isOn: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// `environment` for an sbx call; a builder the person set themselves stays.
+    static func apply(to environment: [String: String], isOn: Bool = isOn) -> [String: String] {
+        guard isOn, environment[variable] == nil else { return environment }
+        return environment.merging([variable: image]) { old, _ in old }
+    }
+
+    /// The sources sbx allows, from `sbx settings get --json kit.allowedSources`:
+    /// the setting's record, its value a list (or one written as a string).
+    /// Nil when it can't be read, or is empty: never write over what isn't known.
+    static func allowedSources(in output: String) -> [String]? {
+        guard let object = SbxClient.firstJSONObject(in: output),
+              let record = try? JSONSerialization.jsonObject(with: Data(object.utf8)) as? [String: Any] else { return nil }
+        var list = record["value"] as? [String]
+        if list == nil, let text = record["value"] as? String {
+            list = try? JSONDecoder().decode([String].self, from: Data(text.utf8))
+        }
+        return list?.isEmpty == false ? list : nil
+    }
+
+    /// The setting's new value, with the builder's address added; nil when
+    /// `sources` allows it already.
+    static func adding(to sources: [String]) -> String? {
+        guard !sources.contains(where: { source.hasPrefix($0) }) else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return (try? encoder.encode(sources + [source])).map { String(decoding: $0, as: UTF8.self) }
+    }
 }

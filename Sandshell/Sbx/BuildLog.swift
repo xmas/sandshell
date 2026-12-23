@@ -26,6 +26,15 @@ struct BuildLog: Equatable, Sendable {
     var isEmpty: Bool { lines.isEmpty }
     var text: String { lines.joined(separator: "\n") }
 
+    /// Whether it ends with `message`'s last line: the failure is in it.
+    func ends(with message: String) -> Bool {
+        func last(_ lines: [String]) -> String? {
+            lines.lazy.map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+        }
+        guard let said = last(message.components(separatedBy: "\n")) else { return false }
+        return last(lines) == said
+    }
+
     private static let stepMarks: Set<Character> = ["○", "●", "✓", "✔", "✗", "✘", "⚠"]
 
     mutating func append(_ new: [String]) {

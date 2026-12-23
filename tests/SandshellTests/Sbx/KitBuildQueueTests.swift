@@ -56,6 +56,70 @@ struct KitBuildQueueSourceTests {
         #expect(!KitBuildQueue.isStuckBuilder("error: global network policy has not been initialized"))
         #expect(!KitBuildQueue.isStuckBuilder("open /Users/someone/Code/kit/spec.yaml: no such file or directory"))
     }
+
+    /// docker/sbx-releases#993, as sbx 0.56 says it.
+    static let refusal = """
+        error: resolve kits: kit "/Applications/Sandshell.app/Contents/Resources/kits/beads": build kit \
+        /Applications/Sandshell.app/Contents/Resources/kits/beads: create builder sandbox sbx-kit-builder: \
+        sandbox "sbx-kit-builder" has Kit storage at "/var/lib/docker" retained by an earlier sbx version whose \
+        ownership cannot be verified; it is kept unchanged. Create the sandbox under another name to start with empty storage
+        """
+
+    @Test("A builder refused over an older sbx's cache is told from a stuck one, and both get a new one")
+    func refusedStorage() {
+        #expect(KitBuildQueue.isRefusedStorage(Self.refusal))
+        #expect(!KitBuildQueue.isStuckBuilder(Self.refusal))
+        #expect(KitBuildQueue.needsNewBuilder(Self.refusal))
+        #expect(!KitBuildQueue.needsNewBuilder("error: global network policy has not been initialized"))
+    }
+
+    @Test("Another sandbox's refused storage isn't the builder's")
+    func anotherSandboxsStorage() {
+        #expect(!KitBuildQueue.isRefusedStorage(Self.refusal.replacing("sandbox \"sbx-kit-builder\"", with: "sandbox \"mine\"")))
+    }
+
+    @Test("A failure whose last line ends the build log is in it")
+    func logEndsWithMessage() {
+        var log = BuildLog()
+        log.append(["KITS", "  ✗ kits/beads — build failed (1s)", Self.refusal, ""])
+        #expect(log.ends(with: "KITS\n" + Self.refusal))
+        #expect(!log.ends(with: "sbx create failed (exit 1)."))
+        #expect(!log.ends(with: ""))
+    }
+}
+
+struct KitBuilderOverrideTests {
+    @Test("sbx is told of the other builder only when it's on, and never over the person's own")
+    func environment() {
+        let name = KitBuilderOverride.variable
+        #expect(KitBuilderOverride.apply(to: ["PATH": "/bin"], isOn: false) == ["PATH": "/bin"])
+        #expect(KitBuilderOverride.apply(to: ["PATH": "/bin"], isOn: true) == ["PATH": "/bin", name: KitBuilderOverride.image])
+        #expect(KitBuilderOverride.apply(to: [name: "mine:1"], isOn: true) == [name: "mine:1"])
+    }
+
+    @Test("The allowed sources are read from the setting's record", arguments: [
+        #"{"key":"kit.allowedSources","value":["docker.io/","github.com/docker/"],"source":"default"}"#,
+        #"{"key":"kit.allowedSources","value":"[\"docker.io/\",\"github.com/docker/\"]"}"#,
+        "Starting the daemon…\n" + #"{"value":["docker.io/","github.com/docker/"]}"#,
+    ])
+    func readsSources(output: String) {
+        #expect(KitBuilderOverride.allowedSources(in: output) == ["docker.io/", "github.com/docker/"])
+    }
+
+    @Test("What can't be read is never taken for an empty list", arguments: [
+        "", "error: unknown setting", #"{"value":null}"#, #"{"value":[]}"#, #"{"value":"docker.io/"}"#,
+    ])
+    func unreadableSources(output: String) {
+        #expect(KitBuilderOverride.allowedSources(in: output) == nil)
+    }
+
+    @Test("The builder's address joins the others, once")
+    func addsSource() {
+        #expect(KitBuilderOverride.adding(to: ["docker.io/", "github.com/xmas/"])
+            == #"["docker.io/","github.com/xmas/","registry-1.docker.io/docker/sbx-kit-builder"]"#)
+        #expect(KitBuilderOverride.adding(to: ["docker.io/", KitBuilderOverride.source]) == nil)
+        #expect(KitBuilderOverride.adding(to: ["registry-1.docker.io/"]) == nil)
+    }
 }
 
 struct KitBuildQueueOrderTests {
