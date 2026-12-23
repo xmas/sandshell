@@ -487,6 +487,20 @@ struct CanvasPagesTests {
         #expect(canvas.pageID == "connections", "stays on the last")
     }
 
+    /// A link opens a page, the canvas closes, and its row (which names no page) opens it again.
+    @Test func itComesBackToThePageItWasOpenedOn() throws {
+        let (canvas, window, folder) = try canvas()
+        defer { close(canvas, window, folder) }
+        canvas.show(nil)
+        canvas.show(folder, page: "connections")
+        #expect(canvas.pageID == "connections")
+        canvas.show(nil)
+        let another = CanvasView(frame: canvas.frame)
+        another.show(folder)
+        #expect(another.pageID == "connections", "not the first page")
+        another.show(nil)
+    }
+
     @Test func screensStepWithinThePageAndArrowsChangeDesign() throws {
         let (canvas, window, folder) = try canvas()
         defer { close(canvas, window, folder) }

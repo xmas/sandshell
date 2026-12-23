@@ -66,6 +66,24 @@ struct CanvasBoardTests {
         #expect(board.page(of: "p.html")?.title == "People")
     }
 
+    /// What the canvas calls a design has to be what the agent does: A is the first option.
+    @Test(arguments: [
+        (["0", nil, nil], ["0", "A", "B"]),
+        ([nil, "0", nil], ["A", "0", "B"]),
+        (["Now", nil, "G + H", nil], ["Now", "A", "G + H", "B"]),
+        ([nil, "D", nil], ["A", "D", "E"]),       // B and C were removed
+        ([nil, nil, "A"], ["B", "C", "A"]),       // never two of a letter
+        (["Z", nil, nil], ["Z", "27", "28"]),
+    ] as [([String?], [String])])
+    func onlyOptionsTakeLetters(given: [String?], expected: [String]) throws {
+        let designs = given.enumerated().map { i, label in
+            #"{"title": "T\#(i)", "file": "\#(i).html"\#(label.map { #", "label": "\#($0)""# } ?? "")}"#
+        }
+        let board = try parse(#"{"pages": [{"title": "P", "designs": [\#(designs.joined(separator: ","))]}]}"#)
+        #expect(board.pages[0].designs.map(\.label) == expected)
+        #expect(board.artboards.map(\.code) == expected)
+    }
+
     @Test func aBoardMadeBeforePagesIsSortedIntoPagesByItsTitles() throws {
         let board = try parse("""
             {"artboards": [

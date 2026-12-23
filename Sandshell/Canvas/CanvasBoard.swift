@@ -269,8 +269,14 @@ struct CanvasBoard: Equatable, Sendable {
             var pageID = text(rawPage, "id") ?? "page-\(p + 1)"
             while !pageIDs.insert(pageID).inserted { pageID += "-\(p + 1)" }
             var designs: [Design] = []
-            for rawDesign in rawPage["designs"] as? [[String: Any]] ?? [] {
-                let label = text(rawDesign, "label") ?? letter(designs.count)
+            let rawDesigns = rawPage["designs"] as? [[String: Any]] ?? []
+            // Its options' letters go on from the last one: a reference ("0")
+            // or a combination ("G + H") takes none, and none is given twice.
+            let own = Set(rawDesigns.compactMap { text($0, "label") })
+            var next = 0
+            for rawDesign in rawDesigns {
+                while own.contains(letter(next)) { next += 1 }
+                let label = text(rawDesign, "label") ?? letter(next)
                 let designID = text(rawDesign, "id") ?? "\(pageID)-\(label.lowercased())"
                 let designTitle = text(rawDesign, "title") ?? "Design \(label)"
                 func number(_ key: String) -> CGFloat? { (rawDesign[key] as? NSNumber).map { CGFloat($0.doubleValue) } }
@@ -291,6 +297,7 @@ struct CanvasBoard: Equatable, Sendable {
                     screens[i].title = single ? "\(label) · \(designTitle)" : "\(code) · \(designTitle) · \(screens[i].name)"
                 }
                 designs.append(Design(id: designID, title: designTitle, label: label, screens: screens.map(\.id)))
+                if let taken = (0...rawDesigns.count + 26).first(where: { letter($0) == label }) { next = taken + 1 }
                 artboards += screens
             }
             pages.append(Page(id: pageID, title: pageTitle, note: text(rawPage, "note"), designs: designs))

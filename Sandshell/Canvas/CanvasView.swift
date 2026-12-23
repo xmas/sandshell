@@ -266,6 +266,8 @@ final class CanvasView: NSView {
                     clearPage()
                     pageID = next
                 }
+                // (A link opened it here: its row comes back to this page too.)
+                if let next { Self.lastPage[folder] = next }
                 wantedPage = nil
             }
             showMessage(loaded.artboards.isEmpty ? "Nothing on this canvas yet. Describe what to design in the chat beside it." : nil)
