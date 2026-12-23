@@ -12,10 +12,10 @@ enum FolderSettingsPane: String, CaseIterable, Identifiable {
 
     private static let lastKey = "folderSettingsPane"
     /// The pane used last, which the tray opens on.
-    static var last: FolderSettingsPane {
-        get { UserDefaults.standard.string(forKey: lastKey).flatMap(Self.init(rawValue:)) ?? .general }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: lastKey) }
+    static func last(in defaults: UserDefaults) -> FolderSettingsPane {
+        defaults.string(forKey: lastKey).flatMap(Self.init(rawValue:)) ?? .general
     }
+    func remember(in defaults: UserDefaults) { defaults.set(rawValue, forKey: Self.lastKey) }
 }
 
 // MARK: - Colors
@@ -43,9 +43,10 @@ extension DeskColors {
 @MainActor
 final class FolderSettingsTrayController: NSViewController {
     static let width: CGFloat = 460
-    static let minimumWidth: CGFloat = 400
+    /// Room for its tabs, each as wide as the widest.
+    static let minimumWidth: CGFloat = 450
 
-    let model = FolderSettingsTrayModel()
+    let model: FolderSettingsTrayModel
     private weak var workspace: WorkspaceController?
     private let well = TrayWellView()
     /// The panes, only while the tray is open (they follow the controller,
@@ -54,8 +55,9 @@ final class FolderSettingsTrayController: NSViewController {
     /// Close was asked for (✕, Esc).
     var onClose: (() -> Void)?
 
-    init(workspace: WorkspaceController) {
+    init(workspace: WorkspaceController, defaults: UserDefaults = .standard) {
         self.workspace = workspace
+        model = FolderSettingsTrayModel(defaults: defaults)
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -90,6 +92,9 @@ final class FolderSettingsTrayController: NSViewController {
         let root = FolderSettingsView(controller: workspace, model: model,
                                       onClose: { [weak self] in self?.onClose?() })
         let hosting = NSHostingView(rootView: root)
+        // The width is the person's: a pane's ideal one would move the edge
+        // each time another is picked.
+        hosting.sizingOptions = []
         self.hosting = hosting
         well.setContent(hosting)
     }
@@ -115,8 +120,14 @@ final class FolderSettingsTrayController: NSViewController {
 
 @MainActor
 final class FolderSettingsTrayModel: ObservableObject {
-    @Published var pane: FolderSettingsPane = .last {
-        didSet { FolderSettingsPane.last = pane }
+    @Published var pane: FolderSettingsPane {
+        didSet { pane.remember(in: defaults) }
+    }
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        pane = .last(in: defaults)
     }
 }
 

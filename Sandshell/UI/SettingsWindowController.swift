@@ -44,6 +44,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         settings.rebuild()
     }
 
+    /// A wider pane (Network) grows to the right: keep it on the screen.
+    func windowDidResize(_ notification: Notification) {
+        guard let window, let screen = window.screen?.visibleFrame, window.frame.maxX > screen.maxX else { return }
+        window.setFrameOrigin(NSPoint(x: max(screen.minX, screen.maxX - window.frame.width), y: window.frame.minY))
+    }
+
     static var lastPane: InspectorPane {
         UserDefaults.standard.string(forKey: lastPaneKey).flatMap(InspectorPane.init(rawValue:)) ?? .general
     }

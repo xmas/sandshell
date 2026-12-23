@@ -470,3 +470,375 @@ final class NetworkRequests: ObservableObject {
     static let explanation = "Its sandbox only lets through hosts a rule allows, so the request was refused. "
         + "Allow it and the agent gets through the next time it tries."
 }
+
+// MARK: - The rules (Settings ▸ Network)
+
+/// One host of one of sbx's network rules (`sbx policy ls --json`).
+struct NetworkRule: Equatable, Sendable {
+    /// Who set it: you (by hand or answering a request), a kit (or an app),
+    /// your organization, or sbx itself (the preset's list).
+    enum Source: Sendable { case yours, kit, organization, builtIn }
+
+    /// The host as the rule has it: `huggingface.co:443`, `**.example.com`.
+    var resource: String
+    /// The sandbox it's for; nil: all of them.
+    var sandbox: String?
+    var blocks = false
+    var source = Source.yours
+    /// Only for some HTTP requests, or only UDP: it doesn't settle the host.
+    var isPartial = false
+
+    /// Every active network rule on this Mac, a host each; nil when it can't be read.
+    static func parse(_ json: String) -> [NetworkRule]? {
+        guard let start = json.firstIndex(of: "{"),
+              let object = try? JSONSerialization.jsonObject(with: Data(json[start...].utf8)) as? [String: Any] else { return nil }
+        guard let rules = object["rules"] as? [[String: Any]] else { return object["rules"] is NSNull ? [] : nil }
+        return rules.flatMap { rule -> [NetworkRule] in
+            func text(_ key: String, in object: [String: Any]? = nil) -> String { ((object ?? rule)[key] as? String ?? "").lowercased() }
+            func says(_ key: String) -> Bool {
+                (rule[key] as? [Any]).map { !$0.isEmpty } ?? (rule[key] as? String).map { !$0.isEmpty } ?? false
+            }
+            let type = text("resource_type")
+            guard ["network", "http"].contains(type), ["active", ""].contains(text("status")) else { return [] }
+            // `sandbox:<name>` (as it's spelled, not lowercased); every sandbox's are `global` / `all`.
+            let sandbox = ["scope", "applies_to"].lazy.compactMap { rule[$0] as? String }
+                .first { $0.hasPrefix("sandbox:") }.map { String($0.dropFirst("sandbox:".count)) }
+            let created = text("created_via", in: rule["provenance"] as? [String: Any]), origin = text("origin")
+            let source: Source = origin == "org" || ["org", "remote"].contains(text("layer")) ? .organization
+                : origin == "kit" || created == "provisioned" ? .kit
+                : created == "default" ? .builtIn : .yours
+            // The preset's `default-deny-all` is what happens when no rule decides,
+            // never a block: any allow beats it. One you made for every host is a block.
+            let isFallback = text("decision") == "deny" && (
+                ["name", "id", "policy_name", "policy_id"].contains { text($0).contains("default-deny") }
+                    || !["org", "kit"].contains(origin) && source != .organization && !["added", "approval"].contains(created))
+            let actions = (rule["actions"] as? [String] ?? []).map { $0.lowercased() }
+            let isPartial = type == "http" || ["methods", "method", "paths", "path", "query"].contains(where: says)
+                || !actions.isEmpty && !actions.contains("net:connect:tcp")
+            return (rule["resources"] as? [String] ?? []).filter { !(isFallback && isEveryHost($0)) }.map {
+                NetworkRule(resource: $0, sandbox: sandbox, blocks: text("decision") == "deny", source: source, isPartial: isPartial)
+            }
+        }
+    }
+
+    /// The host without the port everyone means (443), so `x.com` and
+    /// `x.com:443` are one row.
+    static func key(_ resource: String) -> String {
+        let text = resource.trimmingCharacters(in: .whitespaces).lowercased()
+        return text.hasSuffix(":443") ? String(text.dropLast(4)) : text
+    }
+    var key: String { Self.key(resource) }
+    static func isPattern(_ resource: String) -> Bool { resource.contains("*") }
+    private static func isEveryHost(_ resource: String) -> Bool { ["**", "*"].contains(split(resource).0) }
+
+    /// Whether a rule for `pattern` counts for `host` (another rule's host, or
+    /// one that was called): `**` is every host, `**.x` anything under x, `*.x`
+    /// one name under it; with no port, any port.
+    static func covers(_ pattern: String, _ host: String) -> Bool {
+        let (name, port) = split(pattern), (called, calledPort) = split(host)
+        guard port == nil || port == calledPort || (port == "443" && calledPort == nil && key(pattern) == key(host)) else { return false }
+        if name == called || name == "**" { return true }
+        if name.hasPrefix("**.") { return called.hasSuffix(name.dropFirst(2)) }
+        if name.hasPrefix("*."), called.hasSuffix(name.dropFirst(1)) {
+            let under = called.dropLast(name.count - 1)
+            return !under.isEmpty && !under.contains(".") && under != "**"
+        }
+        return false
+    }
+
+    /// `host:port` in two; an IPv6 address or none has no port.
+    private static func split(_ resource: String) -> (String, String?) {
+        let text = resource.trimmingCharacters(in: .whitespaces).lowercased()
+        guard let colon = text.lastIndex(of: ":"), text[..<colon].last == "]" || !text[..<colon].contains(":") else { return (text, nil) }
+        let port = text[text.index(after: colon)...]
+        return port.isEmpty || !port.allSatisfy(\.isNumber) ? (text, nil) : (String(text[..<colon]), String(port))
+    }
+
+    /// The host someone typed (or pasted, an address and all), or nil for
+    /// what sbx wouldn't take.
+    static func host(typed: String) -> String? {
+        var text = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let scheme = text.range(of: "://") { text = String(text[scheme.upperBound...]) }
+        if let slash = text.firstIndex(of: "/") { text = String(text[..<slash]) }
+        guard !text.isEmpty, text != "*", !text.hasPrefix("-"),
+              !text.contains(where: { $0.isWhitespace || $0 == "," }) else { return nil }
+        return text
+    }
+}
+
+/// How many times a host was called from a sandbox, as sbx has counted
+/// (`sbx policy log --json`: from its first call there to its last).
+struct NetworkCalls: Equatable, Sendable {
+    var letThrough = 0
+    var refused = 0
+    var first: Date?
+    var last: Date?
+
+    var total: Int { letThrough + refused }
+
+    static func + (a: NetworkCalls, b: NetworkCalls) -> NetworkCalls {
+        NetworkCalls(letThrough: a.letThrough + b.letThrough, refused: a.refused + b.refused,
+                     first: [a.first, b.first].compactMap(\.self).min(), last: [a.last, b.last].compactMap(\.self).max())
+    }
+
+    /// One host called from one sandbox.
+    struct Entry: Equatable, Sendable {
+        var sandbox: String
+        var host: String
+        var calls: NetworkCalls
+    }
+
+    static func parse(_ json: String) -> [Entry]? {
+        guard let start = json.firstIndex(of: "{"),
+              let object = try? JSONSerialization.jsonObject(with: Data(json[start...].utf8)) as? [String: Any],
+              object["allowed"] != nil || object["blocked"] != nil else { return nil }
+        func entries(_ key: String, refused: Bool) -> [Entry] {
+            (object[key] as? [[String: Any]] ?? []).compactMap { entry in
+                guard let sandbox = entry["sandbox_id"] as? String, let host = entry["host"] as? String,
+                      // `<further blocked attempts>` is no host, and opening a page on the Mac no call.
+                      !host.isEmpty, !host.hasPrefix("<"), entry["proxy_type"] as? String != "browser-open" else { return nil }
+                let count = (entry["count"] as? NSNumber)?.intValue ?? 1
+                return Entry(sandbox: sandbox, host: host,
+                             calls: NetworkCalls(letThrough: refused ? 0 : count, refused: refused ? count : 0,
+                                                 first: (entry["first_seen"] as? String).flatMap(NetworkRequest.date),
+                                                 last: (entry["last_seen"] as? String).flatMap(NetworkRequest.date)))
+            }
+        }
+        return entries("allowed", refused: false) + entries("blocked", refused: true)
+    }
+}
+
+/// Every host that has a rule or was called, by every sandbox.
+struct NetworkGrid: Equatable, Sendable {
+    enum Section: Int, CaseIterable, Sendable { case yours, called, kits, organization, builtIn }
+
+    struct Row: Identifiable, Equatable, Sendable {
+        /// The host, without :443.
+        let id: String
+        /// As sbx has it, for a rule about it.
+        var resource: String
+        var section = Section.called
+        /// By sandbox.
+        var calls: [String: NetworkCalls] = [:]
+        /// A pattern's: the hosts called under it.
+        var hosts: [Row] = []
+
+        /// From every sandbox.
+        var total: NetworkCalls { calls.values.reduce(NetworkCalls(), +) }
+    }
+
+    /// What counts for a host in a sandbox (or in all of them).
+    struct State: Equatable, Sendable {
+        enum Decision: Sendable { case allowed, blocked, none }
+        var decision = Decision.none
+        /// Its own rule there, if it has one that can be changed or not (a kit's).
+        var own: NetworkRule?
+        /// It's its own rule that decides (else one for all sandboxes, or a wider one).
+        var isOwn = false
+        /// Blocked in all sandboxes, so nothing here can allow it.
+        var isBlockedForAll = false
+    }
+
+    var sandboxes: [String] = []
+    var rows: [Row] = []
+    private var rules: [NetworkRule] = []
+
+    init() {}
+
+    init(sandboxes: [String], rules: [NetworkRule], calls: [NetworkCalls.Entry]) {
+        self.sandboxes = sandboxes
+        let known = Set(sandboxes)
+        let rules = rules.filter { rule in rule.sandbox.map(known.contains) ?? true }
+        self.rules = rules
+        var rows: [String: Row] = [:]
+        for (key, all) in Dictionary(grouping: rules, by: \.key) {
+            let section: Section = all.contains { $0.source == .yours } ? .yours
+                : all.contains { $0.source == .organization } ? .organization
+                : all.contains { $0.source == .kit } ? .kits : .builtIn
+            rows[key] = Row(id: key, resource: all.map(\.resource).max { $0.count < $1.count } ?? key, section: section)
+        }
+        let whole = rules.filter { !$0.isPartial }
+        for (key, entries) in Dictionary(grouping: calls.filter { known.contains($0.sandbox) }, by: { NetworkRule.key($0.host) }) {
+            let bySandbox = Dictionary(entries.map { ($0.sandbox, $0.calls) }, uniquingKeysWith: +)
+            // Its own row, else under the narrowest rule that covers it, else a row with no rule.
+            if rows[key] != nil {
+                rows[key]?.calls.merge(bySandbox, uniquingKeysWith: +)
+                continue
+            }
+            var row = Row(id: key, resource: entries[0].host, calls: bySandbox)
+            if let rule = whole.filter({ NetworkRule.covers($0.resource, row.resource) }).max(by: { $0.key.count < $1.key.count }),
+               let section = rows[rule.key]?.section {
+                row.section = section
+                rows[rule.key]?.hosts.append(row)
+                rows[rule.key]?.calls.merge(bySandbox, uniquingKeysWith: +)
+            } else {
+                rows[key] = row
+            }
+        }
+        self.rows = rows.values.map { row in
+            var row = row
+            row.hosts.sort { ($1.total.total, $0.id) < ($0.total.total, $1.id) }
+            return row
+        }.sorted { $0.id < $1.id }
+    }
+
+    /// The rows with `query` in their host (or one under it), a section's together.
+    func sections(matching query: String = "", byCalls: Bool) -> [(section: Section, rows: [Row])] {
+        let query = query.trimmingCharacters(in: .whitespaces).lowercased()
+        let shown = query.isEmpty ? rows : rows.filter { $0.id.contains(query) || $0.hosts.contains { $0.id.contains(query) } }
+        return Section.allCases.compactMap { section in
+            var rows = shown.filter { $0.section == section }
+            if byCalls { rows.sort { ($1.total.total, $0.id) < ($0.total.total, $1.id) } }
+            return rows.isEmpty ? nil : (section, rows)
+        }
+    }
+
+    /// What `row` is in `sandbox`; nil: the rule for all of them.
+    func state(of row: Row, in sandbox: String?) -> State {
+        let here = rules.filter { $0.sandbox == nil || $0.sandbox == sandbox }
+        let own = here.filter { $0.key == row.id && $0.sandbox == sandbox }
+        let counting = here.filter { !$0.isPartial && NetworkRule.covers($0.resource, row.resource) }
+        var state = State()
+        // A block beats any allow, whoever it's from.
+        state.decision = counting.contains(where: \.blocks) ? .blocked : counting.isEmpty ? .none : .allowed
+        state.own = own.first { $0.blocks && !$0.isPartial } ?? own.first { !$0.isPartial } ?? own.first
+        state.isOwn = state.own.map { !$0.isPartial && $0.blocks == (state.decision == .blocked) } ?? false
+        state.isBlockedForAll = sandbox != nil && counting.contains { $0.blocks && $0.sandbox == nil }
+        return state
+    }
+
+    /// Whether every host is let through unless blocked (sbx's Open preset).
+    var isOpen: Bool { rules.contains { $0.key == "**" && $0.sandbox == nil && !$0.blocks && !$0.isPartial } }
+
+    /// What to ask sbx for `choice` to hold for `row` in `sandbox`.
+    func steps(for row: Row, in sandbox: String?, to choice: NetworkChoice) -> [NetworkRuleStep] {
+        let own = rules.filter { $0.key == row.id && $0.sandbox == sandbox && !$0.isPartial && [.yours, .builtIn].contains($0.source) }
+        func removing(_ rules: [NetworkRule]) -> [NetworkRuleStep] {
+            var seen = Set<String>()
+            return rules.filter { seen.insert($0.resource).inserted }.map { .remove($0) }
+        }
+        // (sbx refuses a rule while the opposite one is there.)
+        switch choice {
+        case .noRule: return removing(own)
+        case .allow, .allowForHour:
+            return removing(own.filter(\.blocks)) + (own.contains { !$0.blocks } ? [] : [.allow(row.resource, sandbox: sandbox)])
+        case .block:
+            return removing(own.filter { !$0.blocks }) + (own.contains(where: \.blocks) ? [] : [.block(row.resource, sandbox: sandbox)])
+        }
+    }
+}
+
+/// What a host can be set to, in one sandbox or all.
+enum NetworkChoice: CaseIterable, Sendable { case allow, allowForHour, block, noRule }
+
+enum NetworkRuleStep: Equatable, Sendable {
+    case remove(NetworkRule)
+    case allow(String, sandbox: String?)
+    case block(String, sandbox: String?)
+
+    /// What puts it back.
+    var undo: NetworkRuleStep? {
+        guard case .remove(let rule) = self else { return nil }
+        return rule.blocks ? .block(rule.resource, sandbox: rule.sandbox) : .allow(rule.resource, sandbox: rule.sandbox)
+    }
+}
+
+/// Settings ▸ Network: every sandbox's rules and calls, read while the pane is
+/// open, and changed there.
+@MainActor @Observable
+final class NetworkRulesModel {
+    /// Where it's all read and changed: sbx (tests have their own).
+    struct Source {
+        var rules: @MainActor () async -> [NetworkRule]?
+        var calls: @MainActor () async -> [NetworkCalls.Entry]?
+        var sandboxes: @MainActor () async -> [String]?
+        var apply: @MainActor (NetworkRuleStep) async throws -> Void
+        var allowances = NetworkAllowances()
+
+        static var sbx: Source {
+            let client = SbxClient.shared
+            return Source(rules: { await client.networkRules() }, calls: { await client.networkCalls() },
+                          sandboxes: { try? await client.list().map(\.name) }, apply: { try await client.applyNetworkRule($0) })
+        }
+    }
+
+    private(set) var grid = NetworkGrid()
+    private(set) var allowances: [NetworkAllowance] = []
+    private(set) var hasLoaded = false
+    /// sbx couldn't say.
+    private(set) var failed = false
+    /// Being changed: "host sandbox".
+    private(set) var changing: Set<String> = []
+    private let source: Source
+
+    init(source: Source = .sbx) { self.source = source }
+
+    func load() async {
+        let (readRules, readCalls, readSandboxes) = (source.rules, source.calls, source.sandboxes)
+        async let rules = readRules()
+        async let calls = readCalls()
+        async let sandboxes = readSandboxes()
+        let (found, called, names) = await (rules, calls, sandboxes)
+        hasLoaded = true
+        failed = found == nil
+        guard let found else { return }
+        // (With no list of sandboxes, the ones with a rule.)
+        let columns = names ?? Array(Set(found.compactMap(\.sandbox)))
+        let grid = NetworkGrid(sandboxes: columns.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+                               rules: found, calls: called ?? [])
+        if grid != self.grid { self.grid = grid }
+        allowances = source.allowances.all
+    }
+
+    /// When the hour a host was allowed for in `sandbox` is over.
+    func until(_ row: NetworkGrid.Row, in sandbox: String?) -> Date? {
+        allowances.first { $0.sandbox == sandbox && NetworkRule.key($0.destination) == row.id }?.until
+    }
+
+    static func changeKey(_ row: NetworkGrid.Row, _ sandbox: String?) -> String { "\(row.id) \(sandbox ?? "*")" }
+
+    /// Set a host in a sandbox (nil: all of them); nil when sbx took it, else
+    /// what went wrong, with the rules as they were.
+    func set(_ row: NetworkGrid.Row, in sandbox: String?, to choice: NetworkChoice) async -> String? {
+        let key = Self.changeKey(row, sandbox)
+        changing.insert(key)
+        defer { changing.remove(key) }
+        let steps = grid.steps(for: row, in: sandbox, to: choice)
+        let before = sandbox.flatMap { sandbox in
+            source.allowances.all.first { $0.sandbox == sandbox && NetworkRule.key($0.destination) == row.id }
+        }
+        if let before { source.allowances.remove(sandbox: before.sandbox, destination: before.destination) }
+        if choice == .allowForHour, let sandbox {
+            // Noted first: a rule nobody remembers would last. (By the name its rule has.)
+            let own = grid.state(of: row, in: sandbox).own
+            source.allowances.add(NetworkAllowance(sandbox: sandbox, destination: own.map { $0.blocks ? row.resource : $0.resource } ?? row.resource,
+                                                   until: .now + NetworkAllowance.duration))
+        }
+        var done: [NetworkRuleStep] = []
+        do {
+            for step in steps {
+                try await source.apply(step)
+                done.append(step)
+            }
+            await load()
+            return nil
+        } catch {
+            for step in done.reversed() { if let undo = step.undo { try? await source.apply(undo) } }
+            if choice == .allowForHour, let sandbox {
+                for each in source.allowances.all where each.sandbox == sandbox && NetworkRule.key(each.destination) == row.id {
+                    source.allowances.remove(sandbox: sandbox, destination: each.destination)
+                }
+            }
+            if let before { source.allowances.add(before) }
+            await load()
+            return error.localizedDescription
+        }
+    }
+
+    /// A rule for a host that may have no row yet.
+    func add(_ host: String, in sandbox: String?, to choice: NetworkChoice) async -> String? {
+        let key = NetworkRule.key(host)
+        let row = grid.rows.lazy.flatMap { [$0] + $0.hosts }.first { $0.id == key }
+        return await set(row ?? NetworkGrid.Row(id: key, resource: host), in: sandbox, to: choice)
+    }
+}

@@ -72,6 +72,11 @@ struct CanvasRef: Codable, Hashable, Sendable {
 /// browns; picked from the row's menu.
 enum DesignColor: String, Codable, CaseIterable, Sendable {
     case teal, violet, blue, pink, green
+    // Only ever picked: a session's own doesn't change as the list grows.
+    case red, orange, yellow, gray
+
+    /// The ones given to a session that hasn't been given one.
+    static let automatic: [DesignColor] = [.teal, .violet, .blue, .pink, .green]
 
     var title: String { rawValue.capitalized }
 
@@ -83,15 +88,19 @@ enum DesignColor: String, Codable, CaseIterable, Sendable {
         case .blue: "#5AA8FF"
         case .pink: "#FF7EB6"
         case .green: "#7ED67E"
+        case .red: "#F2777A"
+        case .orange: "#F09A5A"
+        case .yellow: "#DDB040"
+        case .gray: "#98A0AA"
         }
     }
 
     /// The one a new design session gets: the least used among `taken`, the
     /// list's order breaking ties.
     static func next(after taken: [DesignColor]) -> DesignColor {
-        allCases.min { a, b in
+        automatic.min { a, b in
             let ca = taken.filter { $0 == a }.count, cb = taken.filter { $0 == b }.count
-            return ca != cb ? ca < cb : allCases.firstIndex(of: a)! < allCases.firstIndex(of: b)!
+            return ca != cb ? ca < cb : automatic.firstIndex(of: a)! < automatic.firstIndex(of: b)!
         } ?? .teal
     }
 
@@ -99,7 +108,41 @@ enum DesignColor: String, Codable, CaseIterable, Sendable {
     /// keeps the same one.
     static func fallback(for id: UUID) -> DesignColor {
         let sum = id.uuidString.unicodeScalars.reduce(0) { $0 + Int($1.value) }
-        return allCases[sum % allCases.count]
+        return automatic[sum % automatic.count]
+    }
+}
+
+/// What a session's badge shows in place of its agent's mark: a symbol, or a
+/// letter or number (or an emoji). Saved as `symbol:hammer`, `text:A`.
+enum SessionIcon: Hashable, Codable, Sendable {
+    case symbol(String), text(String)
+
+    /// The most a badge has room for.
+    static let maxLength = 2
+
+    /// What was typed for it: its first characters, or nil for nothing.
+    init?(typed: String) {
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxLength)
+        guard !text.isEmpty else { return nil }
+        self = .text(String(text))
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer(), saved = try container.decode(String.self)
+        let parts = saved.split(separator: ":", maxSplits: 1).map(String.init)
+        switch (parts.first, parts.count) {
+        case ("symbol", 2): self = .symbol(parts[1])
+        case ("text", 2): self = .text(String(parts[1].prefix(Self.maxLength)))
+        default: throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not an icon: \(saved)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .symbol(let name): try container.encode("symbol:" + name)
+        case .text(let text): try container.encode("text:" + text)
+        }
     }
 }
 
@@ -175,11 +218,13 @@ struct Session: Identifiable, Codable, Hashable {
             openCanvases = boards.map { CanvasRef(board: $0) }
         }
     }
-    /// A design session's color (nil: not a design session, or one from
-    /// before colors — `designTint` picks one).
+    /// Its color, given with its first canvas or browser, or picked (nil: its
+    /// agent's; a board from before colors has one from `designTint`).
     var designColor: DesignColor?
+    /// What its badge shows, picked in the sidebar (nil: its agent's mark).
+    var icon: SessionIcon?
     /// Its canvases are put away: selecting the session doesn't open them
-    /// beside the chat (the strip's Design button shows the same ones again).
+    /// beside the chat (Show Apps shows the same ones again).
     var boardHidden = false
     /// Its name in the sidebar, folded or unfolded by the person; nil: neither yet.
     var isFolded: Bool?
@@ -207,6 +252,8 @@ struct Session: Identifiable, Codable, Hashable {
     var isDesign: Bool { !boards.isEmpty }
     /// A design session's color, whatever it was made with.
     var designTint: DesignColor? { boards.isEmpty ? nil : designColor ?? DesignColor.fallback(for: id) }
+    /// Its badge's color (nil: its agent's).
+    var badgeTint: DesignColor? { designTint ?? designColor }
 
     /// The agent whose container this session runs in: the override when present,
     /// otherwise the session's own agent.
@@ -348,7 +395,7 @@ struct Session: Identifiable, Codable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case id, folderID, agent, name, order, workdir, transcriptID, createdAt, lastActiveAt, containerAgent
-        case transcriptWorkdir, forkedFrom, forkedAt, firstPrompt, recentPrompts, generatedName, board, designColor, boardHidden, runner
+        case transcriptWorkdir, forkedFrom, forkedAt, firstPrompt, recentPrompts, generatedName, board, designColor, icon, boardHidden, runner
         case boards, openCanvases
         case isFolded = "folded"
         case placeInList = "position"
@@ -387,6 +434,7 @@ struct Session: Identifiable, Codable, Hashable {
         if let several = (try? c.decodeIfPresent([String].self, forKey: .boards)) ?? nil, !several.isEmpty { boards = several }
         if let open = (try? c.decodeIfPresent([CanvasRef].self, forKey: .openCanvases)) ?? nil { openCanvases = open }
         designColor = try? c.decodeIfPresent(DesignColor.self, forKey: .designColor)
+        icon = try? c.decodeIfPresent(SessionIcon.self, forKey: .icon)
         boardHidden = try c.decodeIfPresent(Bool.self, forKey: .boardHidden) ?? false
         isFolded = try? c.decodeIfPresent(Bool.self, forKey: .isFolded)
         placeInList = try? c.decodeIfPresent(Int.self, forKey: .placeInList)
@@ -421,6 +469,7 @@ struct Session: Identifiable, Codable, Hashable {
         // (One board's, whole, is what decoding assumes; several's aren't.)
         if boards.count > 1 || openCanvases != boards.map({ CanvasRef(board: $0) }) { try c.encode(openCanvases, forKey: .openCanvases) }
         try c.encodeIfPresent(designColor, forKey: .designColor)
+        try c.encodeIfPresent(icon, forKey: .icon)
         if boardHidden { try c.encode(true, forKey: .boardHidden) }
         try c.encodeIfPresent(isFolded, forKey: .isFolded)
         try c.encodeIfPresent(placeInList, forKey: .placeInList)

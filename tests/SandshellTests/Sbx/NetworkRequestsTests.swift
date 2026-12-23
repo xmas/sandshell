@@ -248,3 +248,211 @@ struct StatusMenuNetworkTests {
         #expect(StatusMenuModel(entries: []).headline == "No agents working")
     }
 }
+
+// MARK: - Settings ▸ Network
+
+/// The rules sbx lists, the calls it counts, and the grid made of both.
+struct NetworkGridTests {
+    static let approved = """
+    { "rules": [
+      { "id": "a550148b", "name": "approval:a550148b", "policy_id": "d32aba9f", "scope": "sandbox:gathr-space-v1",
+        "applies_to": "sandbox:gathr-space-v1", "resource_type": "network", "decision": "allow", "resources": ["claude.ai:443"],
+        "origin": "scoped", "layer": "local", "status": "active", "editable": true, "sandbox_id": "gathr-space-v1",
+        "provenance": { "created_via": "approval" }, "actions": ["net:connect:tcp"] } ] }
+    """
+
+    @Test func aRuleAsSbxListsIt() {
+        #expect(NetworkRule.parse(Self.approved) == [NetworkRule(resource: "claude.ai:443", sandbox: "gathr-space-v1")])
+        #expect(NetworkRule.parse(#"{"rules":null}"#) == [] && NetworkRule.parse("no daemon") == nil)
+    }
+
+    @Test(arguments: [("kit", "local", "added", NetworkRule.Source.kit), ("scoped", "local", "provisioned", .kit), ("org", "org", "", .organization),
+                      ("local", "local", "default", .builtIn), ("local", "local", "added", .yours)])
+    func saysWhoseItIs(origin: String, layer: String, created: String, source: NetworkRule.Source) {
+        let json = #"{"rules":[{"scope":"global","applies_to":"all","resource_type":"network","decision":"deny","resources":["a.com","b.com"],"#
+            + #""origin":"\#(origin)","layer":"\#(layer)","status":"active","provenance":{"created_via":"\#(created)"},"actions":["net:connect:tcp","net:connect:udp"]},"#
+            + #"{"scope":"global","resource_type":"network","decision":"allow","resources":["old.com"],"status":"inactive"}]}"#
+        #expect(NetworkRule.parse(json) == ["a.com", "b.com"].map { NetworkRule(resource: $0, blocks: true, source: source) })
+    }
+
+    /// The preset's catch-all only decides when no rule does; a person's own block of everything wins.
+    @Test(arguments: [("default-deny-all", "default", false), ("default-deny-all", "", false), ("r1", "default", false), ("r1", "", false),
+                      ("r1", "added", true), ("r1", "approval", true)])
+    func thePresetsCatchAllIsNoBlock(name: String, created: String, blocks: Bool) throws {
+        let json = #"{"rules":[{"name":"\#(name)","scope":"global","applies_to":"all","resource_type":"network","decision":"deny","resources":["**"],"#
+            + #""origin":"local","layer":"local","status":"active","provenance":{"created_via":"\#(created)"},"actions":["net:connect:tcp"]},"#
+            + #"{"scope":"global","applies_to":"all","resource_type":"network","decision":"allow","resources":["events.com"],"#
+            + #""origin":"local","layer":"local","status":"active","provenance":{"created_via":"added"},"actions":["net:connect:tcp"]}]}"#
+        let grid = NetworkGrid(sandboxes: ["agate"], rules: try #require(NetworkRule.parse(json)),
+                               calls: [Self.called("events.com:443", "agate", 171, refused: true), Self.called("other.com:443", "agate", 3, refused: true)])
+        let events = try #require(grid.rows.first { $0.id == "events.com" })
+        for sandbox in ["agate", nil] {
+            let state = grid.state(of: events, in: sandbox)
+            #expect(state.decision == (blocks ? .blocked : .allowed))
+            #expect(state.isBlockedForAll == (blocks && sandbox != nil))
+        }
+        #expect(grid.state(of: events, in: nil).isOwn == !blocks)
+        let other = grid.rows.first { $0.id == "other.com" }
+        #expect((other?.section == .called) == !blocks, "with no rule of its own, it's a host that was called")
+        if let other { #expect(grid.state(of: other, in: "agate").decision == .none, "it asks") }
+        #expect(!grid.isOpen)
+    }
+
+    /// As sbx printed it on 2026-10-19, with a blocked one and what isn't a call.
+    @Test func theCallsAsSbxCountsThem() throws {
+        let json = """
+        { "updated_at": "2026-10-19T14:51:03.499694-07:00", "allowed": [
+            { "sandbox_id": "box", "host": "ports.ubuntu.com:80", "proxy_type": "forward", "count": 20,
+              "first_seen": "2026-10-17T14:06:58.450394-07:00", "last_seen": "2026-10-19T14:50:57.833808-07:00" },
+            { "sandbox_id": "box", "host": "app.example.com", "proxy_type": "browser-open", "count": 1 } ],
+          "blocked": [
+            { "sandbox_id": "box", "host": "ads.example.com:443", "proxy_type": "transparent", "rule": "domain-blocked", "count": 3 },
+            { "sandbox_id": "box", "host": "<further blocked attempts>", "count": 9 } ] }
+        """
+        let calls = try #require(NetworkCalls.parse(json))
+        #expect(calls.map(\.host) == ["ports.ubuntu.com:80", "ads.example.com:443"])
+        #expect(calls[0].calls.letThrough == 20 && calls[1].calls.refused == 3)
+        #expect(try #require(calls[0].calls.first) < #require(calls[0].calls.last))
+        #expect(NetworkCalls.parse(#"{"allowed":null,"blocked":[]}"#) == [])
+    }
+
+    @Test(arguments: [("**", "a.b.com:443", true), ("**.b.com", "a.b.com:443", true), ("**.b.com", "x.a.b.com:80", true), ("**.b.com", "b.com:443", false),
+                      ("*.b.com", "a.b.com:443", true), ("*.b.com", "x.a.b.com:443", false), ("*.b.com", "**.b.com", false), ("**.b.com", "*.b.com", true),
+                      ("b.com", "b.com:8080", true), ("b.com:443", "b.com:8080", false), ("b.com:443", "b.com", true), ("b.com", "ab.com:443", false)])
+    func whatARuleCovers(pattern: String, host: String, covers: Bool) {
+        #expect(NetworkRule.covers(pattern, host) == covers)
+    }
+
+    static func called(_ host: String, _ sandbox: String, _ count: Int, refused: Bool = false) -> NetworkCalls.Entry {
+        .init(sandbox: sandbox, host: host, calls: NetworkCalls(letThrough: refused ? 0 : count, refused: refused ? count : 0))
+    }
+
+    static let grid = NetworkGrid(
+        sandboxes: ["agate", "code"],
+        rules: [.init(resource: "huggingface.co:443", sandbox: "agate"), .init(resource: "**.sentry.io", blocks: true),
+                .init(resource: "x.sentry.io", sandbox: "code"), .init(resource: "gone.com", sandbox: "deleted"),
+                .init(resource: "hub.berg.dev", sandbox: "code", source: .kit), .init(resource: "registry.npmjs.org:443", source: .builtIn)],
+        calls: [called("huggingface.co:443", "agate", 6), called("huggingface.co:443", "code", 2, refused: true),
+                called("o1.sentry.io:443", "code", 4, refused: true), called("o2.sentry.io:443", "agate", 5, refused: true),
+                called("registry.npmjs.org:443", "code", 38), called("pypi.org:443", "code", 1, refused: true), called("a.com:443", "deleted", 99)])
+
+    private func row(_ id: String) throws -> NetworkGrid.Row { try #require(Self.grid.rows.first { $0.id == id }) }
+
+    @Test func hostsAreRowsWithTheirCalls() throws {
+        let sections = Self.grid.sections(byCalls: true)
+        #expect(sections.map(\.section) == [.yours, .called, .kits, .builtIn])
+        #expect(sections[0].rows.map(\.id) == ["**.sentry.io", "huggingface.co", "x.sentry.io"], "the most called first")
+        #expect(Self.grid.sections(byCalls: false)[0].rows.map(\.id) == ["**.sentry.io", "huggingface.co", "x.sentry.io"])
+        #expect(!Self.grid.rows.contains { ["gone.com", "a.com"].contains($0.id) }, "a sandbox that's gone has no column")
+        let sentry = try row("**.sentry.io")
+        #expect(sentry.total.refused == 9 && sentry.hosts.map(\.id) == ["o2.sentry.io", "o1.sentry.io"], "a pattern has the hosts called under it")
+        #expect(try row("huggingface.co").calls["code"]?.refused == 2 && row("huggingface.co").total.total == 8)
+        #expect(Self.grid.sections(matching: "O1.sentry", byCalls: true).flatMap(\.rows).map(\.id) == ["**.sentry.io"])
+    }
+
+    @Test func aBlockWinsAndAHostFollowsTheRuleForAll() throws {
+        let grid = Self.grid
+        let own = grid.state(of: try row("huggingface.co"), in: "agate")
+        #expect(own.decision == .allowed && own.isOwn)
+        #expect(grid.state(of: try row("huggingface.co"), in: "code").decision == .none, "it asks")
+        let beaten = grid.state(of: try row("x.sentry.io"), in: "code")
+        #expect(beaten.decision == .blocked && !beaten.isOwn && beaten.isBlockedForAll, "its own allow doesn't count")
+        let followed = grid.state(of: try row("registry.npmjs.org"), in: "agate")
+        #expect(followed.decision == .allowed && !followed.isOwn)
+        #expect(grid.state(of: try row("**.sentry.io"), in: nil).isOwn)
+        #expect(!grid.isOpen && NetworkGrid(sandboxes: [], rules: [.init(resource: "**", source: .builtIn)], calls: []).isOpen)
+    }
+
+    @Test func aChangeTakesTheOppositeRuleAwayFirst() throws {
+        let grid = Self.grid, face = try row("huggingface.co"), sentry = try row("**.sentry.io")
+        let allowed = NetworkRule(resource: "huggingface.co:443", sandbox: "agate")
+        #expect(grid.steps(for: face, in: "agate", to: .block) == [.remove(allowed), .block("huggingface.co:443", sandbox: "agate")])
+        #expect(grid.steps(for: face, in: "agate", to: .allow) == [], "as it is")
+        #expect(grid.steps(for: face, in: "agate", to: .noRule) == [.remove(allowed)])
+        #expect(grid.steps(for: face, in: "code", to: .allowForHour) == [.allow("huggingface.co:443", sandbox: "code")])
+        #expect(grid.steps(for: sentry, in: nil, to: .allow)
+                == [.remove(.init(resource: "**.sentry.io", blocks: true)), .allow("**.sentry.io", sandbox: nil)])
+        #expect(grid.steps(for: try row("hub.berg.dev"), in: "code", to: .noRule) == [], "a kit's isn't ours to take away")
+    }
+
+    @Test(arguments: [("https://Example.com/a?b", "example.com"), (" **.x.com ", "**.x.com"), ("localhost:5173", "localhost:5173"),
+                      ("*", nil), ("", nil), ("a.com,b.com", nil), ("--force", nil), ("a b", nil)])
+    func aTypedHost(typed: String, host: String?) { #expect(NetworkRule.host(typed: typed) == host) }
+}
+
+@MainActor
+struct NetworkRulesModelTests {
+    private struct Refused: LocalizedError { var errorDescription: String? { "sbx said no" } }
+
+    /// An sbx of two sandboxes that keeps its rules here.
+    @MainActor private final class FakeSbx {
+        var rules = [NetworkRule(resource: "huggingface.co:443", sandbox: "agate")]
+        var refuses = false
+        let defaults: UserDefaults, suite = "network-rules-\(UUID().uuidString)"
+        init() { defaults = UserDefaults(suiteName: suite)! }
+        isolated deinit { defaults.removePersistentDomain(forName: suite) }
+
+        func apply(_ step: NetworkRuleStep) throws {
+            switch step {
+            case .remove(let rule): rules.removeAll { $0 == rule }
+            case .allow(let host, let sandbox): rules.append(.init(resource: host, sandbox: sandbox))
+            case .block(let host, let sandbox):
+                if refuses { throw Refused() }
+                rules.append(.init(resource: host, sandbox: sandbox, blocks: true))
+            }
+        }
+        var allowances: NetworkAllowances { NetworkAllowances(defaults: defaults) }
+        var model: NetworkRulesModel {
+            NetworkRulesModel(source: .init(rules: { self.rules }, calls: { [] }, sandboxes: { ["code", "agate"] },
+                                            apply: { try self.apply($0) }, allowances: allowances))
+        }
+    }
+
+    @Test func changesARuleAndShowsIt() async throws {
+        let sbx = FakeSbx(), model = sbx.model
+        await model.load()
+        #expect(model.grid.sandboxes == ["agate", "code"])
+        let row = try #require(model.grid.rows.first)
+        #expect(await model.set(row, in: "agate", to: .block) == nil)
+        #expect(sbx.rules == [.init(resource: "huggingface.co:443", sandbox: "agate", blocks: true)])
+        #expect(model.grid.state(of: row, in: "agate").decision == .blocked && model.changing.isEmpty)
+        #expect(await model.add("example.com", in: nil, to: .allow) == nil)
+        #expect(sbx.rules.last == .init(resource: "example.com"))
+    }
+
+    @Test func aRefusedChangePutsTheOldRuleBack() async throws {
+        let sbx = FakeSbx(), model = sbx.model
+        sbx.refuses = true
+        await model.load()
+        let row = try #require(model.grid.rows.first)
+        #expect(await model.set(row, in: "agate", to: .block) == "sbx said no")
+        #expect(sbx.rules == [.init(resource: "huggingface.co:443", sandbox: "agate")])
+    }
+
+    @Test func anHourIsNotedUntilItsSetToSomethingElse() async throws {
+        let sbx = FakeSbx(), model = sbx.model
+        await model.load()
+        let row = try #require(model.grid.rows.first)
+        #expect(await model.set(row, in: "code", to: .allowForHour) == nil)
+        #expect(sbx.allowances.destinations(in: "code") == ["huggingface.co:443"] && model.until(row, in: "code") != nil)
+        #expect(await model.set(row, in: "code", to: .allow) == nil)
+        #expect(sbx.allowances.all.isEmpty && sbx.rules.count == 2, "it lasts now")
+        #expect(await model.set(row, in: "code", to: .noRule) == nil)
+        #expect(sbx.rules.count == 1)
+    }
+
+    @Test func aCellSaysWhatItIsAndOffersWhatItCanBe() {
+        func cell(_ state: NetworkGrid.State, _ sandbox: String? = "agate", calls: Int = 0, asking: Bool = false) -> NetworkRuleCell {
+            NetworkRuleCell(host: "a.com", sandbox: sandbox, state: state, until: nil, calls: NetworkCalls(letThrough: calls),
+                            isAsking: asking, isChanging: false) { _ in }
+        }
+        let own = cell(.init(decision: .allowed, own: .init(resource: "a.com", sandbox: "agate"), isOwn: true), calls: 1204)
+        #expect(own.look.word == "Allow" && own.details.contains("1,204 let through"))
+        #expect(own.menu().items.filter { $0.state == .on }.map(\.title) == ["Allow"])
+        #expect(cell(.init()).look.word == "asks" && cell(.init(), nil).look.word == "–" && cell(.init(), asking: true).look.word == "Asking")
+        #expect(!cell(.init(), nil).menu().items.contains { $0.title == "Allow for 1 Hour" }, "an hour is one sandbox's")
+        let beaten = cell(.init(decision: .blocked, isBlockedForAll: true))
+        #expect(beaten.look.word == "blocked" && beaten.menu().items.filter(\.isEnabled).map(\.title).contains("Block"))
+        #expect(beaten.menu().items.first { $0.title == "Allow" }?.isEnabled == false)
+    }
+}

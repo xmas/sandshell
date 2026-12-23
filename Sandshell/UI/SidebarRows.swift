@@ -502,6 +502,8 @@ final class SessionCellView: NSTableCellView {
     var sessionID: UUID?
     private weak var owner: SidebarListController?
     private let badge = AgentBadgeView(side: SidebarMetrics.badgeSide, fontSize: 9, radius: 6)
+    /// Over the badge: picks its color and icon; a pencil while the pointer's there.
+    private let lookButton = NSButton()
     private let forkGlyph = NSImageView()
     private let nameLabel = NSTextField.sidebarLabel(.role(.body))
     /// Behind the name while it's renamed: a soft field in the sidebar's own
@@ -509,7 +511,7 @@ final class SessionCellView: NSTableCellView {
     private let renameBackdrop = NSView()
     private let timeLabel = NSTextField.sidebarLabel(.role(.code))
     private let closeButton = NSButton()
-    /// It has a board (its mark is a palette in its color).
+    /// It has a board.
     private var isDesign = false
     private let glyphSlot = NSView()
     private var glyphWidth: NSLayoutConstraint!
@@ -649,8 +651,22 @@ final class SessionCellView: NSTableCellView {
         openButton.configureSymbol("plus", label: "Open…", pointSize: TypeRole.meta.symbolPointSize, tint: palette.muted,
                                    target: self, action: #selector(openClicked), id: "session-open")
 
+        lookButton.translatesAutoresizingMaskIntoConstraints = false
+        lookButton.isBordered = false
+        lookButton.title = ""
+        lookButton.imagePosition = .imageOnly
+        lookButton.contentTintColor = .white
+        lookButton.wantsLayer = true
+        lookButton.layer?.cornerRadius = 6
+        lookButton.target = self
+        lookButton.action = #selector(lookClicked)
+        lookButton.toolTip = "Icon and Color…"
+        lookButton.setAccessibilityLabel("Icon and Color…")
+        lookButton.setAccessibilityIdentifier("session-look")
+
         addSubview(chevron)
         addSubview(badge)
+        addSubview(lookButton)
         addSubview(text)
         leading = badge.leadingAnchor.constraint(equalTo: leadingAnchor)
         glyphWidth = glyphSlot.widthAnchor.constraint(equalToConstant: 7)
@@ -658,6 +674,10 @@ final class SessionCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             leading,
             badgeTop,
+            lookButton.leadingAnchor.constraint(equalTo: badge.leadingAnchor),
+            lookButton.trailingAnchor.constraint(equalTo: badge.trailingAnchor),
+            lookButton.topAnchor.constraint(equalTo: badge.topAnchor),
+            lookButton.bottomAnchor.constraint(equalTo: badge.bottomAnchor),
             chevron.trailingAnchor.constraint(equalTo: badge.leadingAnchor, constant: -6),
             chevron.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             text.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: SidebarMetrics.badgeGap),
@@ -702,11 +722,7 @@ final class SessionCellView: NSTableCellView {
             badge.centerYAnchor.constraint(equalTo: titleRow.centerYAnchor).isActive = true
         }
         isDesign = session.isDesign
-        if let tint = session.designTint {
-            badge.configureDesign(tint.color, agent: session.agent)
-        } else {
-            badge.configure(session.agent)
-        }
+        badge.configure(session.agent, tint: session.badgeTint?.color, icon: session.icon)
         agentName = session.agent.displayName
         leading.constant = SidebarMetrics.rowInset + 1 + SidebarMetrics.chevronWidth + 6 + (nested ? SidebarMetrics.childIndent : 0)
         forkGlyph.isHidden = !nested
@@ -829,7 +845,9 @@ final class SessionCellView: NSTableCellView {
     // MARK: Hover: the close button takes the time's place (one line: the mark's)
 
     private func syncHover() {
-        let hovered = window.map { $0.isKeyWindow && bounds.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil)) } ?? false
+        let pointer = window.flatMap { $0.isKeyWindow ? convert($0.mouseLocationOutsideOfEventStream, from: nil) : nil }
+        let hovered = pointer.map(bounds.contains) ?? false
+        showsPencil = pointer.map(badge.frame.contains) ?? false
         closeButton.isHidden = !hovered || isRenaming
         timeLabel.isHidden = isOneLine || !closeButton.isHidden
         foldedLabel.isHidden = !isOneLine || !fold.isFolded || fold.word.isEmpty
@@ -849,6 +867,19 @@ final class SessionCellView: NSTableCellView {
     override func mouseEntered(with event: NSEvent) { syncHover() }
     override func mouseExited(with event: NSEvent) { syncHover() }
     override func mouseMoved(with event: NSEvent) { syncHover() }
+
+    /// The pointer's on the badge: a click picks its look.
+    private var showsPencil = false {
+        didSet {
+            guard showsPencil != oldValue else { return }
+            lookButton.image = showsPencil ? NSImage(systemSymbolName: "pencil", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: SidebarMetrics.badgeSide * 0.5, weight: .bold)) : nil
+            lookButton.layer?.backgroundColor = showsPencil ? NSColor.black.withAlphaComponent(0.5).cgColor : nil
+        }
+    }
+    @objc private func lookClicked() { if let sessionID { owner?.showLook(of: sessionID) } }
+    /// Where the badge is, for what opens under it.
+    var badgeRect: NSRect { badge.frame }
 
     @objc private func closeClicked() { if let sessionID { owner?.closeSessionFromRow(sessionID) } }
     @objc private func chevronClicked() { if let sessionID { owner?.setFolded(!fold.isFolded, of: sessionID) } }
@@ -933,6 +964,8 @@ final class SessionCellView: NSTableCellView {
     var debugForkGlyphShown: Bool { !forkGlyph.isHidden }
     var debugSpinning: Bool { !spinner.isHidden && spinner.isAnimating }
     var debugBadgeMinX: CGFloat { badge.frame.minX }
+    var debugBadge: AgentBadgeView { badge }
+    var debugLookButton: NSButton { lookButton }
     var debugBadgeAlpha: CGFloat { badge.alphaValue }
     /// Every label showing, for the no-wrap checks.
     var debugLabels: [NSTextField] {

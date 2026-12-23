@@ -24,10 +24,11 @@ struct InspectorView: View {
             tabStrip
             Divider()
             paneContent
-                .frame(width: InspectorMetrics.paneWidth, height: InspectorMetrics.paneHeight, alignment: .top)
+                .frame(width: pane == .network ? nil : InspectorMetrics.paneWidth, height: InspectorMetrics.paneHeight, alignment: .top)
                 .clipped()
         }
-        .frame(width: InspectorMetrics.paneWidth + 20)
+        // (Network's grid is as wide as its sandboxes need.)
+        .frame(width: pane == .network ? nil : InspectorMetrics.paneWidth + 20)
         .background(.windowBackground)
         // Esc closes (no Done button: it's a window, with a close button).
         .background {
@@ -67,6 +68,8 @@ struct InspectorView: View {
                 ContentUnavailableView("No Folder Open", systemImage: "shippingbox",
                                        description: Text("Open a folder to list this Mac’s sandboxes."))
             }
+        case .network:
+            NetworkRulesPane()
         case .remote:
             Form { RemoteControlSettingsSection(hub: .shared, devices: .shared) }
                 .formStyle(.grouped)

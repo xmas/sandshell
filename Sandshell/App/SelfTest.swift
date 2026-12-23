@@ -3942,17 +3942,17 @@ enum SelfTest {
               "a write to its board: drawing, its bar names who, and the light's behind it")
         snapshot(window, "canvas-design-drawing")
         check(await until(10) { !ws.drawingSessions.contains(id) && card().map { tree.debugLight($0) == 0 } == true }, "it stops with no turn running")
-        // The Design chip: put the board away, show it again.
-        tree.toggleBoard(ofSession: id)
+        // Hide Apps: put the board away, show it again.
+        tree.toggleApps(of: id)
         check(await until(5) { ws.session(id: id)?.boardHidden == true
                   && !tree.panes.contains { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL } },
-              "Design puts the board away")
+              "Hide Apps puts the board away")
         ws.selection = nil
         ws.selection = .session(id)
         await wait(0.5)
         check(!tree.panes.contains { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL },
               "selecting the chat doesn't bring it back")
-        tree.toggleBoard(ofSession: id)
+        tree.toggleApps(of: id)
         check(await until(5) { ws.session(id: id)?.boardHidden == false
                   && tree.panes.contains { $0.shownBoard?.standardizedFileURL == folder.standardizedFileURL } },
               "and shows it again, beside the chat")

@@ -1077,6 +1077,7 @@ final class WorkspaceController: ObservableObject {
     /// (declined rebuild prompt), a mismatch is expected and the rebuild settles it.
     /// Asked once any session launching has its `sbx exec` in.
     func refreshKitDrift(for agent: AgentKind) {
+        guard !AppDelegate.isHostingTests else { return }
         let name = containerName(for: agent)
         let configured = KitStore.kits(resolvedKits(), for: agent)
         let expected = configSignature(mounts: resolvedMounts(), kits: configured, agent: agent)
@@ -2927,11 +2928,11 @@ extension WorkspaceController {
     }
 
     /// Take a canvas from beside a chat. Its last one is put away instead, so
-    /// the strip's Design button brings it back.
+    /// Show Apps brings it back.
     func closeCanvas(_ ref: CanvasRef, in id: UUID) {
         changeCanvases(of: id) { session in
             let left = session.openCanvases.filter { !$0.matches(ref) }
-            // (A browser isn't what Design brings back.)
+            // (A browser isn't what that brings back.)
             if left.isEmpty, session.isDesign { session.boardHidden = true }
             if !left.isEmpty || !session.isDesign || ref.browser != nil { session.openCanvases = left }
         }
@@ -2969,16 +2970,16 @@ extension WorkspaceController {
         DesignColor.next(after: state.sessions.compactMap(pairTint))
     }
 
-    /// Pick a design session's color (the row's menu).
-    func setDesignColor(_ id: UUID, _ color: DesignColor) {
-        guard let index = state.sessions.firstIndex(where: { $0.id == id }), state.sessions[index].isDesign,
-              state.sessions[index].designColor != color else { return }
+    /// Pick a session's color and icon (its badge in the sidebar); nil: its agent's.
+    func setLook(_ id: UUID, color: DesignColor?, icon: SessionIcon?) {
+        guard let index = state.sessions.firstIndex(where: { $0.id == id }),
+              state.sessions[index].designColor != color || state.sessions[index].icon != icon else { return }
         state.sessions[index].designColor = color
+        state.sessions[index].icon = icon
         saveState()
     }
 
-    /// Put a chat's canvases away, or bring the same ones back (the strip's
-    /// Design button). Panes follow (`PaneTreeController`).
+    /// Put a chat's canvases away, or bring the same ones back. Panes follow (`PaneTreeController`).
     /// "Hide Apps", or "Show Apps" while a chat's canvases and browsers are
     /// away (nil: it has none).
     func appsTitle(of id: UUID) -> String? {

@@ -563,7 +563,7 @@ struct SidebarAccountHeaderTests {
 /// The top band's two toggles, and the folder's menu.
 @MainActor
 struct SidebarHeaderControlsTests {
-    @Test func filesHasAToggleAndTheMenuHasFolderSettings() throws {
+    @Test func folderSettingsHasAToggleAndAMenuItem() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "sidebar-header-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -573,14 +573,14 @@ struct SidebarHeaderControlsTests {
         sidebar.view.frame = NSRect(x: 0, y: 0, width: 260, height: 600)
         sidebar.view.layoutSubtreeIfNeeded()
         var pressed: [String] = []
-        sidebar.onToggleFiles = { pressed.append("files") }
+        sidebar.onToggleInspector = { pressed.append("inspector") }
         sidebar.onToggleSidebar = { pressed.append("sidebar") }
-        let files = sidebar.debugFilesToggle
-        #expect(files.accessibilityPerformPress() && pressed == ["files"])
-        #expect(files.accessibilityLabel() == "Show Files")
-        sidebar.filesShown = true
-        #expect(files.accessibilityLabel() == "Hide Files")
-        #expect(files.frame.maxX <= sidebar.view.bounds.maxX && files.frame.minX > PaneStripView.trafficLightsWidth)
+        let inspector = sidebar.debugInspectorToggle
+        #expect(inspector.accessibilityPerformPress() && pressed == ["inspector"])
+        #expect(inspector.accessibilityLabel() == "Show Folder Settings")
+        sidebar.inspectorShown = true
+        #expect(inspector.accessibilityLabel() == "Hide Folder Settings")
+        #expect(inspector.frame.maxX <= sidebar.view.bounds.maxX && inspector.frame.minX > PaneStripView.trafficLightsWidth)
         let menu = sidebar.debugWorkspaceMenu()
         #expect(menu.items.count > 1 && menu.items[1].title == "Folder Settings…" && menu.items[1].action != nil)
     }
@@ -709,6 +709,28 @@ final class SidebarFoldingTests {
     }
 
     private func has(_ row: Row) -> Bool { sidebar.rows.contains { $0.id == row.id } }
+
+    @Test func aSessionsBadgeHasTheColorAndIconPicked() async throws {
+        defer { done() }
+        try board("one", for: chat.id)
+        let given = try #require(controller.session(id: chat.id)?.badgeTint)
+        try await eventually("with a canvas: a color, and still its agent's logo") {
+            let badge = sidebar.debugCell(chat.id)?.debugBadge
+            return badge?.debugColor == given.color.cgColor && badge?.debugText == nil
+        }
+        controller.setLook(idle.id, color: .orange, icon: .text("L"))
+        try await eventually("any session can have one") {
+            let badge = sidebar.debugCell(idle.id)?.debugBadge
+            return badge?.debugColor == DesignColor.orange.color.cgColor && badge?.debugText == "L"
+        }
+        let cell = try #require(sidebar.debugCell(idle.id))
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.debugLookButton.frame == cell.badgeRect && cell.badgeRect.width == SidebarMetrics.badgeSide)
+        controller.setLook(idle.id, color: nil, icon: nil)
+        try await eventually("and give it back") {
+            sidebar.debugCell(idle.id)?.debugBadge.debugColor == AgentKind.claude.badgeColor.cgColor
+        }
+    }
 
     @Test func aNameFoldsOverItsChatAndOnlyThePersonFoldsIt() async throws {
         defer { done() }

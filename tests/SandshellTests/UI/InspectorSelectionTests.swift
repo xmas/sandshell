@@ -1,4 +1,6 @@
+import AppKit
 import Observation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import Sandshell
@@ -44,6 +46,7 @@ struct InspectorPaneTests {
     @Test func titlesAreCapitalized() {
         #expect(InspectorPane.general.title == "General")
         #expect(InspectorPane.sandboxes.title == "Sandboxes")
+        #expect(InspectorPane.network.title == "Network")
         #expect(InspectorPane.remote.title == "Remote")
     }
 
@@ -58,5 +61,60 @@ struct FolderSettingsPaneTests {
     @Test(arguments: FolderSettingsPane.allCases)
     func aPaneRoundTripsThroughItsName(pane: FolderSettingsPane) {
         #expect(FolderSettingsPane(rawValue: pane.rawValue) == pane)
+    }
+}
+
+/// The tray's width is the person's: picking a pane doesn't move its edge.
+@MainActor
+struct FolderSettingsTrayWidthTests {
+    @Test func everyPaneKeepsTheWidth() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "tray-width-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "tray-width-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let controller = WorkspaceController(workspace: Workspace(rootURL: root, containerName: "tray-width"),
+                                             store: try WorkspaceStore.shared(root: root))
+        let tray = FolderSettingsTrayController(workspace: controller, defaults: defaults)
+        let desk = NSViewController()
+        desk.view = NSView()
+        let split = NSSplitViewController()
+        split.addSplitViewItem(NSSplitViewItem(viewController: desk))
+        // As the window has it.
+        let item = NSSplitViewItem(viewController: tray)
+        item.holdingPriority = .init(270)
+        item.minimumThickness = FolderSettingsTrayController.minimumWidth
+        item.maximumThickness = 620
+        split.addSplitViewItem(item)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 780), styleMask: [.titled, .resizable],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 1240, height: 780))
+        for width in [FolderSettingsTrayController.minimumWidth, FolderSettingsTrayController.width] {
+            tray.attach(on: .general)
+            split.splitView.setPosition(1240 - width - split.splitView.dividerThickness, ofDividerAt: 0)
+            window.layoutIfNeeded()
+            let set = tray.view.frame.width
+            #expect(abs(set - width) < 2)
+            for pane in FolderSettingsPane.allCases + [.general] {
+                tray.model.pane = pane
+                RunLoop.main.run(until: .now + 0.05)
+                window.layoutIfNeeded()
+                #expect(tray.view.frame.width == set, "\(pane.title)")
+            }
+        }
+        // Nothing runs past its edges at its narrowest.
+        let room = FolderSettingsTrayController.minimumWidth - DeskView.gap
+        for pane in FolderSettingsPane.allCases {
+            tray.model.pane = pane
+            let content = NSHostingController(rootView: FolderSettingsView(controller: controller, model: tray.model) {})
+            #expect(content.sizeThatFits(in: NSSize(width: room, height: 700)).width <= room, "\(pane.title)")
+        }
+        tray.model.pane = .general
+        #expect(FolderSettingsPane.last(in: defaults) == .general)
     }
 }

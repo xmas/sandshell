@@ -608,8 +608,6 @@ final class TerminalStackController: NSViewController {
 
     /// The title strip's Hide Apps / Show Apps, for this session.
     var onToggleApps: ((UUID) -> Void)?
-    /// The strip's Design button: turn design on, then show or put away the board.
-    var onToggleBoard: ((UUID) -> Void)?
     /// A board in the transcript's artboard strip was clicked: show it, on that artboard.
     var onShowArtboard: ((URL, String?) -> Void)?
     /// Panes other than this chat and its canvases are open.
@@ -664,26 +662,21 @@ final class TerminalStackController: NSViewController {
         view.layer?.fade("borderColor", to: (user == nil ? desk.edge : desk.workEdge).cgColor, animated: animated)
     }
 
-    /// What the card is: its mark on the strip, the strip's Design button, its
-    /// ✕, and the chat's artboard strip.
+    /// What the card is: its mark on the strip, its ✕, and the chat's artboard strip.
     func updateDesign() {
         guard isViewLoaded else { return }
         var shown: PaneStripView.Shown?
-        var toggle: PaneStripView.DesignToggle?
         if let board = shownBoard {
             let id = boardOwner ?? controller.designSession(forBoard: board)
             shown = .canvas(tint: id.flatMap(controller.session(id:))?.designTint?.color)
         } else if shownBrowser != nil {
             shown = .browser
         } else if let id = shownSession, let session = controller.session(id: id) {
-            shown = .session(session.agent, tint: session.designTint?.color)
-            let isOut = controller.shownCanvases(of: id).contains { $0.browser == nil }
-            toggle = session.designTint.map { .on($0.color, shown: isOut) } ?? .off
+            shown = .session(session.agent, tint: session.badgeTint?.color, icon: session.icon)
             chats[id]?.setArtboardStrip(color: session.designTint?.color,
                                         board: session.boardHidden ? controller.boardFolder(of: session) : nil)
         }
         titleStrip.shown = shown
-        titleStrip.designToggle = toggle
         // An app's ✕ hides it. A chat's takes its apps too, so it's there
         // only when another pane would be left.
         titleStrip.canClose = boardOwner != nil || hasNeighbors && (shownSession == nil || othersWouldStay)
@@ -1085,9 +1078,6 @@ final class TerminalStackController: NSViewController {
         titleStrip.layoutItems = { [weak self] in self?.layoutItems() ?? [] }
         titleStrip.onToggleSidebar = { [weak self] in self?.onToggleSidebar?() }
         titleStrip.onToggleFiles = { [weak self] in self?.onToggleFiles?() }
-        titleStrip.onToggleDesign = { [weak self] in
-            if let id = self?.shownSession, self?.shownBoard == nil { self?.onToggleBoard?(id) }
-        }
         titleStrip.appsTitle = { [weak self] in self?.activeSessionID.flatMap { self?.controller.appsTitle(of: $0) } }
         titleStrip.onToggleApps = { [weak self] in
             if let id = self?.activeSessionID { self?.onToggleApps?(id) }

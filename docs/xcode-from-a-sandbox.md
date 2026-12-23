@@ -91,7 +91,7 @@ What it does, and the traps it works around:
 - **The gateway ends a call after about a minute, while Xcode keeps going.**
   A long test run looks like "no result", so `test` with no names runs the
   suites in batches. It finds the suite names by scanning the test sources,
-  puts known-slow suites in batches of their own, and runs the rest 40 at a
+  puts known-slow suites in batches of their own, and runs the rest 20 at a
   time.
   - A "Test 'X' not found" answer means a helper type looked like a suite.
     The script drops it from the batch and retries.

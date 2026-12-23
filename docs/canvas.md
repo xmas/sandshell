@@ -128,10 +128,10 @@ picked from its row's Canvas Color menu). Designs from
   (`WINDOW_LAYOUT.md`). While the agent draws on one, a faint light is behind it
   and its title bar takes the window's color. ✕ hides that canvas alone; the
   chat's ✕ (when other panes would be left) takes its canvases with it.
-- **Design button** (the strip, left of Chat | Terminal): once a session is
-  a design it stays one; the button then shows
-  its canvases or puts them all away (`Session.boardHidden`: selecting the
-  chat doesn't bring them back). Closing the last one puts it away too.
+- **Hide Apps / Show Apps** (the strip's ⋯, the session's menu): puts a chat's
+  canvases away or shows the same ones again (`Session.boardHidden`: selecting
+  the chat doesn't bring them back). Closing the last one puts it away too. A
+  new one is under the session's + in the sidebar.
 - **Artboard strip**: with the board put away, the transcript shows, after
   each turn that wrote pages on it, a strip of those artboards — the pages
   drawn small (frames served from the board's folder only, and kept from the

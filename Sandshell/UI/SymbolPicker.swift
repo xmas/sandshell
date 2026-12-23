@@ -58,3 +58,102 @@ struct SymbolPickerView: View {
         dismiss()
     }
 }
+
+/// A session's color and icon, under its badge in the sidebar: a color, and a
+/// symbol, or a letter or number (or an emoji). Each counts as it's picked.
+struct SessionLookView: View {
+    let agent: AgentKind
+    /// The color it has with none picked (a canvas gives it one; nil: its agent's).
+    let given: DesignColor?
+    let onChange: (DesignColor?, SessionIcon?) -> Void
+    @State private var tint: DesignColor?
+    @State private var icon: SessionIcon?
+    @State private var text: String
+    @State private var query = ""
+
+    private static let columns = Array(repeating: GridItem(.fixed(30), spacing: 6), count: 8)
+
+    init(_ session: Session, onChange: @escaping (DesignColor?, SessionIcon?) -> Void) {
+        (agent, self.onChange) = (session.agent, onChange)
+        given = session.isDesign ? .fallback(for: session.id) : nil
+        let icon = session.icon
+        _tint = State(initialValue: session.badgeTint)
+        _icon = State(initialValue: icon)
+        let text = if case .text(let text)? = icon { text } else { "" }
+        _text = State(initialValue: text)
+    }
+
+    private var color: NSColor { tint?.color ?? agent.badgeColor }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                BadgeMark(color: color, content: agent.badgeContent(icon), side: 34)
+                    .accessibilityHidden(true)
+                TextField("Letter or number", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: text) { _, typed in
+                        if typed.count > SessionIcon.maxLength { return text = String(typed.prefix(SessionIcon.maxLength)) }
+                        if let typed = SessionIcon(typed: typed) { pick(typed) } else if case .text? = icon { pick(nil) }
+                    }
+                    .accessibilityIdentifier("session-look-text")
+                Button("Reset") { reset() }
+                    .disabled(icon == nil && tint == given)
+                    .help("Back to the icon and color it came with")
+                    .accessibilityIdentifier("session-look-reset")
+            }
+            HStack(spacing: 8) {
+                ForEach(DesignColor.allCases, id: \.self) { choice in
+                    Button { tint = choice; onChange(tint, icon) } label: {
+                        Circle().fill(Color(nsColor: choice.color))
+                            .frame(width: 22, height: 22)
+                            .overlay {
+                                if tint == choice {
+                                    Image(systemName: "checkmark").font(.mark(11, weight: .bold)).foregroundStyle(.white)
+                                }
+                            }
+                            .contentShape(.circle)
+                    }
+                    .buttonStyle(.plain)
+                    .help(choice.title)
+                    .accessibilityLabel(choice.title)
+                    .accessibilityAddTraits(tint == choice ? .isSelected : [])
+                }
+            }
+            TextField("Search symbols", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("session-look-search")
+            let symbols = SymbolCatalog.available(matching: query)
+            ScrollView {
+                LazyVGrid(columns: Self.columns, spacing: 6) {
+                    ForEach(symbols, id: \.self) { symbol in
+                        IconSwatch(symbol: symbol, isSelected: icon == .symbol(symbol), tint: color.hexString) {
+                            text = ""
+                            pick(.symbol(symbol))
+                        }
+                        .help(SymbolCatalog.spokenName(symbol))
+                        .accessibilityLabel(SymbolCatalog.spokenName(symbol))
+                    }
+                }
+            }
+            .frame(height: 176)
+            .overlay {
+                if symbols.isEmpty { Text("No Symbols").font(.role(.body)).foregroundStyle(.secondary) }
+            }
+        }
+        .padding(14)
+        .frame(width: 316)
+        .accessibilityIdentifier("session-look")
+    }
+
+    private func pick(_ choice: SessionIcon?) {
+        guard icon != choice else { return }
+        icon = choice
+        onChange(tint, icon)
+    }
+
+    private func reset() {
+        (tint, icon, text) = (given, nil, "")
+        onChange(nil, nil)
+    }
+}

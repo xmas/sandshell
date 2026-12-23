@@ -6,11 +6,13 @@ final class AgentBadgeView: NSView {
     private let label = NSTextField(labelWithString: "")
     private let icon = NSImageView()
     private let radius: CGFloat
-    /// A design session's: the ring that pulses while its agent draws.
+    private let fontSize: CGFloat
+    /// The ring that pulses while its agent draws.
     private var pulse: CAShapeLayer?
 
     init(side: CGFloat, fontSize: CGFloat, radius: CGFloat) {
         self.radius = radius
+        self.fontSize = fontSize
         super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
         translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
@@ -44,13 +46,17 @@ final class AgentBadgeView: NSView {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ agent: AgentKind) {
+    /// The agent's mark on its color, or what the session has in their place.
+    func configure(_ agent: AgentKind, tint: NSColor? = nil, icon custom: SessionIcon? = nil) {
         isPulsing = false
-        layer?.backgroundColor = agent.badgeColor.cgColor
+        let color = tint ?? agent.badgeColor
+        layer?.backgroundColor = color.cgColor
         setAccessibilityLabel(agent.displayName)
-        let image: NSImage? = switch agent.badgeContent {
+        let content = agent.badgeContent(custom)
+        let image: NSImage? = switch content {
         case .image(let image): image
-        case .symbol(let name): NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        case .symbol(let name): NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: bounds.height * 0.5, weight: .semibold))
         case .glyph: nil
         }
         if let image {
@@ -62,21 +68,17 @@ final class AgentBadgeView: NSView {
             icon.image = nil
             icon.isHidden = true
             label.isHidden = false
-            label.stringValue = agent.badgeGlyph
+            label.stringValue = if case .glyph(let text) = content { text } else { agent.badgeGlyph }
+            // (A letter fills more of it than an agent's glyph, set small.)
+            label.font = .mark(custom == nil ? fontSize : BadgeMark.textSize(label.stringValue, side: bounds.height),
+                               weight: .bold, monospaced: custom == nil)
         }
     }
 
-    /// A design session's mark: a palette in its color (in place of its agent's).
-    func configureDesign(_ color: NSColor, agent: AgentKind) {
-        layer?.backgroundColor = color.cgColor
-        pulse?.strokeColor = color.cgColor
-        setAccessibilityLabel("Design session, \(agent.displayName)")
-        icon.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: bounds.height * 0.5, weight: .semibold))
-        icon.image?.isTemplate = true
-        icon.isHidden = false
-        label.isHidden = true
-    }
+    #if DEBUG
+    var debugText: String? { label.isHidden ? nil : label.stringValue }
+    var debugColor: CGColor? { layer?.backgroundColor }
+    #endif
 
     /// Its agent is drawing: a ring in the badge's color swells and fades,
     /// over and over (held still with Reduce Motion).

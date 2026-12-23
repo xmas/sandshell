@@ -33,6 +33,9 @@ struct BadgeMark: View {
             .accessibilityAddTraits(.isImage)
     }
 
+    /// A letter or number's size in a badge: one fills it, two share it.
+    static func textSize(_ text: String, side: Double) -> Double { side * (text.count > 1 ? 0.48 : 0.62) }
+
     private var speaksForItself: Bool {
         switch content {
         case .symbol: true
@@ -48,5 +51,14 @@ extension AgentKind {
         if let image = badgeImageName.flatMap({ NSImage(named: $0) }) { return .image(image) }
         if let symbol = customSymbol { return .symbol(symbol) }
         return .glyph(badgeGlyph)
+    }
+
+    /// The same, or what a session shows in its place.
+    func badgeContent(_ icon: SessionIcon?) -> BadgeMark.Content {
+        switch icon {
+        case .symbol(let name)? where NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil: .symbol(name)
+        case .text(let text)?: .glyph(text)
+        default: badgeContent   // (a symbol this macOS doesn't have, too)
+        }
     }
 }

@@ -173,7 +173,6 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
             if let self, pane === self.toolbarPane { self.onStatusChange?(text, working) }
         }
         pane.onClosePane = { [weak self, weak pane] in if let pane { self?.closeFromUser(pane) } }
-        pane.onToggleBoard = { [weak self] id in self?.toggleBoard(ofSession: id) }
         pane.onShowArtboard = { [weak self, weak pane] folder, artboard in
             self?.showArtboard(folder, artboard, from: pane?.shownSession)
         }
@@ -1220,18 +1219,6 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     /// Tests: each pane's frame on the desk.
     func debugFrame(_ pane: TerminalStackController) -> NSRect { frame(of: pane) }
     #endif
-
-    /// The strip's Design button: the first time, a board of its own beside
-    /// the chat (the chat is told); after that, its open canvases come and go
-    /// together.
-    func toggleBoard(ofSession id: UUID) {
-        guard let session = controller.session(id: id) else { return }
-        if session.isDesign, !session.boardHidden, panes.contains(where: { $0.boardOwner == id && $0.shownBoard != nil }) {
-            controller.setBoardHidden(id, true)   // their panes close (`syncCanvases`)
-        } else {
-            openBoard(ofSession: id)
-        }
-    }
 
     /// Hide Apps / Show Apps: a chat's canvases and browsers go, or the same
     /// ones come back.

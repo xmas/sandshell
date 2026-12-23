@@ -101,6 +101,8 @@ final class SidebarTableView: NSTableView {
 final class SidebarListController: NSViewController {
     private let controller: WorkspaceController
     private let outline = SidebarTableView()
+    /// A session's icon and color, being picked.
+    private var lookPopover: NSPopover?
     private var cancellables: Set<AnyCancellable> = []
     private var reloading = false
     private var settingSelection = false
@@ -657,11 +659,12 @@ final class SidebarListController: NSViewController {
         symbolName: "sidebar.left", configuration: .role(.body), accessibilityDescription: "Hide Sidebar")
     /// The window hides the sidebar (its toggle in the band).
     var onToggleSidebar: (() -> Void)?
-    /// Beside it, show or hide Files, at the window's other side: brighter while it's shown.
-    private let filesToggle = SidebarIconButton(
-        symbolName: "sidebar.right", configuration: .role(.body), accessibilityDescription: "Show Files")
-    var onToggleFiles: (() -> Void)?
-    var filesShown = false { didSet { if filesShown != oldValue { styleFilesToggle() } } }
+    /// Beside it, show or hide the folder's inspector (Folder Settings), at the
+    /// window's other side: brighter while it's shown. Files is a row under its chat.
+    private let inspectorToggle = SidebarIconButton(
+        symbolName: "sidebar.right", configuration: .role(.body), accessibilityDescription: "Show Folder Settings")
+    var onToggleInspector: (() -> Void)?
+    var inspectorShown = false { didSet { if inspectorShown != oldValue { styleInspectorToggle() } } }
 
     /// Overlay shown in place of the (empty) list: the container's build
     /// status while one is coming up, else "No sessions yet"/"No matches".
@@ -820,10 +823,10 @@ final class SidebarListController: NSViewController {
         sidebarToggle.action = #selector(sidebarToggleClicked)
         sidebarToggle.toolTip = "Hide Sidebar (⌃⌘S)"
         sidebarToggle.setAccessibilityIdentifier("sidebar-hide")
-        filesToggle.translatesAutoresizingMaskIntoConstraints = false
-        filesToggle.target = self
-        filesToggle.action = #selector(filesToggleClicked)
-        filesToggle.setAccessibilityIdentifier("sidebar-files")
+        inspectorToggle.translatesAutoresizingMaskIntoConstraints = false
+        inspectorToggle.target = self
+        inspectorToggle.action = #selector(inspectorToggleClicked)
+        inspectorToggle.setAccessibilityIdentifier("sidebar-folder-settings")
 
         // ── The search field — the sidebar's one search.
         searchField.translatesAutoresizingMaskIntoConstraints = false
@@ -860,7 +863,7 @@ final class SidebarListController: NSViewController {
         footerBorder.translatesAutoresizingMaskIntoConstraints = false
         footerBorder.wantsLayer = true
 
-        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, filesToggle, searchField, scroll, emptyStateStack,
+        for v in [railHost, folderHeader, accountHeader, newSessionButton, sidebarToggle, inspectorToggle, searchField, scroll, emptyStateStack,
                   footerBorder, footer] as [NSView] {
             container.addSubview(v)
         }
@@ -875,13 +878,13 @@ final class SidebarListController: NSViewController {
             // The traffic lights' band, with the window's two toggles at its
             // end, as its sides are: the sidebar's, then Files'.
             sidebarToggle.centerYAnchor.constraint(equalTo: container.topAnchor, constant: TrafficLightInsetWindow.lightsCenter),
-            sidebarToggle.trailingAnchor.constraint(equalTo: filesToggle.leadingAnchor, constant: -4),
+            sidebarToggle.trailingAnchor.constraint(equalTo: inspectorToggle.leadingAnchor, constant: -4),
             sidebarToggle.widthAnchor.constraint(equalToConstant: 26),
             sidebarToggle.heightAnchor.constraint(equalToConstant: 26),
-            filesToggle.centerYAnchor.constraint(equalTo: sidebarToggle.centerYAnchor),
-            filesToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            filesToggle.widthAnchor.constraint(equalToConstant: 26),
-            filesToggle.heightAnchor.constraint(equalToConstant: 26),
+            inspectorToggle.centerYAnchor.constraint(equalTo: sidebarToggle.centerYAnchor),
+            inspectorToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
+            inspectorToggle.widthAnchor.constraint(equalToConstant: 26),
+            inspectorToggle.heightAnchor.constraint(equalToConstant: 26),
             folderHeader.topAnchor.constraint(equalTo: container.topAnchor, constant: 42),
             folderHeader.leadingAnchor.constraint(equalTo: railHost.trailingAnchor, constant: SidebarMetrics.rowInset),
             folderHeader.trailingAnchor.constraint(lessThanOrEqualTo: newSessionButton.leadingAnchor, constant: -6),
@@ -935,7 +938,7 @@ final class SidebarListController: NSViewController {
         newSessionButton.layer?.cornerRadius = 8
         sidebarToggle.contentTintColor = p.muted
         sidebarToggle.hoverBackgroundColor = p.hoverFill
-        styleFilesToggle()
+        styleInspectorToggle()
         footerBorder.layer?.backgroundColor = p.separator.cgColor
         for button in [terminalButton, debugButton, addAccountButton] { button.contentTintColor = p.muted }
         rail.colors = desk
@@ -997,18 +1000,18 @@ final class SidebarListController: NSViewController {
     private var window: MainWindowController? { view.window?.windowController as? MainWindowController }
 
     @objc private func sidebarToggleClicked() { onToggleSidebar?() }
-    @objc private func filesToggleClicked() { onToggleFiles?() }
-    private func styleFilesToggle() {
-        let p = palette, label = filesShown ? "Hide Files" : "Show Files"
-        filesToggle.contentTintColor = filesShown ? p.foreground : p.muted
-        filesToggle.restingBackgroundColor = filesShown ? p.selectedFill : .clear
-        filesToggle.hoverBackgroundColor = filesShown ? p.selectedFill : p.hoverFill
-        filesToggle.toolTip = label + " (⇧⌥⌘0)"
-        filesToggle.setAccessibilityLabel(label)
+    @objc private func inspectorToggleClicked() { onToggleInspector?() }
+    private func styleInspectorToggle() {
+        let p = palette, label = inspectorShown ? "Hide Folder Settings" : "Show Folder Settings"
+        inspectorToggle.contentTintColor = inspectorShown ? p.foreground : p.muted
+        inspectorToggle.restingBackgroundColor = inspectorShown ? p.selectedFill : .clear
+        inspectorToggle.hoverBackgroundColor = inspectorShown ? p.selectedFill : p.hoverFill
+        inspectorToggle.toolTip = label + " (⇧⌘,)"
+        inspectorToggle.setAccessibilityLabel(label)
     }
     #if DEBUG
-    /// Tests: the Files toggle, and the folder's menu.
-    var debugFilesToggle: SidebarIconButton { filesToggle }
+    /// Tests: the inspector's toggle, and the folder's menu.
+    var debugInspectorToggle: SidebarIconButton { inspectorToggle }
     func debugWorkspaceMenu() -> NSMenu { workspaceMenu() }
     #endif
     @objc private func addAccountClicked() { window?.addSection() }
@@ -1994,18 +1997,29 @@ final class SidebarListController: NSViewController {
 
     // MARK: Context menu
 
-    /// Canvas Color ▸ the design colors, the session's checked.
-    private func designColorItem(_ id: UUID, current: DesignColor) -> NSMenuItem {
-        let submenu = NSMenu()
-        for color in DesignColor.allCases {
-            let item = NSMenuItem(color.title) { [weak self] in self?.controller.setDesignColor(id, color) }
+    /// Color ▸ the colors, the session's checked.
+    private func colorItem(_ session: Session) -> NSMenuItem {
+        NSMenuItem("Color", submenu: DesignColor.allCases.map { color in
+            let item = NSMenuItem(color.title) { [weak self] in
+                guard let self, let now = self.controller.session(id: session.id) else { return }
+                self.controller.setLook(now.id, color: color, icon: now.icon)
+            }
             item.image = Self.swatch(color.color)
-            item.state = color == current ? .on : .off
-            submenu.addItem(item)
+            item.state = color == session.badgeTint ? .on : .off
+            return item
+        })
+    }
+
+    /// Under its badge: its color, and a symbol, letter or number for it.
+    /// (At the list, not the row: picking one draws the row again.)
+    func showLook(of id: UUID) {
+        guard let row = row(of: id), let session = controller.session(id: id),
+              let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? SessionCellView else { return }
+        NSPopover.toggle(&lookPopover, below: outline, rect: outline.convert(cell.badgeRect, from: cell)) {
+            .hosting(SessionLookView(session) { [weak self] color, icon in
+                self?.controller.setLook(id, color: color, icon: icon)
+            })
         }
-        let item = NSMenuItem(title: "Canvas Color", action: nil, keyEquivalent: "")
-        item.submenu = submenu
-        return item
     }
 
     /// A menu's color swatch: a filled circle.
@@ -2058,7 +2072,9 @@ final class SidebarListController: NSViewController {
             menu.addItem(NSMenuItem(title, symbol: "rectangle.split.2x1") { [weak self] in self?.window?.paneTree?.toggleApps(of: boardSession) })
         }
         menu.addItem(NSMenuItem("New Canvas", symbol: "paintpalette") { [weak self] in self?.window?.paneTree?.newCanvas(for: boardSession) })
-        if let tint = session.designTint { menu.addItem(designColorItem(boardSession, current: tint)) }
+        menu.addItem(.separator())
+        menu.addItem(colorItem(session))
+        menu.addItem(NSMenuItem("Icon…") { [weak self] in self?.showLook(of: boardSession) })
         menu.addItem(menuItem("Rename…", #selector(contextRename), object: session.id))
         menu.addItem(menuItem("Close Session", #selector(contextCloseSession), object: session.id))
         menu.addItem(.separator())

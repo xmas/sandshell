@@ -35,6 +35,7 @@ final class MainWindowController: NSWindowController {
     private var searchWindow: SearchWindowController?
     /// Follows the Files sidebar however it collapses (toggle, menu, a drag).
     private var filesCollapseObserver: NSKeyValueObservation?
+    private var folderSettingsObserver: NSKeyValueObservation?
     /// Follows the sidebar however it collapses: the top-left strip makes room
     /// for the traffic lights while it's hidden.
     private var sidebarCollapseObserver: NSKeyValueObservation?
@@ -133,7 +134,7 @@ final class MainWindowController: NSWindowController {
         self.sidebar = sidebarVC
         sidebarVC.onOpenWorkspace = { [weak self] r in self?.onOpenWorkspace?(r) }
         sidebarVC.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
-        sidebarVC.onToggleFiles = { [weak self] in self?.toggleFiles() }
+        sidebarVC.onToggleInspector = { [weak self] in self?.toggleFolderSettings() }
         sidebarVC.onStopTask = { [weak self] sid, task in await self?.detail?.surfaces.chats[sid]?.session.stopBackgroundTask(task) ?? false }
         sidebarVC.onDropFiles = { [weak self] id, urls in
             self?.workspace?.selection = .session(id)
@@ -263,6 +264,9 @@ final class MainWindowController: NSWindowController {
         Self.forgetOldToolbarConfigurations()
         filesCollapseObserver = filesItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.filesVisibilityChanged() }
+        }
+        folderSettingsObserver = trayItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.sidebar?.inspectorShown = self?.isFolderSettingsShown ?? false }
         }
         sidebarCollapseObserver = sidebarItem.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, change in
             let collapsed = change.newValue ?? false
@@ -694,9 +698,8 @@ final class MainWindowController: NSWindowController {
     /// and the folder it shows.
     private func filesVisibilityChanged() {
         let shown = isFilesShown
-        // The sidebar's Files toggle, and the top-right strip's, show it pressed.
+        // The top-right strip's Files toggle shows it pressed.
         detail?.filesShown = shown
-        sidebar?.filesShown = shown
         sidebar?.refreshApps()
         UserDefaults.standard.set(shown, forKey: filesVisibleKey)
         syncFilesRoot()

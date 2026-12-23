@@ -510,6 +510,7 @@ struct SidebarRail: Equatable {
         let name: String
         let agent: AgentKind
         let tint: DesignColor?
+        var icon: SessionIcon?
         let state: State
         let time: String?
         /// "Needs you · permission to run tests", for its card and VoiceOver.
@@ -759,7 +760,8 @@ final class RailModel: ObservableObject {
             let children = children(of: session, forks: order.filter { $0.nestedUnder == entry.id }.map(\.id), open: open, now: now)
             if entry.id == family { rail.children = children }
             rail.items.append(.init(
-                id: entry.id, name: controller.displayName(of: session), agent: session.agent, tint: session.designTint,
+                id: entry.id, name: controller.displayName(of: session), agent: session.agent, tint: session.badgeTint,
+                icon: session.icon,
                 state: status.state,
                 time: SidebarRail.time(runtime, lastActivity: controller.lastActivity(entry.id), now: now),
                 status: [status.word, status.detail].compactMap { $0 }.joined(separator: " · "),
@@ -944,7 +946,7 @@ private struct RailSessionTile: View {
 
     private var badge: some View {
         BadgeMark(color: item.tint?.color ?? item.agent.badgeColor,
-                  content: item.tint == nil ? item.agent.badgeContent : .symbol("paintpalette"), side: 22)
+                  content: item.agent.badgeContent(item.icon), side: 22)
     }
 
     /// Children it has out of sight; amber when one needs you.

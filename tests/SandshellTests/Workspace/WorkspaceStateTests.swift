@@ -1286,7 +1286,7 @@ struct DesignSessionStateTests {
         #expect(DesignColor.next(after: []) == .teal)
         #expect(DesignColor.next(after: [.teal]) == .violet)
         #expect(DesignColor.next(after: [.teal, .violet, .blue]) == .pink)
-        #expect(DesignColor.next(after: DesignColor.allCases + [.teal, .blue]) == .violet,
+        #expect(DesignColor.next(after: DesignColor.automatic + [.teal, .blue]) == .violet,
                 "past one each: the fewest again, in the list's order")
     }
 
@@ -1312,6 +1312,27 @@ struct DesignSessionStateTests {
         #expect(json["designColor"] as? String == "violet")
         #expect(json["boardHidden"] as? Bool == true)
         #expect(try WorkspaceStateJSON.roundTrip(session) == session)
+    }
+
+    @Test(arguments: [SessionIcon.symbol("chevron.left.forwardslash.chevron.right"), .text("7"), .text("🐬"), .text(":a")])
+    func roundTripsItsIcon(icon: SessionIcon) throws {
+        var session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "",
+                              createdAt: WorkspaceStateFixture.referenceDate)
+        session.icon = icon
+        session.designColor = .orange
+        #expect(session.badgeTint == .orange && session.designTint == nil, "a color with no canvas")
+        #expect(try WorkspaceStateJSON.roundTrip(session) == session)
+    }
+
+    @Test(.tags(.workspaceStateEdgeCase), arguments: ["", "hammer", "symbol:", "sticker:1"])
+    func anUnknownIconReadsAsNone(saved: String) throws {
+        let session = try WorkspaceStateJSON.decode(Session.self, from: #"{"agent":"claude","icon":"\#(saved)"}"#)
+        #expect(session.icon == nil)
+    }
+
+    @Test(arguments: [("A", SessionIcon.text("A")), (" 42 ", .text("42")), ("123", .text("12")), ("  ", nil), ("", nil)])
+    func aTypedIconIsItsFirstCharacters(typed: String, icon: SessionIcon?) {
+        #expect(SessionIcon(typed: typed) == icon)
     }
 
     @Test func itsNameInTheSidebarStaysFoldedOrUnfolded() throws {

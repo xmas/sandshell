@@ -414,7 +414,7 @@ def test_all(ws):
     names = suites()
     batches = [[name] for name in SLOW if name in names]
     rest = [name for name in names if name not in SLOW]
-    batches += [rest[i:i + 40] for i in range(0, len(rest), 40)]
+    batches += [rest[i:i + 20] for i in range(0, len(rest), 20)]  # 40 of them outgrew the gateway's minute
     passed = failed = skipped = 0
     for batch in batches:
         run = {}

@@ -4,7 +4,7 @@ import Testing
 
 /// The pane strip's condensing rule (`PaneStripCondensing`), by the strip's
 /// own width: the name always; the branch chip beside it from 360 pt, and the
-/// view switch and Design from 560 (under that they're in ⋯ only).
+/// view switch from 560 (under that they're in ⋯ only).
 struct PaneStripCondensingTests {
     typealias Rule = PaneStripCondensing
 
@@ -207,23 +207,19 @@ struct DeskLayoutTests {
     }
 }
 
-/// The strip's Design button: none on a board's pane; grey until the
-/// session is a design; then its color, held while the board shows.
+/// The chat's mark on its strip: its badge in the sidebar.
 @MainActor
-struct DesignToggleTests {
-    @Test func saysWhereTheBoardIs() {
-        let strip = PaneStripView()
-        #expect(strip.designButton.isHidden, "no session, no button")
-        strip.designToggle = .off
-        #expect(!strip.designButton.isHidden)
-        #expect(strip.designButton.accessibilityValue() as? String == "off")
-        strip.designToggle = .on(DesignColor.teal.color, shown: true)
-        #expect(strip.designButton.accessibilityValue() as? String == "apps shown")
-        #expect(strip.designButton.contentTintColor == DesignColor.teal.color)
-        strip.designToggle = .on(DesignColor.teal.color, shown: false)
-        #expect(strip.designButton.accessibilityValue() as? String == "apps hidden")
-        strip.designToggle = nil
-        #expect(strip.designButton.isHidden)
+struct SessionMarkTests {
+    @Test func looksAsTheSidebarHasIt() {
+        let badge = AgentBadgeView(side: 20, fontSize: 9, radius: 6)
+        badge.configure(.claude)
+        #expect(badge.debugText == nil && badge.debugColor == AgentKind.claude.badgeColor.cgColor, "its agent's logo and color")
+        badge.configure(.claude, tint: DesignColor.teal.color, icon: .text("7"))
+        #expect(badge.debugText == "7" && badge.debugColor == DesignColor.teal.color.cgColor)
+        badge.configure(.claude, tint: DesignColor.pink.color, icon: .symbol("hammer"))
+        #expect(badge.debugText == nil && badge.debugColor == DesignColor.pink.color.cgColor)
+        badge.configure(.shell, icon: .symbol("no.such.symbol"))
+        #expect(badge.debugText == AgentKind.shell.badgeGlyph, "one this macOS doesn't have: its agent's")
     }
 }
 
@@ -459,8 +455,8 @@ final class CanvasLinkTests {
         #expect(shown == ["two"])
         tree.closeFromUser(try #require(tree.panes.first { $0.shownBoard != nil }))
         #expect(shown.isEmpty && tree.panes.count == 1)
-        tree.toggleBoard(ofSession: chat.id)
-        #expect(shown == ["two"], "Design brings back the last one")
+        tree.toggleApps(of: chat.id)
+        #expect(shown == ["two"], "Show Apps brings back the last one")
         controller.openCanvas(CanvasRef(board: ".sandshell/canvas/one", page: "home"), in: chat.id, alone: true)
         #expect(shown == ["one"], "a click on a name shows only that one")
     }
@@ -472,7 +468,7 @@ final class CanvasLinkTests {
         #expect(controller.session(id: chat.id)?.boards == [".sandshell/canvas/drawn"])
         #expect(shown.isEmpty, "nothing opens by itself")
         #expect(controller.canvasList(of: try #require(controller.session(id: chat.id))).map(\.title) == ["Home"], "its row")
-        tree.toggleBoard(ofSession: chat.id)
+        tree.toggleApps(of: chat.id)
         #expect(shown == ["drawn"])
     }
 
@@ -631,8 +627,8 @@ final class CanvasLinkTests {
         controller.showBrowser(browser.id, in: chat.id)
         #expect(controller.adoptBoard(try Self.board("drawn", in: root), for: chat.id, quietly: true))
         #expect(shown.isEmpty && shownBrowsers == [browser.id])
-        tree.toggleBoard(ofSession: chat.id)
-        #expect(shown == ["drawn"] && shownBrowsers == [browser.id], "Design adds the canvas")
+        controller.openCanvas(CanvasRef(board: ".sandshell/canvas/drawn"), in: chat.id, alone: false)
+        #expect(shown == ["drawn"] && shownBrowsers == [browser.id], "its row adds the canvas")
     }
 
     /// Nothing's on it yet, but it's open: it has a row to hide it and arrange it from.

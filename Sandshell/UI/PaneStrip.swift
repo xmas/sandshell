@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 /// What a card's title bar of a given width spells out: its name always, the
-/// branch chip beside it from 360 pt, Chat | Terminal and Design from 560
+/// branch chip beside it from 360 pt, Chat | Terminal from 560
 /// (narrower they're in ⋯ only, as they always are too). Widths are the strip's own.
 struct PaneStripCondensing: Equatable, Sendable {
     /// The branch chip shows, and where it runs is spelled out.
     var branch = true
-    /// Chat | Terminal and Design are on the bar.
+    /// Chat | Terminal is on the bar.
     var switches = true
 
     static let branchBelow: CGFloat = 360
@@ -59,7 +59,7 @@ extension ThemeColors {
 
 /// A card's title bar, and the window's: one 36 pt line that never wraps.
 /// A session's: its agent's badge, its name and the branch (which gives way
-/// first), then where it runs, Chat | Terminal and Design while there's room,
+/// first), then where it runs, Chat | Terminal while there's room,
 /// Remote Control's antenna while it's on, ⋯ (everything else) and, with
 /// something to keep, ✕. An app's beside its chat (a canvas, a browser): what
 /// it is, who's using it — then the bar takes the sidebar's hue (`DeskColors`)
@@ -103,8 +103,6 @@ final class PaneStripView: NSView {
     /// A session's Hide Apps / Show Apps (nil: it has none).
     var appsTitle: () -> String? = { nil }
     var onToggleApps: (() -> Void)?
-    /// The Design button: turn design on, then show or put away the board.
-    var onToggleDesign: (() -> Void)?
     /// The window's sidebar and Files toggles, on the strips at its corners.
     var onToggleSidebar: (() -> Void)?
     var onToggleFiles: (() -> Void)?
@@ -132,9 +130,7 @@ final class PaneStripView: NSView {
     /// and Files' (top-right strip).
     private let sidebarButton = StripIconButton()
     private let filesButton = StripIconButton()
-    /// Design: a board beside the session, then show it or put it away.
-    let designButton = StripIconButton()
-    /// The session's agent (a palette in its color, a design), or an app's glyph.
+    /// The session's badge, as the sidebar has it, or an app's glyph.
     private let badge = AgentBadgeView(side: 18, fontSize: 8, radius: 5)
     private let appGlyph = NSImageView()
     /// "● Claude is using it", after an app's name.
@@ -211,8 +207,8 @@ final class PaneStripView: NSView {
 
     /// What the card shows, for its mark before the name.
     enum Shown: Equatable {
-        /// A session (`tint`: its color, a design).
-        case session(AgentKind, tint: NSColor?)
+        /// A session (`tint`, `icon`: its own, if it has them).
+        case session(AgentKind, tint: NSColor?, icon: SessionIcon? = nil)
         case canvas(tint: NSColor?)
         case browser
         var isApp: Bool { if case .session = self { false } else { true } }
@@ -222,14 +218,6 @@ final class PaneStripView: NSView {
     /// The agent using this app now (nil: none): the bar says so, in color.
     var user: String? { didSet { if user != oldValue { restyleUser(animated: true) } } }
 
-    /// The Design button's state (nil: no button — a board's pane, or no session).
-    enum DesignToggle: Equatable {
-        /// Not a design yet.
-        case off
-        /// A design, in its color; its board showing, or put away.
-        case on(NSColor, shown: Bool)
-    }
-    var designToggle: DesignToggle? { didSet { if designToggle != oldValue { restyleDesignToggle() } } }
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -264,7 +252,6 @@ final class PaneStripView: NSView {
             (closeButton, "xmark", "Close Pane (⌥⌘W)", #selector(closeClicked), "pane-close"),
             (boardWindowButton, "arrow.up.left.and.arrow.down.right", "Open in Full Screen Window",
              #selector(boardWindowClicked), "pane-board-window"),
-            (designButton, "paintpalette", "Design", #selector(designClicked), "pane-design"),
             (sidebarButton, "sidebar.left", "Show Sidebar (⌃⌘S)", #selector(sidebarClicked), "window-show-sidebar"),
             (filesButton, "sidebar.right", "Show or Hide Files (⇧⌥⌘0)", #selector(filesClicked), "window-files"),
         ] {
@@ -275,8 +262,6 @@ final class PaneStripView: NSView {
         closeButton.isHidden = true
         layoutButton.isHidden = true
         boardWindowButton.isHidden = true
-        designButton.isHidden = true
-        designButton.setAccessibilityLabel("Design")
         sidebarButton.isHidden = true
         filesButton.isHidden = true
         content.addSubview(remoteButton)
@@ -443,8 +428,8 @@ final class PaneStripView: NSView {
             appGlyph.isHidden = false
         }
         switch shown {
-        case .session(let agent, let tint)?:
-            if let tint { badge.configureDesign(tint, agent: agent) } else { badge.configure(agent) }
+        case .session(let agent, let tint, let icon)?:
+            badge.configure(agent, tint: tint, icon: icon)
             badge.isHidden = false
         case .canvas?: glyph("paintpalette", "Canvas")
         case .browser?: glyph("globe", "Browser")
@@ -500,11 +485,10 @@ final class PaneStripView: NSView {
         boxCrumb.tint = .systemBlue
         boxCrumb.restingColor = NSColor.systemBlue.withAlphaComponent(0.14)
         boxCrumb.hoverColor = NSColor.systemBlue.withAlphaComponent(0.24)
-        for b in [remoteButton, designButton, filesButton] {
+        for b in [remoteButton, filesButton] {
             b.contentTintColor = c.stripCrumb
             b.hoverColor = c.stripHover
         }
-        restyleDesignToggle()
         restyleRemote()
         viewSwitch.applyTheme(c)
         if hasBranch { restyleBranch() }
@@ -540,12 +524,6 @@ final class PaneStripView: NSView {
             x -= 6 + ViewModeSwitch.size.width
             viewSwitch.frame = NSRect(origin: NSPoint(x: x, y: ((height - ViewModeSwitch.size.height) / 2).rounded()),
                                       size: ViewModeSwitch.size)
-        }
-        // Design, left of Chat | Terminal.
-        designButton.isHidden = designToggle == nil || !condensing.switches
-        if !designButton.isHidden {
-            x -= 6 + Self.controlSize
-            designButton.frame = NSRect(x: x, y: y, width: Self.controlSize, height: Self.controlSize)
         }
         // Where it runs, before the controls (narrow: just the icon).
         if let chip = runner.map({ $0 == .mac ? macCrumb : boxCrumb }) {
@@ -621,26 +599,6 @@ final class PaneStripView: NSView {
     @objc private func closeClicked() { onClose?() }
     @objc private func remoteClicked() { onRemote?(remoteButton) }
     @objc private func boardWindowClicked() { onBoardWindow?() }
-    @objc private func designClicked() { onToggleDesign?() }
-
-    /// Design: the strip's grey until the session is a design; then its
-    /// color, held (a faint fill of it) while the board shows.
-    private func restyleDesignToggle() {
-        designButton.isHidden = designToggle == nil || !condensing.switches
-        needsLayout = true
-        switch designToggle {
-        case .on(let color, let shown)?:
-            designButton.contentTintColor = color
-            designButton.restingColor = shown ? color.withAlphaComponent(0.16) : nil
-            designButton.toolTip = shown ? "Hide Apps" : "Show Apps"
-            designButton.setAccessibilityValue(shown ? "apps shown" : "apps hidden")
-        default:
-            designButton.contentTintColor = colors.stripCrumb
-            designButton.restingColor = nil
-            designButton.toolTip = "Design: Claude draws on a canvas beside this session"
-            designButton.setAccessibilityValue("off")
-        }
-    }
     @objc private func sidebarClicked() { onToggleSidebar?() }
     @objc private func filesClicked() { onToggleFiles?() }
 

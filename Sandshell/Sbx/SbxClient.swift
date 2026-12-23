@@ -64,6 +64,30 @@ actor SbxClient {
     }
     private var loggedApprovalFailure = false
 
+    /// Every network rule on this Mac (`sbx policy ls --json`); nil when sbx can't say.
+    func networkRules() async -> [NetworkRule]? {
+        guard let out = try? await run(["policy", "ls", "--json"], routine: true, timeout: 20), out.ok else { return nil }
+        return NetworkRule.parse(out.stdout)
+    }
+
+    /// How often each sandbox has called each host (`sbx policy log --json`).
+    func networkCalls() async -> [NetworkCalls.Entry]? {
+        guard let out = try? await run(["policy", "log", "--json"], routine: true, timeout: 20), out.ok else { return nil }
+        return NetworkCalls.parse(out.stdout)
+    }
+
+    /// Add a rule, or take one away (`sbx policy rm network --resource …`).
+    func applyNetworkRule(_ step: NetworkRuleStep) async throws {
+        switch step {
+        case .allow(let host, let sandbox): try await allowNetwork(host, sandbox: sandbox)
+        case .block(let host, let sandbox): try await denyNetwork(host, sandbox: sandbox)
+        case .remove(let rule):
+            let out = try await run(["--no-input", "policy", "rm", "network"] + (rule.sandbox.map { ["--sandbox", $0] } ?? [])
+                                    + ["--resource", rule.resource, "--force"], timeout: 30)
+            if !out.ok { throw SbxError.command(out.stderr.isEmpty ? out.stdout : out.stderr) }
+        }
+    }
+
     /// `sbx policy approval respond <id> --option <option>`.
     func respondToNetworkRequest(_ id: String, option: String) async throws {
         let out = try await run(["--no-input", "policy", "approval", "respond", id, "--option", option], timeout: 30)
