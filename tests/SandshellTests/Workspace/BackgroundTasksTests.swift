@@ -513,6 +513,33 @@ extension BackgroundTasksTests {
             #expect(parser.tasks.map(\.title) == ["First"])
         }
 
+        /// The agent's own `TaskStop`: no notification follows it.
+        @Test(arguments: ["task_id", "shell_id"])
+        func aTaskTheAgentStopsHasStopped(key: String) throws {
+            var parser = try BGScenario.parse(BGScenario.shell("b1") + BGScenario.shell("b2"))
+            let stop = try [
+                BGLine.assistant([BGBlock.toolUse(id: "toolu_stop", name: "TaskStop", input: [key: "b1"])], at: 40),
+                BGLine.results([BGBlock.result(id: "toolu_stop", #"{"message":"Successfully stopped task: b1 (npm test)","task_id":"b1"}"#)], at: 41),
+            ]
+            parser.consume(BGLine.file(stop))
+            let stopped = try bgTask("b1", in: parser)
+            #expect(stopped.state == .stopped)
+            #expect(stopped.finishedAt == BGStamp.date(41))
+            #expect(parser.justFinished.isEmpty, "nobody's told: the agent did it")
+            #expect(try bgTask("b2", in: parser).isRunning)
+            #expect(parser.tasks.count == 2)
+        }
+
+        @Test func aStopThatFailedLeavesItRunning() throws {
+            var failed = BGBlock.result(id: "toolu_stop", "No task found")
+            failed["is_error"] = true
+            let parser = try BGScenario.parse(BGScenario.shell("b1") + [
+                BGLine.assistant([BGBlock.toolUse(id: "toolu_stop", name: "TaskStop", input: ["task_id": "b1"])]),
+                BGLine.results([failed]),
+            ])
+            #expect(try bgTask("b1", in: parser).isRunning)
+        }
+
         @Test func parallelLaunchesEachBecomeATaskInResultOrder() throws {
             let lines = try [
                 BGLine.assistant([

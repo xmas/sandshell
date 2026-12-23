@@ -48,6 +48,8 @@ struct BackgroundTaskParser: Sendable {
 
     /// Background-capable tool calls awaiting their result, by tool_use id.
     private var launches: [String: Launch] = [:]
+    /// The task each `TaskStop` call awaiting its result is stopping, by tool_use id.
+    private var stops: [String: String] = [:]
     /// Notifications show up more than once (queued, then delivered or taken
     /// off the queue); handle each once. The queued copies still in the queue,
     /// by body: a copy leaving it uses one up, so the same text queued again
@@ -142,8 +144,13 @@ struct BackgroundTaskParser: Sendable {
     // MARK: Events
 
     private mutating func noteLaunch(_ block: [String: Any], at: Date) {
-        guard let id = block["id"] as? String, let tool = block["name"] as? String,
-              ["Bash", "Agent", "Task", "Monitor", "Workflow"].contains(tool) else { return }
+        guard let id = block["id"] as? String, let tool = block["name"] as? String else { return }
+        if tool == "TaskStop" {
+            let input = block["input"] as? [String: Any]
+            stops[id] = input?["task_id"] as? String ?? input?["shell_id"] as? String
+            return
+        }
+        guard ["Bash", "Agent", "Task", "Monitor", "Workflow"].contains(tool) else { return }
         let input = block["input"] as? [String: Any] ?? [:]
         // A foreground Bash call never becomes a task; skip the bookkeeping.
         if tool == "Bash", input["run_in_background"] as? Bool != true { return }
@@ -166,8 +173,12 @@ struct BackgroundTaskParser: Sendable {
     }
 
     private mutating func noteResult(_ block: [String: Any], toolUseResult: [String: Any]?, at: Date) {
-        guard let useID = block["tool_use_id"] as? String,
-              let launch = launches.removeValue(forKey: useID) else { return }
+        guard let useID = block["tool_use_id"] as? String else { return }
+        if let taskID = stops.removeValue(forKey: useID) {
+            if block["is_error"] as? Bool != true { noteStopped(taskID, at: at) }
+            return
+        }
+        guard let launch = launches.removeValue(forKey: useID) else { return }
         let resultText = Self.text(of: ["content": block["content"] as Any]) ?? ""
         var taskID: String?
         var kind = BackgroundTask.Kind.shell
@@ -201,6 +212,14 @@ struct BackgroundTaskParser: Sendable {
                                   startedAt: launch.at, outputPath: outputPath)
         task.runID = runID
         tasks.append(task)
+    }
+
+    /// The agent stopped it itself: its call's result is all that says so (no
+    /// notification follows), and it isn't news to anyone.
+    private mutating func noteStopped(_ id: String, at: Date) {
+        guard let i = tasks.firstIndex(where: { $0.id == id && $0.isRunning }) else { return }
+        tasks[i].state = .stopped
+        tasks[i].finishedAt = at
     }
 
     private mutating func noteNotifications(in text: String, at: Date, copy: Copy) {
