@@ -61,4 +61,5 @@ fi
 run git -C "$KITS_DIR" tag "$TAG"
 run git -C "$KITS_DIR" push -q origin main
 run git -C "$KITS_DIR" push -q origin "$TAG"
-echo "published kits at github.com/xmas/sandshell-kits ($TAG)"
+if [[ $DRY_RUN == 1 ]]; then echo "(dry run: the kits weren't published)"
+else echo "published kits at github.com/xmas/sandshell-kits ($TAG)"; fi

@@ -24,7 +24,7 @@ xcode-sandbox.py ──MCP over HTTP──▶ sbx MCP gateway ──▶ xcrun mc
                                                                  xcode-release.sh
                                                                    reads .release-request
                                                                    starts itself detached, with a clean env
-                                                                   dry run → dialog "Publish 1.2.3?" → release.sh
+                                                                   build → dialog "Publish 1.2.3?" → publish it
                                                                    progress → release.log
 ```
 
@@ -57,6 +57,8 @@ way and `release.log` comes back.
 scripts/xcode-sandbox.py build                 # build app + tests; prints errors, exits 1 on failure
 scripts/xcode-sandbox.py test                  # build, then every suite in batches
 scripts/xcode-sandbox.py test FooTests BarTests
+scripts/xcode-sandbox.py test --changed        # the suites for what changed since the last full pass (--list: which)
+scripts/xcode-sandbox.py test --if-due         # every suite, if the last full pass is over a day old
 scripts/xcode-sandbox.py log warning           # the last build's warnings
 scripts/xcode-sandbox.py run "what for"        # launch the Debug build; it's this session's until `stop`
 scripts/xcode-sandbox.py stop
@@ -95,6 +97,18 @@ What it does, and the traps it works around:
   time.
   - A "Test 'X' not found" answer means a helper type looked like a suite.
     The script drops it from the batch and retries.
+- **Not every test every time.** A full pass is recorded in
+  `.sandshell/xcode/passes.json` with a git tree of the files as they were,
+  committed or not (made in an index of its own, so staged work is untouched).
+  - `test --changed` compares with that tree. A changed Swift file is for the
+    suites whose files name a type it declares, or what it adds to a system
+    type; a changed test file is for its own. Files that aren't Swift go by
+    `READ_BY`. It prints what it picked and which files no suite names. With no
+    record, a changed `project.yml`, or most suites picked, it runs them all.
+  - It's a guess at reach: a change that breaks something through a type in
+    between is for the full pass to find. `status` and every test run say when
+    one is due (a day since the last, and something changed).
+  - `release` refuses code that hasn't passed one or the other as it is now.
 - **`RunProject` can leave the previous run open.** `run` calls
   `StopProject` first.
 - **Several agents can share the checkout and Xcode.**
@@ -116,10 +130,11 @@ What it does, and the traps it works around:
     too, long after it ended: it's no proof that an app was open.
     `GetConsoleOutput` is ("Launch Session: Sandshell … State: running").
   - `python3 -B -m unittest discover tests/scripts` checks this with a fake
-    Xcode.
+    Xcode, and the release scripts with fake Mac tools.
 
 To adapt it, change `PROJECT` (the `.xcodeproj` name), `TARGET` (the
-unit-test target), the test folder in `suites()`, `SLOW`, and the scheme name
+unit-test target), the test folder in `suites()`, `SLOW`, `TESTED` and
+`READ_BY` (what's tested, and by what), and the scheme name
 that `release()` switches back to.
 
 ## Releases: the `Publish` scheme
@@ -177,15 +192,16 @@ Add `.release-request` and `release.log` to `.gitignore`.
      `CONFIGURATION`, `BUILT_PRODUCTS_DIR`, …) out of that build, while
      still giving it your PATH, `gh` and `git`.
 3. The detached run checks `gh auth status`, updates the tap clone, and
-   **rehearses** with `release.sh --dry-run`: a real build and DMG, with
-   nothing published.
+   **builds it** with `release.sh --prepare`: every check, the real build and
+   DMG, with nothing published. The DMG's sha256 and the source are noted.
 4. It **asks on the Mac** with an `osascript` dialog, "Publish 1.2.3?",
    whose default button is Cancel. The dialog gives up after 900 seconds and
    only an explicit **Publish** goes ahead. A timeout or Cancel ends the run
    with "not confirmed".
-5. It runs `release.sh <version>`: bump the version, regenerate, build,
-   make the DMG, create the GitHub release, update the Homebrew cask, then
-   commit, tag and push from the Mac.
+5. It runs `release.sh --publish <version>`, which refuses if the source or
+   the DMG changed since, and doesn't build again: bump the version, commit,
+   tag, create the GitHub release with that DMG, update the Homebrew cask, then
+   push from the Mac.
 6. The log's last line is always `RELEASE FINISHED <exit code>`, with a
    reason when it fails. The agent waits for that line, for example
    `until grep -q "RELEASE FINISHED" release.log; do sleep 5; done`, and

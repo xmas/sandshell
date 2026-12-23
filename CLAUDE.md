@@ -43,6 +43,7 @@ Agents: test UI changes in a debug run, never in the user's own app or against t
 ```bash
 scripts/release.sh --dry-run <version>   # rehearse: real build + DMG, prints publish commands, changes nothing
 scripts/release.sh <version>             # e.g. scripts/release.sh 0.2.20
+# or built once and looked at first: release.sh --prepare <version>, then release.sh --publish <version>
 ```
 
 Distributed via the Homebrew tap `xmas/xmas` (public repo `xmas/homebrew-xmas`): `brew install --cask xmas/xmas/sandshell`. The script preflights (main, clean tree, gh auth, tap clone at `../homebrew-xmas` clean on main) → bumps `MARKETING_VERSION` → regenerates → Release build → DMG via `scripts/make-dmg.sh` → sha256 → `gh release create sandshell-v<version> -R xmas/homebrew-xmas` with the DMG → updates + pushes `Casks/sandshell.rb` in the tap → commits the bump, tags `v<version>`, pushes. Release notes come from the `## v<version>` section of `CHANGELOG.md`. Requires `xcodegen` and `gh`. The in-app updater (`Sandshell/Update/Updater.swift`) reads the version from the raw cask on GitHub. Details: `RELEASING.md`.
@@ -56,6 +57,8 @@ The sandbox has no Swift, so builds and tests go through the Mac's Xcode: `sbx m
 ```bash
 scripts/xcode-sandbox.py test                    # build, then every test
 scripts/xcode-sandbox.py test AgentQuestionTests # build, then these suites
+scripts/xcode-sandbox.py test --changed          # build, then the suites for what changed since the last full pass
+scripts/xcode-sandbox.py test --if-due           # every test, if the last full pass is over a day old
 scripts/xcode-sandbox.py build                   # scripts/xcode-sandbox.py log warning for warnings
 ```
 
@@ -73,7 +76,9 @@ scripts/xcode-sandbox.py stop            # when you're done looking
 
 It drives the user's real Xcode. A new source file needs `xcodegen generate` on the Mac first; self-tests and UI tests need the Mac.
 
-`scripts/xcode-sandbox.py release <version>` starts a release: Xcode's Publish scheme runs `scripts/xcode-release.sh`, which asks on the Mac, then runs `release.sh` apart from the build (progress in `release.log`). Only when the user asks for a release.
+`scripts/xcode-sandbox.py release <version>` starts a release: Xcode's Publish scheme runs `scripts/xcode-release.sh`, which builds it (`release.sh --prepare`), asks on the Mac, then publishes that build (`--publish`), apart from Xcode's build (progress in `release.log`). Only when the user asks for a release.
+
+**Every test about once a day, not before every release.** A full pass is recorded with the files it tested (`.sandshell/xcode/passes.json`; `status` shows it), and `test --changed` runs the suites that name what the files changed since declare. A release needs one of the two to have passed on exactly this code: `test --changed`, or `test` before a big one. When a test run says a full pass is due, run `test --if-due` in the background once nothing waits on you, and see to what fails (a bead, if it isn't yours).
 
 ### Unit tests (Swift Testing)
 

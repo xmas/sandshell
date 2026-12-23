@@ -7,30 +7,42 @@
 #   commit the bump here, tag v<version>, push → publish kits/ to
 #   xmas/sandshell-kits (scripts/publish-kits.sh).
 #
-# Usage: scripts/release.sh [--dry-run] <version>      e.g. scripts/release.sh 0.2.20
+# Usage: scripts/release.sh [--dry-run | --prepare | --publish] <version>
+#        e.g. scripts/release.sh 0.2.20
 #
 # --dry-run runs every preflight check (failures become warnings), does the
 # real Release build + DMG + sha256, and prints the cask diff and the exact
 # publish commands — but never edits project.yml, the tap clone, or anything
 # remote.
 #
+# In two steps, so what's looked at is what ships, built once
+# (scripts/xcode-release.sh asks between them):
+# --prepare is a dry run that stops at a preflight failure, and notes the DMG's
+#   checksum and the source it was built from in dist/Sandshell-<version>.prepared.
+# --publish publishes that DMG without building. It refuses if anything here, or
+#   the DMG, changed since.
+#
 # Env: SANDSHELL_TAP_DIR  local clone of xmas/homebrew-xmas (default ../homebrew-xmas)
 set -euo pipefail
 
 DRY_RUN=0
+STEP=all   # or prepare, publish
 VERSION=""
 for arg in "$@"; do
   case "$arg" in
     --dry-run|-n) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --prepare) STEP=prepare; DRY_RUN=1 ;;
+    --publish) STEP=publish ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "error: unknown flag $arg" >&2; exit 1 ;;
     *) VERSION="$arg" ;;
   esac
 done
-if [[ -z "$VERSION" ]]; then echo "usage: scripts/release.sh [--dry-run] <version>  (e.g. 0.2.20)"; exit 1; fi
+if [[ -z "$VERSION" ]]; then echo "usage: scripts/release.sh [--dry-run | --prepare | --publish] <version>  (e.g. 0.2.20)"; exit 1; fi
 if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
   echo "error: version must be numeric dotted, e.g. 0.2.20"; exit 1
 fi
+if [[ $STEP == publish && $DRY_RUN == 1 ]]; then echo "error: --publish publishes; rehearse with --dry-run or --prepare" >&2; exit 1; fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -44,6 +56,15 @@ TAG="sandshell-v$VERSION"            # tap release tag (namespaced: the tap also
 APP_TAG="v$VERSION"                  # tag in this repo
 # Uncommitted changes allowed in this repo at release time (committed with the bump).
 ALLOWED_DIRTY=(project.yml CHANGELOG.md)
+
+DMG="dist/Sandshell-$VERSION.dmg"
+PREPARED="dist/Sandshell-$VERSION.prepared"   # "sha256 …" and "source …", from --prepare
+
+# What a build is made from: the commit, and anything not in it.
+source_state() {
+  { git rev-parse HEAD; git diff --binary HEAD; git ls-files --others --exclude-standard; } | shasum -a 256 | cut -d' ' -f1
+}
+sha256_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
 WORK="$(mktemp -d)"
 YML_BACKUP=""
@@ -65,7 +86,8 @@ run() {
 }
 
 # ── Preflight ────────────────────────────────────────────────────────────────
-echo "==> Preflight$([[ $DRY_RUN == 1 ]] && echo " (dry run: failures are warnings)")"
+LENIENT=0; [[ $DRY_RUN == 1 && $STEP != prepare ]] && LENIENT=1
+echo "==> Preflight$([[ $LENIENT == 1 ]] && echo " (dry run: failures are warnings)")"
 PROBLEMS=()
 problem() { PROBLEMS+=("$1"); echo "    ✗ $1"; }
 ok()      { echo "    ✓ $1"; }
@@ -126,9 +148,21 @@ CUR_VERSION="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([^"]*)"?
 echo "    · MARKETING_VERSION now $CUR_VERSION → $VERSION"
 
 if (( ${#PROBLEMS[@]} )); then
-  if [[ $DRY_RUN == 1 ]]; then echo "    ! ${#PROBLEMS[@]} preflight problem(s) — a real run would stop here"
+  if [[ $LENIENT == 1 ]]; then echo "    ! ${#PROBLEMS[@]} preflight problem(s) — a real run would stop here"
   else echo "error: ${#PROBLEMS[@]} preflight problem(s); fix them and re-run (or try --dry-run)" >&2; exit 1; fi
 fi
+
+if [[ $STEP == publish ]]; then
+  [[ -f "$PREPARED" && -f "$DMG" ]] || { echo "error: $VERSION isn't prepared: scripts/release.sh --prepare $VERSION" >&2; exit 1; }
+  grep -qx "source $(source_state)" "$PREPARED" \
+    || { echo "error: the source changed since $DMG was built; prepare it again" >&2; exit 1; }
+  grep -qx "sha256 $(sha256_of "$DMG")" "$PREPARED" \
+    || { echo "error: $DMG isn't the one that was prepared; prepare it again" >&2; exit 1; }
+  echo "==> Publishing the build that was prepared"
+else
+  rm -f "$PREPARED"   # about to be another build
+fi
+SOURCE="$(source_state)"
 
 # ── Version bump ─────────────────────────────────────────────────────────────
 if [[ $DRY_RUN == 1 ]]; then
@@ -136,10 +170,11 @@ if [[ $DRY_RUN == 1 ]]; then
 else
   echo "==> Setting MARKETING_VERSION to $VERSION"
   YML_BACKUP="$WORK/project.yml"; cp project.yml "$YML_BACKUP"
-  /usr/bin/sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION:).*/\1 \"$VERSION\"/" project.yml
+  sed -E "s/^([[:space:]]*MARKETING_VERSION:).*/\1 \"$VERSION\"/" "$YML_BACKUP" > project.yml
 fi
 xcodegen generate >/dev/null
 
+if [[ $STEP != publish ]]; then   # it has its build and DMG
 # ── Build ────────────────────────────────────────────────────────────────────
 echo "==> Building Release (this can take a minute)…"
 rm -rf build-release
@@ -154,17 +189,17 @@ if ! xcodebuild -project Sandshell.xcodeproj -scheme Sandshell -configuration Re
   exit 1
 fi
 APP="build-release/Build/Products/Release/Sandshell.app"
-BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+BUILT_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
 [[ "$BUILT_VERSION" == "$VERSION" ]] || { echo "error: built app reports $BUILT_VERSION, expected $VERSION"; exit 1; }
 [[ -x "$APP/Contents/Resources/sandshell" ]] || { echo "error: sandshell CLI missing from the bundle (cask binary stanza needs it)"; exit 1; }
 echo "    $APP ($BUILT_VERSION)"
 
 # ── DMG + checksum ───────────────────────────────────────────────────────────
 echo "==> Building DMG"
-DMG="$(scripts/make-dmg.sh "$APP" "$VERSION" dist | tail -1)"
-[[ -f "$DMG" ]] || { echo "error: DMG was not created at '$DMG'"; exit 1; }
-[[ "$(basename "$DMG")" == "Sandshell-$VERSION.dmg" ]] || { echo "error: unexpected DMG name $DMG"; exit 1; }
-SHA256="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+MADE="$(scripts/make-dmg.sh "$APP" "$VERSION" dist | tail -1)"
+[[ "$MADE" == "$DMG" && -f "$DMG" ]] || { echo "error: expected a DMG at $DMG, got '$MADE'"; exit 1; }
+fi
+SHA256="$(sha256_of "$DMG")"
 echo "    $DMG ($(du -h "$DMG" | cut -f1 | tr -d ' '))  sha256 $SHA256"
 # Project-root pointer to the newest DMG (relative; git-ignored).
 ln -sfn "$DMG" Sandshell-latest.dmg
@@ -198,7 +233,7 @@ fi
 # ── Publish ──────────────────────────────────────────────────────────────────
 if [[ $DRY_RUN == 1 ]]; then
   echo ""
-  echo "==> Dry run — a real run would now execute:"
+  echo "==> $([[ $STEP == prepare ]] && echo "Prepared — publishing" || echo "Dry run — a real run") would now execute:"
 else
   echo "==> Publishing"
 fi
@@ -230,11 +265,17 @@ else
 fi
 
 echo ""
-if [[ $DRY_RUN == 1 ]]; then
+if [[ $STEP == prepare ]]; then
+  [[ "$(source_state)" == "$SOURCE" ]] || { echo "error: the source changed while it was building; prepare it again" >&2; exit 1; }
+  printf 'sha256 %s\nsource %s\n' "$SHA256" "$SOURCE" > "$PREPARED"
+  echo "✅ Prepared Sandshell $VERSION — nothing was published."
+  echo "   DMG: $DMG  sha256 $SHA256"
+elif [[ $DRY_RUN == 1 ]]; then
   echo "✅ Dry run complete for Sandshell $VERSION — nothing was published."
   echo "   DMG: $DMG  sha256 $SHA256"
   echo "   (notes file and new cask above were in a temp dir and have been removed)"
 else
+  rm -f "$PREPARED"
   echo "✅ Released Sandshell $VERSION"
   echo "   Release: https://github.com/$TAP_REPO/releases/tag/$TAG"
   echo "   Users:   brew update && brew upgrade --cask xmas/xmas/sandshell"

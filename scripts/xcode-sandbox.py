@@ -10,6 +10,11 @@ MCP to the gateway itself, through the sandbox's proxy.
   scripts/xcode-sandbox.py build                build app and tests; errors listed
   scripts/xcode-sandbox.py test                 build, then every test, in batches
   scripts/xcode-sandbox.py test FooTests ...    build, then these suites or tests
+  scripts/xcode-sandbox.py test --changed       build, then the suites for what
+                                                changed since the last full pass
+                                                (--list: only say which)
+  scripts/xcode-sandbox.py test --if-due        every test, if the last full pass
+                                                is over a day old
   scripts/xcode-sandbox.py log [warning]        the last build's issues
   scripts/xcode-sandbox.py status               who has Xcode, and the debug app
   scripts/xcode-sandbox.py run "what for"       build and open the debug app (only
@@ -19,7 +24,9 @@ MCP to the gateway itself, through the sandbox's proxy.
                                                 --take: the user said to take it)
   scripts/xcode-sandbox.py stop                 close it and let it go
   scripts/xcode-sandbox.py release 1.2.3        start a release on the Mac (Publish
-                                                scheme); it asks there first
+                                                scheme) of code that passed
+                                                `test --changed` or `test`; it
+                                                asks there first
   scripts/xcode-sandbox.py tools                what Xcode offers
   scripts/xcode-sandbox.py call Tool '{json}'   any tool
 
@@ -37,6 +44,12 @@ go on meanwhile; tests build, then wait for it to be let go of, since the app
 that hosts them has the debug app's bundle id and closes it. A build has
 everyone's edits in it, finished or not.
 
+A full pass takes minutes, so it's for about once a day: it's recorded with the
+files it tested, committed or not. `test --changed` compares with those, and
+picks the suites that name what the changed files declare (or runs everything,
+when that's most of them). That's a guess at reach, not a proof: the daily pass
+is what finds the rest.
+
 It drives the user's real Xcode, which must have Sandshell.xcodeproj open. A
 new source file needs `xcodegen generate` on the Mac first.
 """
@@ -44,7 +57,9 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -61,6 +76,13 @@ LOCK_FILE = Path(os.environ.get("SANDSHELL_XCODE_LOCK", "/tmp/sandshell-xcode.lo
 DEBUG_RUN = Path(os.environ.get("SANDSHELL_DEBUG_RUN", ROOT / ".sandshell/xcode/debug-run.json"))
 DEBUG_RUN_MINUTES = 30
 QUEUE_MINUTES = 30
+PASSES = Path(os.environ.get("SANDSHELL_PASSES", ROOT / ".sandshell/xcode/passes.json"))
+FULL_PASS_HOURS = 24
+MOST = 0.6  # of the suites picked: a full pass costs little more, and is a new one to go by
+# What the tests test, and which suites a file that isn't Swift is for.
+TESTED = ["Sandshell", "tests/SandshellTests", "tests/scripts", "remote", "kits", "scripts", "project.yml"]
+READ_BY = {"remote/web/": r"webView|ChatWebTranscript|remote/web", "remote/": r"fake-acp-agent",
+           "kits/": r"\bkits?/|KitStore|sandshell-hold", "scripts/": r"\bscripts/"}
 # Reading Xcode disturbs nobody; every other tool waits its turn.
 READ_ONLY = re.compile(r"Get|XcodeList|DocumentationSearch$|LocalizationStatus$|StringCatalogRead")
 
@@ -202,17 +224,20 @@ def stop_app(ws, take=False):
 
 def testing(ws, doing, work, build_first=True):
     """Run tests, but not under a debug app another session has open: whoever
-    is looking at it could lose it. Broken code is told before the wait."""
+    is looking at it could lose it. Broken code is told before the wait. `work`
+    gets the files as they were before the build: an edit made meanwhile is a
+    change since, whether or not these tests saw it."""
     told = False
     while True:
         with Turn(doing):
+            tree = snapshot()
             if build_first and not build(ws):
                 return False
             other = others_run()
             if not other:
                 if debug_run():
                     say("Your debug app closes for these: tests run in an app with its bundle id. `run` opens it again.")
-                return work()
+                return work(tree)
         if not told:
             say(f"The tests wait: {describe(other)}. They run once it's let go of, or its time is up.")
             told = True
@@ -229,6 +254,160 @@ def status():
             say(f"Xcode: {Turn.holder() or 'busy'}")
     run = debug_run()
     say(f"Debug app: {describe(run)}" if run else "Debug app: nobody's")
+    say(full_pass_status())
+
+
+# MARK: What has been tested
+
+
+def git(*arguments, **env):
+    return subprocess.run(["git", "-C", str(ROOT), *arguments], check=True, capture_output=True, text=True,
+                          env={**os.environ, **env}).stdout
+
+
+def snapshot():
+    """The files as they are now, committed or not, as a git tree: made in an
+    index of its own, so nobody's staged work is touched."""
+    with tempfile.TemporaryDirectory() as folder:
+        index = {"GIT_INDEX_FILE": str(Path(folder) / "index")}
+        git("read-tree", "HEAD", **index)
+        git("add", "-A", "--", *[p for p in TESTED if (ROOT / p).exists()], **index)
+        return git("write-tree", **index).strip()
+
+
+def changed_files(old, new):
+    files = [f for f in git("diff", "--name-only", "--no-renames", "-z", old, new, "--", *TESTED).split("\0") if f]
+    if "project.yml" in files:  # a release's version isn't a change to test
+        lines = [l for l in git("diff", "-U0", old, new, "--", "project.yml").splitlines()
+                 if re.match(r"[-+](?![-+]{2} )", l)]
+        if all("MARKETING_VERSION:" in l for l in lines):
+            files.remove("project.yml")
+    return files
+
+
+def passes():
+    """{"full": the last full pass, "changed": the last of what changed since,
+    "failed": a full run that didn't pass since}, each with its tree."""
+    try:
+        found = json.loads(PASSES.read_text())
+        for run in found.values():
+            git("cat-file", "-e", run["tree"] + "^{tree}")  # git drops what nothing points to, in time
+        return found
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError):
+        return {}
+
+
+def record(kind, tree, tests):
+    """What a run of the tests came to. A full pass settles whatever came before."""
+    kept = {} if kind == "full" else passes()
+    kept[kind] = {"tree": tree, "head": git("rev-parse", "--short", "HEAD").strip(), "at": time.time(),
+                  "name": me()["name"], "tests": tests}
+    PASSES.parent.mkdir(parents=True, exist_ok=True)
+    PASSES.write_text(json.dumps(kept, indent=1))
+
+
+def full_pass_due():
+    """Whether it's time for a full pass: a day since every test was run, passing or
+    not (whoever ran it knows what failed), and something to test since."""
+    known = passes()
+    if any(time.time() - known[kind]["at"] < FULL_PASS_HOURS * 3600 for kind in ("full", "failed") if kind in known):
+        return False
+    return "full" not in known or bool(changed_files(known["full"]["tree"], snapshot()))
+
+
+def full_pass_status():
+    known = passes()
+    full, failed = known.get("full"), known.get("failed")
+    if not full:
+        text = "Full test pass: none on record; `test` makes one"
+    else:
+        count = len(changed_files(full["tree"], snapshot()))
+        text = (f"Full test pass: {time.strftime('%b %d, %H:%M', time.localtime(full['at']))}, at {full['head']}; "
+                + (f"{count} file{'s' if count != 1 else ''} changed since" if count else "nothing changed since"))
+    if full_pass_due():
+        text += ". One is due: `test --if-due`"
+    if failed:
+        text += f"\nA full run failed since, {time.strftime('%b %d, %H:%M', time.localtime(failed['at']))} ({failed['tests']})"
+    return text
+
+
+TYPE = re.compile(r"^(?:@\w+(?:\([^)]*\))?\s+|(?:public|private|fileprivate|final|nonisolated|indirect)\s+)*"
+                  r"(class|struct|enum|actor|protocol|typealias|extension)\s+(\w+)", re.M)
+EXTENSION = re.compile(r"^(?:\w+ )*extension (\w+)[^\n]*\{\n(.*?)^\}", re.M | re.S)
+MEMBER = re.compile(r"^    (?:@\w+ )*(?:\w+ )*(?:func|var|let) (\w+)", re.M)
+
+
+def pick_suites(files, old):
+    """The suites for `files` changed since tree `old`: those that name a type
+    one declares or extends (or, extending a system type, what it adds). None:
+    all of them. Then the files no suite names."""
+    if "project.yml" in files:
+        return None, []
+    known, sources, tests = set(suites()), {}, {}
+    for path in (ROOT / "Sandshell").rglob("*.swift"):
+        sources[str(path.relative_to(ROOT))] = path.read_text()
+    for path in (ROOT / "tests/SandshellTests").rglob("*.swift"):
+        tests[str(path.relative_to(ROOT))] = path.read_text()
+    ours = {name for text in sources.values() for kind, name in TYPE.findall(text) if kind != "extension"}
+    of = {path: {name for _, name in TYPE.findall(text)} & known for path, text in tests.items()}
+
+    def naming(pattern):
+        found = re.compile(pattern)
+        return set().union(*[of[path] for path, text in tests.items() if found.search(text)])
+
+    picked, uncovered = set(), []
+    for file in files:
+        text = sources.get(file) or tests.get(file)
+        if text is None and file.endswith(".swift"):  # deleted
+            text = git("show", f"{old}:{file}")
+        if file.endswith(".swift"):
+            names = {name for kind, name in TYPE.findall(text) if kind != "extension" or name in ours}
+            found = set(of.get(file, ())) | (naming(rf"\b(?:{'|'.join(sorted(names))})\b") if names else set())
+            added = {member for name, body in EXTENSION.findall(text) if name not in ours for member in MEMBER.findall(body)}
+            if added:
+                found |= naming(rf"\.(?:{'|'.join(sorted(added))})\b")
+        elif file.startswith("tests/scripts/"):
+            continue  # Python's, run by `test --changed` itself
+        else:
+            found = next((naming(p) for prefix, p in READ_BY.items() if file.startswith(prefix)), set())
+            if not found and file.startswith("scripts/"):
+                continue
+        if not found:
+            uncovered.append(file)
+        picked |= found
+    return sorted(picked), uncovered
+
+
+def test_changed(ws, tree, only_list=False):
+    """The suites for what changed since the last full pass; every one, if that's most of them."""
+    full = passes().get("full")
+    files = changed_files(full["tree"], tree) if full else []
+    picked, uncovered = pick_suites(files, full["tree"]) if full else (None, [])
+    if not full:
+        say("No full pass on record to go by: every suite.")
+    elif picked is None:
+        say("project.yml changed since the last full pass, which can change anything: every suite.")
+    else:
+        say(f"{len(files)} files changed since the full pass at {full['head']}; "
+            f"{len(picked)} of {len(suites())} suites are for them" + (f": {', '.join(picked)}" if picked else ""))
+        if uncovered:
+            say(f"No suite names these: {', '.join(uncovered)}")
+        if len(picked) > MOST * len(suites()):
+            say("That's most of them: every suite, then.")
+            picked = None
+    if only_list:
+        return True
+    if any(f.startswith(("scripts/", "tests/scripts/")) for f in files):
+        say("The scripts' own tests:")
+        runs = [subprocess.Popen([sys.executable, "-B", str(f)], cwd=ROOT) for f in sorted((ROOT / "tests/scripts").glob("test_*.py"))]
+        if any([run.wait() for run in runs]):
+            return False
+    if picked is None:
+        return test_full(ws, tree)
+    if picked and not test_all(ws, picked)[0]:
+        return False
+    record("changed", tree, f"{len(picked)} suites")
+    return True
 
 
 def post(body, session=None, timeout=TIMEOUT):
@@ -371,6 +550,10 @@ def release(ws, version):
     """Ask for a release: the Publish scheme's build starts it, and that's all a build does."""
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         sys.exit(f"Not a version: {version}")
+    now, known = snapshot(), passes()
+    if not any(kind in known and not changed_files(known[kind]["tree"], now) for kind in ("full", "changed")):
+        sys.exit("This code hasn't passed its tests: run `test --changed` (or `test`, before a big release).")
+    say(full_pass_status())
     if '"Publish"' not in call("XcodeListSchemes", {"workspaceIdentifier": ws}):
         sys.exit("Xcode has no Publish scheme: run `xcodegen generate` on the Mac.")
     request = Path(__file__).resolve().parent.parent / ".release-request"
@@ -410,8 +593,16 @@ def suites():
 SLOW = ("TranscriptReadableTests", "ChatTranscriptSettleTests")
 
 
-def test_all(ws):
-    names = suites()
+def test_full(ws, tree):
+    """Every test, and the record of it."""
+    passed, summary = test_all(ws)
+    if summary:
+        record("full" if passed else "failed", tree, summary)
+    return passed
+
+
+def test_all(ws, names=None):
+    names = names or suites()
     batches = [[name] for name in SLOW if name in names]
     rest = [name for name in names if name not in SLOW]
     batches += [rest[i:i + 20] for i in range(0, len(rest), 20)]  # 40 of them outgrew the gateway's minute
@@ -434,15 +625,16 @@ def test_all(ws):
         counts = run.get("counts")
         if not counts:
             print(f"No result for {batch[0]} and {len(batch) - 1} more: {json.dumps(run)[:300]}")
-            return False
+            return False, None
         passed += counts.get("passed", 0)
         failed += counts.get("failed", 0)
         skipped += counts.get("skipped", 0)
         for result in run.get("results", []):
             if result.get("state") not in ("Passed", "Skipped"):
                 print(f"  {result.get('state')} {result.get('identifier')}: " + " | ".join(result.get("errorMessages") or [])[:400])
-    print(f"{passed + failed + skipped} tests in {len(batches)} batches: {passed} passed, {failed} failed, {skipped} skipped")
-    return failed == 0 and passed > 0
+    summary = f"{passed + failed + skipped} tests in {len(batches)} batches: {passed} passed, {failed} failed, {skipped} skipped"
+    print(summary)
+    return failed == 0 and passed > 0, summary
 
 
 def main():
@@ -457,7 +649,7 @@ def main():
         if tool == "StopProject":
             return 0 if stop_app(workspace()) else 1
         if tool in ("RunSomeTests", "RunAllTests"):
-            testing(workspace(), tool, lambda: print(call(tool, arguments)), build_first=False)
+            testing(workspace(), tool, lambda _: print(call(tool, arguments)), build_first=False)
         elif READ_ONLY.match(tool):
             print(call(tool, arguments))
         else:
@@ -485,10 +677,28 @@ def main():
         with Turn("starting a release"):
             release(workspace(), sys.argv[2] if len(sys.argv) > 2 else "")
     elif command == "test":
-        ws = workspace()
         names = sys.argv[2:]
-        doing = f"testing {', '.join(names[:3])}{'…' if len(names) > 3 else ''}" if names else "running every test"
-        return 0 if testing(ws, doing, lambda: test(ws, names) if names else test_all(ws)) else 1
+        if names == ["--changed", "--list"]:
+            return 0 if test_changed(None, snapshot(), only_list=True) else 1
+        if names == ["--if-due"] and not full_pass_due():
+            say(full_pass_status())
+            return 0
+        if any(n.startswith("--") for n in names) and names not in (["--changed"], ["--if-due"]):
+            sys.exit(f"Unknown: {' '.join(names)}")
+        if names == ["--changed"]:
+            doing, work = "testing what changed", test_changed
+        elif names == ["--if-due"]:  # another session may have run it while this one waited
+            doing, work = "running every test", lambda ws, tree: not full_pass_due() or test_full(ws, tree)
+        elif names:
+            doing = f"testing {', '.join(names[:3])}{'…' if len(names) > 3 else ''}"
+            work = lambda ws, _: test(ws, names)
+        else:
+            doing, work = "running every test", test_full
+        ws = workspace()
+        passed = testing(ws, doing, lambda tree: work(ws, tree))
+        if passed and full_pass_due():
+            say(full_pass_status() + ", in the background once nothing waits on you.")
+        return 0 if passed else 1
     else:
         print(__doc__)
     return 0

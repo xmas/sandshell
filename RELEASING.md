@@ -40,8 +40,21 @@ scripts/release.sh 0.2.20
 
 From a sandbox, which has no `gh` login or tap clone, `scripts/xcode-sandbox.py
 release 0.2.20` does the same through Xcode: the Publish scheme runs
-`scripts/xcode-release.sh`, which asks in a dialog on the Mac, then runs
-`release.sh` there, logging to `release.log`.
+`scripts/xcode-release.sh`, which builds it, asks in a dialog on the Mac, then
+publishes that build, logging to `release.log`. It wants the code to have passed
+`xcode-sandbox.py test --changed` first (the suites for what changed since the
+last full pass), or `test`, every suite, before a big release.
+
+It builds once, in two steps you can also run yourself:
+
+```bash
+scripts/release.sh --prepare 0.2.20   # preflight, build, DMG; nothing published
+scripts/release.sh --publish 0.2.20   # publishes that DMG
+```
+
+`--prepare` notes the DMG's sha256 and the source it was built from (the commit,
+and any uncommitted project.yml or CHANGELOG.md) in
+`dist/Sandshell-<version>.prepared`; `--publish` refuses if either has changed.
 
 The real run:
 
