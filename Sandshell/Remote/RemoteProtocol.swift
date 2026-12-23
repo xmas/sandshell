@@ -226,6 +226,8 @@ enum RemoteWire {
     struct WorkingOnNote: Codable, Equatable, Sendable {
         /// Put away in this chat: just its history, and the way back.
         var isHidden = false
+        /// You wrote the last job's words: they stay until it's unlocked.
+        var isLocked = false
         /// Oldest first; the last is what it's on.
         var jobs: [Job] = []
 
@@ -674,7 +676,7 @@ extension RemoteWire.Status {
 
 extension RemoteWire.WorkingOnNote {
     init(_ note: WorkingOn.Note) {
-        self.init(isHidden: note.isHidden, jobs: note.jobs.map {
+        self.init(isHidden: note.isHidden, isLocked: note.isLocked, jobs: note.jobs.map {
                       .init(text: $0.text, since: ($0.since.timeIntervalSince1970 * 1000).rounded(), isOlder: $0.isOlder,
                             worked: $0.worked >= 1 ? Format.workTime($0.worked) : nil)
                   })

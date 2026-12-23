@@ -439,7 +439,10 @@ final class ChatSessionView: NSView {
 
     /// Whose Claude this is and where it runs, as its section says (the pane wires it).
     var placeText: (() -> String?)? { didSet { showPlace() } }
-    func showPlace() { bar.place = placeText?() }
+    func showPlace() {
+        bar.place = placeText?()
+        detailsHost?.rootView = detailView()
+    }
 
     private func bind() {
         // The transcript follows the chat by itself (`ChatFeed`); here, only
@@ -760,7 +763,7 @@ final class ChatSessionView: NSView {
             bar.claude.showModel(title: modelName, id: displayedModel, color: .labelColor)
             bar.claude.showEffort(title: effortName, id: session.launchEffort,
                                   color: .secondaryLabelColor)
-            tip = [tip, cost.map { "Estimated cost: \(ClaudeStatsFormat.usd($0, fractionDigits: 4))" }, "Click for session details"]
+            tip = [tip, cost.map { "Estimated cost: \(ClaudeStatsFormat.usd($0, fractionDigits: 4))" }, "Click for the account, model, effort and usage"]
                 .compactMap { $0 }.joined(separator: "\n")
             detailsHost?.rootView = detailView()
         } else {
@@ -776,8 +779,7 @@ final class ChatSessionView: NSView {
 
     /// `phase`: the one just reported, when `session.phase` may not have it yet.
     private func detailView(phase: ChatSession.Phase? = nil) -> ClaudeStatsDetailView {
-        ClaudeStatsDetailView(status: session.claudeStatus, defaultModel: session.launchModel,
-                              defaultEffort: session.launchEffort, claudeDefaults: ClaudeDefaults.resolve(session),
+        ClaudeStatsDetailView(status: session.claudeStatus, place: bar.place, account: session.account, choosers: bar.claude,
                               canCompact: (phase ?? session.phase) == .ready,
                               onCompact: { [weak self] in self?.compactFromDetails() })
     }

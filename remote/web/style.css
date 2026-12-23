@@ -380,10 +380,16 @@ details[open] > summary::after { transform: rotate(90deg); }
 .wo-bar { display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 16px; min-height: 36px; }
 .wo-bar .wo-icon:first-child { margin-right: -4px; }
 .working-on button { border: 0; background: none; color: inherit; }
-.wo-job { flex: 1; min-width: 0; padding: 0; text-align: left; line-height: 1.4; }
-.wo-job > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wo-title { font-weight: 600; }
-.wo-job[aria-expanded="true"] > span { white-space: normal; }
+/* Clicked, it's a field (all of it shown, as with the history open); what
+   you write stays, behind the lock. */
+.wo-title {
+  flex: 0 1 auto; min-width: 40px; padding: 2px 5px; margin: 0 -5px; border-radius: 5px; font-weight: 600; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; outline: none;
+}
+.wo-title:hover { background: color-mix(in srgb, var(--tint) 12%, transparent); }
+.wo-title:focus { background: color-mix(in srgb, var(--tint) 24%, transparent); }
+.wo-title:focus, .wo-bar.open .wo-title { white-space: normal; overflow-wrap: anywhere; }
+#working-on-hide { margin-left: auto; }
 .wo-icon { width: 24px; height: 24px; padding: 0; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
 .wo-icon svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .working-on .wo-icon:hover, .working-on .wo-icon[aria-expanded="true"] { background: color-mix(in srgb, var(--tint) 24%, transparent); }
@@ -503,7 +509,7 @@ details[open] > summary::after { transform: rotate(90deg); }
 .attachments .file { position: relative; align-self: center; font-size: var(--t-small); background: var(--code-bg); border-radius: 8px; padding: 6px 12px; max-width: 220px; }
 .attachments .file > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .place { flex: 0 1 auto; min-width: 0; font-size: var(--t-small); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ring { display: inline-flex; align-items: center; flex: none; margin-left: 6px; font-family: var(--mono); font-size: var(--t-small); }
+.ring { display: inline-flex; align-items: center; flex: none; margin-left: 0; font-family: var(--mono); font-size: var(--t-small); }
 .ring svg { transform: rotate(-90deg); }
 /* As the window's (ContextRing): 16 px, a 2.6 px line on a track at 40 %. */
 .ring .track { fill: none; stroke: var(--muted); stroke-opacity: 0.4; stroke-width: 2.6; }

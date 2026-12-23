@@ -1311,15 +1311,15 @@ function renderStatus() {
   el.status.textContent = text;
   el.status.className = "status" + (cls ? " " + cls : "");
   el.status.title = text;
-  renderChooser(s);
   renderRing(s?.usage);
+  renderChooser(s);
   renderWorkingOn(s?.workingOn);
 }
 
 // What you're working on here (WorkingOn): the job,
 // and over them, asked for, the jobs before it with when each began.
 const noteBar = {
-  history: $("working-on-history"), job: $("working-on-job"), title: el.workingOn.querySelector(".wo-title"),
+  history: $("working-on-history"), title: $("working-on-title"), lock: $("working-on-lock"),
   clock: $("working-on-clock"), hide: $("working-on-hide"), bar: el.workingOn.querySelector(".wo-bar"),
   again: $("working-on-again"), show: $("working-on-show"), past: $("working-on-past"),
   open: new Set(),   // the chats whose history is open
@@ -1348,7 +1348,7 @@ function renderWorkingOn(w) {
   el.workingOn.hidden = !shown;
   el.pillBox.classList.toggle("noted", shown && !transcriptOnly);
   noteBar.past.hidden = !hidden;
-  for (const b of [noteBar.job, noteBar.clock, noteBar.past]) b.setAttribute("aria-expanded", String(open));
+  for (const b of [noteBar.clock, noteBar.past]) b.setAttribute("aria-expanded", String(open));
   if (!shown) return;
   noteBar.bar.hidden = hidden;
   noteBar.again.hidden = !hidden;
@@ -1356,8 +1356,10 @@ function renderWorkingOn(w) {
   noteBar.history.hidden = !open;
   if (open) drawNoteHistory(hidden ? w.jobs : w.jobs.slice(0, -1));
   if (hidden) return;
-  const job = w.jobs.at(-1);
-  noteBar.title.textContent = noteBar.title.title = job.text;
+  noteBar.bar.classList.toggle("open", open);
+  noteBar.lock.hidden = !w.isLocked;
+  // Not under what you're writing in it.
+  if (document.activeElement !== noteBar.title) noteBar.title.textContent = w.jobs.at(-1).text;
 }
 
 function drawNoteHistory(jobs) {
@@ -1380,7 +1382,26 @@ function drawNoteHistory(jobs) {
   noteBar.history.scrollTop = noteBar.history.scrollHeight;   // the latest is nearest
 }
 
-for (const b of [noteBar.job, noteBar.clock, noteBar.past]) {
+// The title, edited in place: Return or a click away keeps it, Esc doesn't.
+const noteTitle = () => state.status?.workingOn?.jobs?.at(-1)?.text || "";
+noteBar.title.addEventListener("focus", () => { noteBar.editing = state.current; });
+noteBar.title.addEventListener("keydown", (e) => {
+  if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === "Escape") noteBar.title.textContent = noteTitle();
+  noteBar.title.blur();
+});
+noteBar.title.addEventListener("blur", async () => {
+  const text = noteBar.title.textContent.trim().replace(/\s+/g, " ");
+  const chat = noteBar.editing;
+  noteBar.title.scrollLeft = 0;
+  if (chat === state.current && text && text !== noteTitle()
+    && await command("workingOn", { action: "rename", text }, null, chat)) return;   // its new words come with the next state
+  noteBar.title.textContent = noteTitle();
+});
+noteBar.lock.addEventListener("click", () => command("workingOn", { action: "unlock" }, noteBar.lock));
+for (const b of [noteBar.clock, noteBar.past]) {
   b.addEventListener("click", () => {
     if (!noteBar.open.delete(state.current)) noteBar.open.add(state.current);
     renderWorkingOn(state.status?.workingOn);
@@ -1463,9 +1484,28 @@ function renderChooser(s) {
   el.place.hidden = !s?.place || narrow;
   el.place.textContent = s?.place || "";
   el.place.title = s?.place || "";
+  // No room even for the model: it's in the ring's menu.
+  if (title && narrow && !el.ring.hidden) {
+    const bar = el.ring.parentElement;
+    el.chooser.hidden = bar.scrollWidth > bar.clientWidth;
+  }
+}
+
+// The ring's menu: how full and what it cost, then the chooser's sections, the
+// account's saying where it runs too (the bar has no room for that either).
+function detailSections(s) {
+  const usage = readoutText(s?.usage);
+  const sections = chooserSections(s);
+  if (s?.place) {
+    const who = { label: s.place, disabled: true };
+    if (s.account?.length) sections[0].items[0] = who;
+    else sections.unshift({ title: "Account", items: [who] });
+  }
+  return [{ title: "Session", items: usage ? [{ label: usage, disabled: true }] : [] }, ...sections];
 }
 
 el.chooser.addEventListener("click", () => openMenu(el.chooser, chooserSections(state.status)));
+el.ring.addEventListener("click", () => openMenu(el.ring, detailSections(state.status)));
 el.mode.addEventListener("click", () => openMenu(el.mode, modeSections(state.status)));
 // Narrow, the chooser says just the model; and what's under the transcript
 // (cards, composer) is what the jump-to-newest button sits above.

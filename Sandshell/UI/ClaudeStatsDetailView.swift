@@ -5,10 +5,12 @@ import SwiftUI
 /// gauge, and Claude usage on this Mac.
 struct ClaudeStatsDetailView: View {
     var status: ClaudeSessionStatus?
-    var defaultModel: String?
-    var defaultEffort: String?
-    /// What Claude's own defaults are, where the workspace doesn't choose.
-    var claudeDefaults: (model: String?, effort: String?) = (nil, nil)
+    /// Whose Claude and where ("you@home.example · Sandbox"), and what else is known of the sign-in.
+    var place: String?
+    var account: AgentAccount?
+    /// The composer's own model and effort choosers: picked here too (the
+    /// model leaves the bar when there's no room for it).
+    var choosers: ClaudeChoosers?
     /// The chat is waiting for you, so it can compact now.
     var canCompact = false
     /// Compact the conversation (nil: no button).
@@ -52,9 +54,14 @@ struct ClaudeStatsDetailView: View {
 
     private func rows(for s: ClaudeSessionStatus) -> some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
-            ForEach(Self.rowData(for: s, conversation: s.sessionID.flatMap { usage.sessionTotals[$0] },
-                                 defaultModel: defaultModel, defaultEffort: defaultEffort,
-                                 claudeDefaults: claudeDefaults)) { r in
+            if let who = place ?? account?.summary {
+                row("Account", who, detail: account?.chooserLines.dropFirst().first)
+            }
+            if let choosers {
+                picker("Model", choosers.modelTitle, choosers.modelMenuItems())
+                picker("Effort", choosers.effortTitle, choosers.effortMenuItems())
+            }
+            ForEach(Self.rowData(for: s, conversation: s.sessionID.flatMap { usage.sessionTotals[$0] })) { r in
                 row(r.label, r.value, detail: r.detail, gauge: r.gauge)
             }
         }
@@ -84,23 +91,9 @@ struct ClaudeStatsDetailView: View {
 
     /// Plain data for the grid — assembled outside the result builder so the
     /// string building can use ordinary statements.
-    private static func rowData(for s: ClaudeSessionStatus, conversation: ClaudeUsageTotals?,
-                                defaultModel: String?, defaultEffort: String?,
-                                claudeDefaults: (model: String?, effort: String?) = (nil, nil)) -> [Row] {
+    private static func rowData(for s: ClaudeSessionStatus, conversation: ClaudeUsageTotals?) -> [Row] {
         let f = ClaudeStatsFormat.self
         var rows: [Row] = []
-        if let m = s.model {
-            rows.append(Row(label: "Model", value: m.displayName, detail: m.id))
-        } else {
-            rows.append(defaultModel.map { Row(label: "Model", value: ClaudeModelChoice.title(forID: $0), detail: "workspace default") }
-                        ?? Row(label: "Model", value: claudeDefaults.model ?? "Not known yet", detail: "Claude’s default"))
-        }
-        if let level = s.effort?.level {
-            rows.append(Row(label: "Effort", value: ClaudeEffortChoice.title(forID: level), detail: level))
-        } else {
-            rows.append(defaultEffort.map { Row(label: "Effort", value: ClaudeEffortChoice.title(forID: $0), detail: "workspace default") }
-                        ?? Row(label: "Effort", value: claudeDefaults.effort ?? "Not known yet", detail: "Claude’s default"))
-        }
         if let cw = s.contextWindow, let pct = cw.usedPercentage {
             let p = Int(pct.rounded(.down))
             var line = p.formatted(.percent)
@@ -177,6 +170,19 @@ struct ClaudeStatsDetailView: View {
         return rows
     }
 
+    private func picker(_ label: String, _ title: String, _ items: [NSMenuItem]) -> some View {
+        GridRow {
+            Text(label).font(.role(.meta)).foregroundStyle(.secondary)
+            Menu(title) { MenuItems(items: items) }
+                .menuStyle(.button)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel(label)
+                .accessibilityValue(title)
+                .accessibilityIdentifier("details-\(label.lowercased())")
+        }
+    }
+
     private func row(_ label: String, _ value: String, detail: String? = nil, gauge: Double? = nil) -> some View {
         GridRow {
             Text(label).font(.role(.meta)).foregroundStyle(.secondary)
@@ -194,6 +200,27 @@ struct ClaudeStatsDetailView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// AppKit's menu items in a SwiftUI menu, submenus and checkmarks too, each
+/// doing what it does there.
+private struct MenuItems: View {
+    let items: [NSMenuItem]
+
+    var body: some View {
+        ForEach(items.indices, id: \.self) { i in
+            let item = items[i]
+            if item.isSeparatorItem {
+                Divider()
+            } else if let submenu = item.submenu {
+                Menu(item.title) { MenuItems(items: submenu.items) }
+            } else {
+                Toggle(item.title, isOn: Binding(get: { item.state == .on }, set: { _ in
+                    if let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
+                }))
+            }
         }
     }
 }

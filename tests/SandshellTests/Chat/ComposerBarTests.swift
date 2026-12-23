@@ -170,6 +170,17 @@ struct ComposerBarTests {
         #expect(bar.debugShownFrames.allSatisfy { $0.maxX <= width + 0.5 }, "\(bar.debugShownFrames)")
     }
 
+    /// No room for the model either: it's in Session details, behind the ring, and back when there's room.
+    @Test func withNoRoomTheChooserIsInTheRing() {
+        let bar = claudeBar(width: 150)
+        #expect(bar.debugShown == ["chat-attach", "chat-mode", "chat-details"])
+        #expect(bar.debugShownFrames.allSatisfy { $0.maxX <= 150.5 }, "\(bar.debugShownFrames)")
+        bar.setFrameSize(NSSize(width: 700, height: 24))
+        bar.layoutSubtreeIfNeeded()
+        #expect(bar.debugShown == ["chat-attach", "chat-mode", "chat-model", "chat-details"])
+        #expect(bar.chooserTitle == "Opus 5.5 · Extra High")
+    }
+
     @Test func aFailingMCPServerShowsOnTheBar() {
         #expect(claudeBar(width: 700, failing: ["github"]).debugShown == ["chat-attach", "chat-mcp", "chat-mode", "chat-model", "chat-details"])
     }

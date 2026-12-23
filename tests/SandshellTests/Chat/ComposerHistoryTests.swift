@@ -246,6 +246,20 @@ struct WorkingOnTests {
         #expect(note.jobs.map(\.isOlder) == [true, false])
     }
 
+    @Test func yourOwnWordsReplaceTheJobsAndLockIt() {
+        var note = WorkingOn.Note()
+        note.rename("Mine")
+        #expect(note == WorkingOn.Note(), "nothing to name yet")
+        note.take(job: "Rail colors", at: Self.start, isFirstTurn: true)
+        for same in ["", "  \n", " Rail  colors "] { note.rename(same) }
+        #expect(!note.isLocked && note.jobs.last?.text == "Rail colors")
+        note.rename(" The rail,\n in color ")
+        #expect(note.isLocked)
+        #expect(note.jobs == [.init(text: "The rail, in color", since: Self.start)])
+        note.rename(String(repeating: "x", count: 500))
+        #expect(note.jobs.last?.text.count == WorkingOn.Note.longestTitle)
+    }
+
     @Test func aSandboxIsAskedWithNoToolsAndNothingSaved() throws {
         let args = SbxCommand.askArguments(containerName: "sb", home: "/Users/me", sbxProxyAuth: true, instructions: "It's a note")
         #expect(args.starts(with: ["exec", "-i", "-w", "/tmp", "sb", "env"]))
@@ -315,6 +329,22 @@ struct WorkingOnTests {
         #expect(jobs[1].since >= before.addingTimeInterval(-1))
     }
 
+    /// Locked, the turns go on counting for it, and it's kept as you wrote it.
+    @Test func aLockedJobStaysYours() throws {
+        defer { ComposerDrafts.forget(session.ownSessionID) }
+        session.debugSetPhase(.ready)
+        session.workingOn.debugShow(Self.note("Rail colors"))
+        session.workingOn.rename("The rail")
+        session.debugSetPhase(.running)
+        session.debugSetPhase(.ready)
+        #expect(session.feedStatus.workingOn?.isLocked == true)
+        let job = try #require(WorkingOn.saved(for: session.ownSessionID).jobs.last)
+        #expect(job.text == "The rail" && job.worked > 65)
+        session.workingOn.unlock()
+        #expect(session.feedStatus.workingOn?.isLocked == false)
+        #expect(session.workingOn.shown?.jobs.last?.text == "The rail", "until Claude writes another")
+    }
+
     @Test func hiddenItKeepsItsHistoryAndWritesNoMore() throws {
         defer { ComposerDrafts.forget(session.ownSessionID) }
         session.workingOn.debugShow(Self.note("Rail colors"))
@@ -368,7 +398,23 @@ struct WorkingOnTests {
 
         session.workingOn.debugShow(Self.note("Splitting settings", "Adding <b>a drawer</b>"))
         #expect(try await waitFor(parts, "working-on,working-on-clock"))
-        #expect(try await waitFor("document.getElementById('working-on-job').textContent.trim()", "Adding <b>a drawer</b>"))
+        #expect(try await waitFor("document.getElementById('working-on-title').textContent", "Adding <b>a drawer</b>"))
+        // Its title, edited in place: a lock until it's unlocked.
+        func edit(_ text: String, _ key: String) async throws {
+            _ = try await web.webView.evaluateJavaScript("""
+                { const t = document.getElementById('working-on-title'); t.focus(); t.textContent = '\(text)';
+                  t.dispatchEvent(new KeyboardEvent('keydown', { key: '\(key)', bubbles: true, cancelable: true })); } true
+                """)
+        }
+        try await edit("Not this", "Escape")
+        #expect(try await waitFor("document.getElementById('working-on-title').textContent", "Adding <b>a drawer</b>"))
+        #expect(!session.workingOn.note.isLocked)
+        try await edit("My drawer", "Enter")
+        #expect(try await waitFor(seen("working-on-title", "working-on-lock"), "working-on-title,working-on-lock"))
+        #expect(session.workingOn.note.jobs.last?.text == "My drawer")
+        try await click("working-on-lock")
+        #expect(try await waitFor(seen("working-on-title", "working-on-lock"), "working-on-title"))
+        #expect(!session.workingOn.note.isLocked)
         try await click("working-on-clock")
         #expect(try await waitFor(parts, "working-on,working-on-clock,working-on-history"))
         let history = "[...document.querySelectorAll('.wo-history dd')].map((d) => d.textContent).join('|')"
@@ -383,7 +429,7 @@ struct WorkingOnTests {
         #expect(session.workingOn.note.isHidden)
         try await click("working-on-past")
         #expect(try await waitFor(parts, "working-on,working-on-history,working-on-past,working-on-show"))
-        #expect(try await waitFor(history, "Splitting settings|1m 5s|Adding <b>a drawer</b>|1m 5s"), "all of it: no bar says the latest")
+        #expect(try await waitFor(history, "Splitting settings|1m 5s|My drawer|1m 5s"), "all of it: no bar says the latest")
         try await click("working-on-show")
         #expect(try await waitFor(parts, "working-on,working-on-clock"))
         #expect(!session.workingOn.note.isHidden)

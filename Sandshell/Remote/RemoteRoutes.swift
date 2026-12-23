@@ -225,8 +225,9 @@ final class RemoteRoutes {
     private struct ModelBody: Decodable { let model: String }
     private struct EffortBody: Decodable { let effort: String }
     private struct WorkingOnBody: Decodable {
-        enum Action: String, Decodable { case show, hide }
+        enum Action: String, Decodable { case show, hide, rename, unlock }
         let action: Action
+        let text: String?
     }
 
     private func command(_ name: String, session id: UUID, body: Data) -> HTTPServer.Response {
@@ -302,7 +303,11 @@ final class RemoteRoutes {
                 try RemoteHub.pickClaudeEffort(chat, effort: b.effort)
             case "workingOn":
                 guard let b = decode(WorkingOnBody.self) else { return .error(400, "Expected {action}") }
-                chat.workingOn.setHidden(b.action == .hide)
+                switch b.action {
+                case .show, .hide: chat.workingOn.setHidden(b.action == .hide)
+                case .rename: chat.workingOn.rename(b.text ?? "")
+                case .unlock: chat.workingOn.unlock()
+                }
             default:
                 return .error(404, "No such command")
             }

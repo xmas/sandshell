@@ -418,8 +418,10 @@ final class ComposerBar: NSView {
     var readoutDetail = "" { didSet { if readoutDetail != oldValue { drawReadout() } } }
     /// The context window's fill (0…1; nil: not known yet).
     var contextFraction: Double? { didSet { if contextFraction != oldValue { drawReadout() } } }
-    /// A narrow pane: the chooser says just the model.
-    private var compact = false
+    /// How much of the chooser there's room for: all of it, just the model, or
+    /// none (it's in Session details, behind the ring).
+    private enum Fit { case full, modelOnly, inDetails }
+    private var chooserFit = Fit.full
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -543,7 +545,9 @@ final class ComposerBar: NSView {
 
     /// The chooser's title: the model, and Claude's effort — just the model
     /// in a narrow pane.
-    var chooserTitle: String {
+    var chooserTitle: String { chooserTitle(modelOnly: chooserFit != .full) }
+
+    private func chooserTitle(modelOnly: Bool) -> String {
         var parts: [String] = []
         if pieces.claudeChoosers {
             parts = [claude.modelTitle, claude.effortTitle]
@@ -551,7 +555,7 @@ final class ComposerBar: NSView {
             if pieces.agentModel, !modelPopup.choices.isEmpty { parts.append(modelTitle(of: modelPopup)) }
         }
         parts = parts.filter { !$0.isEmpty }
-        return (compact ? Array(parts.prefix(1)) : parts).joined(separator: " · ")
+        return (modelOnly ? Array(parts.prefix(1)) : parts).joined(separator: " · ")
     }
 
     private func modelTitle(of popup: ChoicePopUp) -> String {
@@ -666,31 +670,35 @@ final class ComposerBar: NSView {
         fit()
     }
 
-    /// Too narrow for the whole title: the chooser says just the model.
+    /// Too narrow for the whole title, the chooser says just the model; for
+    /// that too, it goes, where the ring has it.
     private func fit() {
-        let wasCompact = compact
-        compact = false
-        if requiredWidth(compact: false) > bounds.width { compact = true }
-        if compact != wasCompact { choicesChanged(); apply() }
+        let fit: Fit = if requiredWidth(modelOnly: false, gap: 10) <= bounds.width { .full }
+            else if !pieces.readoutOpensDetails || requiredWidth(modelOnly: true, gap: 5) <= bounds.width { .modelOnly }
+            else { .inDetails }
+        guard fit != chooserFit else { return }
+        chooserFit = fit
+        choicesChanged()
     }
 
     private func apply() {
         func show(_ chip: NSView, _ on: Bool) { if chip.isHidden == on { chip.isHidden = !on } }
         show(historyChip, showsHistory)
         show(mcpChip, pieces.mcp && mcpFailing)
-        show(placeLabel, place != nil && !compact)
+        show(placeLabel, place != nil && chooserFit == .full)
         show(modeChip, !modeTitle.isEmpty)
-        show(chooserChip, !chooserTitle.isEmpty)
+        show(chooserChip, !chooserTitle.isEmpty && chooserFit != .inDetails)
         show(readoutChip, pieces.readout && (pieces.readoutOpensDetails || contextFraction != nil || !readoutText.isEmpty))
         readoutChip.isInteractive = pieces.readoutOpensDetails
     }
 
     /// The controls' width (the status text gives way to them).
-    private func requiredWidth(compact: Bool) -> CGFloat {
+    private func requiredWidth(modelOnly: Bool, gap: CGFloat) -> CGFloat {
         let shown = stack.arrangedSubviews.filter { !$0.isHidden && $0 !== statusLabel && $0 !== placeLabel && $0 !== chooserChip }
-        let title = NSAttributedString(string: chooserTitle + " ", attributes: [.font: NSFont.role(.body)])
-        let chooser = chooserChip.isHidden ? 0 : ceil(title.size().width) + 24
-        return shown.reduce(chooser) { $0 + $1.fittingSize.width } + CGFloat(max(shown.count + 1, 1)) * 10
+        let text = chooserTitle(modelOnly: modelOnly)
+        let title = NSAttributedString(string: text + " ", attributes: [.font: NSFont.role(.body)])
+        let chooser = text.isEmpty ? 0 : ceil(title.size().width) + 24
+        return shown.reduce(chooser) { $0 + $1.fittingSize.width } + CGFloat(max(shown.count + 1, 1)) * gap
     }
 
     #if DEBUG

@@ -261,8 +261,10 @@ enum WorkingOn {
         var jobs: [Job] = []
         /// Off for this chat, but for its history: nothing's written, so it costs nothing.
         var isHidden = false
+        /// Its last job is as you wrote it, until you unlock it: nothing's written meanwhile.
+        var isLocked = false
 
-        static let mostJobs = 50
+        static let mostJobs = 50, longestTitle = 200
 
         /// The note as just written: the same job goes on, another starts at
         /// `date` (the start of the turn that began it).
@@ -270,6 +272,14 @@ enum WorkingOn {
             guard let job, job != jobs.last?.text else { return }
             jobs.append(Job(text: job, since: date, isOlder: jobs.isEmpty && !isFirstTurn))
             jobs.removeFirst(max(0, jobs.count - Self.mostJobs))
+        }
+
+        /// Your own words for what it's on, on one line; nothing or no change isn't an edit.
+        mutating func rename(_ text: String) {
+            let text = String(text.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(Self.longestTitle))
+            guard !text.isEmpty, !jobs.isEmpty, text != jobs[jobs.count - 1].text else { return }
+            jobs[jobs.count - 1].text = text
+            isLocked = true
         }
 
         /// A turn's work goes to the job it was for.
@@ -476,7 +486,7 @@ final class WorkingOnNote {
 
     private func turnEnded() {
         // Hidden, no one says which job it was for.
-        if let turnBegan, isWritten {
+        if let turnBegan, WorkingOn.isOn, !note.isHidden {
             pending.began = pending.began ?? turnBegan
             pending.worked += Date.now.timeIntervalSince(turnBegan)
         }
@@ -484,7 +494,7 @@ final class WorkingOnNote {
     }
 
     /// Whether notes are being written here at all.
-    private var isWritten: Bool { WorkingOn.isOn && !note.isHidden }
+    private var isWritten: Bool { WorkingOn.isOn && !note.isHidden && !note.isLocked }
 
     /// Write it again (a moment later: the turn's last words are still coming,
     /// and a queued message starts the next turn at once).
@@ -522,6 +532,22 @@ final class WorkingOnNote {
     func stop() {
         writing?.cancel(); writing = nil
         settle()
+    }
+
+    /// The title, edited: it stays until it's unlocked.
+    func rename(_ text: String) {
+        var new = note
+        new.rename(text)
+        guard new != note else { return }
+        stop()   // one being written would replace it
+        change { $0.rename(text) }
+    }
+
+    /// Its lock, clicked: Claude writes it again from here on.
+    func unlock() {
+        guard note.isLocked else { return }
+        change { $0.isLocked = false }
+        write()
     }
 
     /// ✕, and the checkbox under its history.
