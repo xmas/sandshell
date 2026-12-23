@@ -320,6 +320,7 @@ struct NetworkRulesPane: View {
         HStack(spacing: 0) {
             Text("Host").padding(.leading, 26)
                 .frame(width: widths.host, height: Self.rowHeight, alignment: .leading)
+                .background(Color(nsColor: .controlBackgroundColor))
                 .stays()
             Text("All Sandboxes").frame(width: widths.all)
             ForEach(Array(zip(model.grid.sandboxes, widths.sandboxes)), id: \.0) { name, width in

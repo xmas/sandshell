@@ -275,6 +275,29 @@ struct NetworkGridTests {
         #expect(NetworkRule.parse(json) == ["a.com", "b.com"].map { NetworkRule(resource: $0, blocks: true, source: source) })
     }
 
+    /// The blocks as sbx printed them on 2026-12-23, its catch-all last (no `created_via`).
+    @Test func theBlocksAsSbxListsThem() throws {
+        let json = """
+        { "rules": [
+          { "id": "e965e218", "name": "e965e218", "policy_id": "46ca88a1", "scope": "sandbox:code", "applies_to": "sandbox:code",
+            "resource_type": "network", "decision": "deny", "resources": ["ads.example.com"], "origin": "scoped", "layer": "local",
+            "status": "active", "editable": true, "sandbox_id": "code", "provenance": { "created_via": "added" }, "actions": ["net:connect:tcp"] },
+          { "id": "b5cf6478", "name": "b5cf6478", "policy_id": "local-policy", "scope": "global", "applies_to": "all",
+            "resource_type": "network", "decision": "deny", "resources": ["ads.example.com:443"], "origin": "local", "layer": "local",
+            "status": "active", "editable": true, "provenance": { "created_via": "added" }, "actions": ["net:connect:tcp", "net:connect:udp"] },
+          { "id": "default-deny-all", "name": "default-deny-all", "policy_name": "default-deny-all", "scope": "global", "applies_to": "all",
+            "resource_type": "network", "decision": "deny", "resources": ["**"], "origin": "local", "layer": "local", "status": "active",
+            "reason": "Implicit fallback when no applicable policy decides the request.", "editable": false,
+            "actions": ["net:connect:tcp", "net:connect:udp"] } ] }
+        """
+        let rules = try #require(NetworkRule.parse(json))
+        #expect(rules == [.init(resource: "ads.example.com", sandbox: "code", blocks: true), .init(resource: "ads.example.com:443", blocks: true)])
+        let grid = NetworkGrid(sandboxes: ["agate", "code"], rules: rules, calls: [Self.called("other.com:443", "agate", 3, refused: true)])
+        let ads = try #require(grid.rows.first { $0.id == "ads.example.com" }), other = try #require(grid.rows.first { $0.id == "other.com" })
+        #expect(grid.state(of: ads, in: nil).isOwn && grid.state(of: ads, in: "agate").isBlockedForAll)
+        #expect(grid.state(of: other, in: "agate").decision == .none && grid.state(of: other, in: nil).decision == .none)
+    }
+
     /// The preset's catch-all only decides when no rule does; a person's own block of everything wins.
     @Test(arguments: [("default-deny-all", "default", false), ("default-deny-all", "", false), ("r1", "default", false), ("r1", "", false),
                       ("r1", "added", true), ("r1", "approval", true)])
@@ -439,6 +462,41 @@ struct NetworkRulesModelTests {
         #expect(sbx.allowances.all.isEmpty && sbx.rules.count == 2, "it lasts now")
         #expect(await model.set(row, in: "code", to: .noRule) == nil)
         #expect(sbx.rules.count == 1)
+    }
+
+    /// The sandboxes' names, like their cells, go under the hosts' column.
+    @Test func theHostColumnCoversWhatScrollsUnderIt() async throws {
+        let names = (10..<60).map { "sandbox-\($0)" }
+        let model = NetworkRulesModel(source: .init(rules: { [.init(resource: "huggingface.co:443")] }, calls: { [] }, sandboxes: { names }, apply: { _ in }))
+        await model.load()
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let view = NSHostingView(rootView: NetworkRulesPane(model: model))
+        window.contentView = view
+        window.setContentSize(view.fittingSize)
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(300))
+            window.layoutIfNeeded()
+        }
+        func scrollView(in view: NSView) -> NSScrollView? {
+            (view as? NSScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
+        }
+        try await settle()
+        let scroll = try #require(scrollView(in: view))
+        /// The header and the rows under it, as far as `width`.
+        func picture(width: CGFloat) throws -> Data {
+            var part = scroll.convert(scroll.bounds, to: view)
+            part = NSRect(x: part.minX, y: view.isFlipped ? part.minY : part.maxY - 110, width: width, height: 110)
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: part))
+            view.cacheDisplay(in: part, to: image)
+            return try #require(image.tiffRepresentation)
+        }
+        let before = try picture(width: 215), whole = try picture(width: 700)
+        scroll.contentView.scroll(to: NSPoint(x: 190, y: scroll.contentView.bounds.minY))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await settle()
+        #expect(try picture(width: 700) != whole, "it scrolled")
+        #expect(try picture(width: 215) == before)
     }
 
     @Test func aCellSaysWhatItIsAndOffersWhatItCanBe() {
