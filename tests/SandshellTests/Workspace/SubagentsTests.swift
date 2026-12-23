@@ -591,6 +591,13 @@ extension SubagentsTests {
             #expect(user.attachments.isEmpty)
         }
 
+        @Test func aStoppedTurnIsALineWithTheSameIDOnEveryFold() throws {
+            let events: [ClaudeTranscriptTail.Event] = [.user("one"), .stopped]
+            let items = fold(events)
+            guard case .notice(_, let text, false)? = items.last else { Issue.record("\(items)"); return }
+            #expect(text == "You stopped this turn" && items == fold(events))
+        }
+
         @Test func eachPromptGetsItsOwnID() throws {
             let items = fold([.user("one"), .user("two")])
             try #require(items.count == 2)

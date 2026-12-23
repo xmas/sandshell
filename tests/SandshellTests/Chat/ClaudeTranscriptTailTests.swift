@@ -426,6 +426,17 @@ extension ClaudeTranscriptTailTests {
             #expect(batch.working == true)
         }
 
+        /// Claude Code writes them as messages of the person's; the turn is over.
+        @Test(arguments: ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+        func aStoppedTurnsNoteIsNotAPrompt(note: String) {
+            for line in [TailLine.prompt(note), TailLine.user(blocks: [TailBlock.text(note)])] {
+                let batch = ClaudeTranscriptTail.parse(line)
+                #expect(batch.events == [.stopped])
+                #expect(batch.working == false)
+            }
+            #expect(ClaudeTranscriptTail.parse(TailLine.prompt("what is \(note)?")).events == [.user("what is \(note)?")])
+        }
+
         @Test func textBlocksJoinIntoOnePrompt() {
             let line = TailLine.user(blocks: [TailBlock.text("First line"), TailBlock.text("second line")])
             #expect(ClaudeTranscriptTail.parse(line).events == [.user("First line\nsecond line")])

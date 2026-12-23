@@ -7,6 +7,8 @@ struct ClaudeTranscriptTail {
     enum Event: Equatable {
         /// What a person sent, and the pictures with it.
         case user(String, images: [Data] = [])
+        /// They stopped the turn (`TranscriptReader.isStopNote`).
+        case stopped
         case text(messageID: String, String)
         case thought(messageID: String, String)
         case toolUse(ChatItem.ToolCall)
@@ -67,7 +69,12 @@ struct ClaudeTranscriptTail {
             if obj["isMeta"] as? Bool == true || TranscriptReader.getsNoReply(obj) { continue }
             batch.working = true
             if let s = message["content"] as? String {
-                if let prompt = prompt(s) { batch.events.append(.user(prompt)) }
+                if TranscriptReader.isStopNote(s) {
+                    batch.events.append(.stopped)
+                    batch.working = false
+                } else if let prompt = prompt(s) {
+                    batch.events.append(.user(prompt))
+                }
                 continue
             }
             var texts: [String] = [], pictures: [Data] = []
@@ -99,9 +106,13 @@ struct ClaudeTranscriptTail {
             }
             // Each block on its own: IDE context or a reminder rides along as
             // a block of its own, before or after what the person typed.
-            let typed = texts.compactMap(prompt)
+            let typed = texts.filter { !TranscriptReader.isStopNote($0) }.compactMap(prompt)
             if !typed.isEmpty || !pictures.isEmpty {
                 batch.events.append(.user(typed.joined(separator: "\n"), images: pictures))
+            }
+            if texts.contains(where: TranscriptReader.isStopNote) {
+                batch.events.append(.stopped)
+                batch.working = false
             }
         }
         return batch

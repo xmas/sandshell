@@ -168,6 +168,7 @@ enum TranscriptReader {
         switch obj["type"] as? String {
         case "user":
             if getsNoReply(obj) { return nil }
+            if soleText(obj).map(isStopNote) == true { return (false, nil) }
             return (true, typedPrompt((obj["message"] as? [String: Any])?["content"]))
         case "assistant":
             let stop = (obj["message"] as? [String: Any])?["stop_reason"] as? String
@@ -203,11 +204,23 @@ enum TranscriptReader {
     /// local command's. It doesn't start a turn, and isn't a prompt.
     static func getsNoReply(_ obj: [String: Any]) -> Bool {
         if obj["isCompactSummary"] as? Bool == true { return true }
+        guard let text = soleText(obj) else { return false }
+        return localCommandTags.contains { text.hasPrefix($0) }
+    }
+
+    /// A line's text, trimmed, when that's all it holds.
+    private static func soleText(_ obj: [String: Any]) -> String? {
         let content = (obj["message"] as? [String: Any])?["content"]
         let text: String? = if let s = content as? String { s } else if let blocks = content as? [[String: Any]],
             blocks.count == 1, blocks[0]["type"] as? String == "text" { blocks[0]["text"] as? String } else { nil }
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        return localCommandTags.contains { text.hasPrefix($0) }
+        return text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Claude Code's note that a turn was stopped, which it writes as a message
+    /// of the person's. The whole text, so typing the words is still a message.
+    static func isStopNote(_ text: String) -> Bool {
+        ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
+            .contains(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Incremental variant of `claudeLiveState`: reads only the lines appended
@@ -616,7 +629,7 @@ enum TranscriptReader {
         } else {
             return nil
         }
-        let typed = texts.compactMap(clean).filter { !$0.hasPrefix("<") }
+        let typed = texts.compactMap(clean).filter { !$0.hasPrefix("<") && !isStopNote($0) }
         return typed.isEmpty ? nil : typed.joined(separator: " ")
     }
 

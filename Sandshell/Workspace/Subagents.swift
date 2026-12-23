@@ -202,6 +202,9 @@ enum SubagentScanner {
             case .user(let text, _):
                 let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012x", items.count))!
                 items.append(.user(id: id, text: text, attachments: []))
+            case .stopped:
+                let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012x", items.count))!
+                items.append(.notice(id: id, text: ChatItem.stoppedText, isError: false))
             case .text(let mid, let text):
                 if case .agentText(let id, let t)? = items.last, ChatItem.id(id, isOfMessage: mid) {
                     items[items.count - 1] = .agentText(id: id, text: t + "\n\n" + text)

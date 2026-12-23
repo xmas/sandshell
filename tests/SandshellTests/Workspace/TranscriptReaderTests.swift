@@ -664,6 +664,18 @@ extension TranscriptReaderTests {
             #expect(incremental.liveState.working == false)
         }
 
+        /// Stopped in another app: Claude Code's note ends the turn, and isn't your latest prompt.
+        @Test(arguments: ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+        func aStoppedTurnIsOver(note: String) throws {
+            let url = try transcript([TRFixture.claudeUser(), TRFixture.claudeAssistant(stopReason: nil),
+                                      TRFixture.claudeUser([TRFixture.textBlock(note)])])
+            let live = try #require(TranscriptReader.liveState(in: url))
+            #expect(live.working == false)
+            #expect(live.latestPrompt == TRFixture.prompt)
+            let incremental = try #require(TranscriptReader.incrementalLiveState(in: url, fromOffset: 0))
+            #expect(incremental.liveState.working == false)
+        }
+
         @Test func aSlashCommandThatPromptsIsWorkingFromItsReply() throws {
             let url = try transcript([
                 TRFixture.claudeUser(), TRFixture.claudeAssistant(),

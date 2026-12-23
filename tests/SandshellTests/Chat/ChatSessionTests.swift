@@ -733,6 +733,29 @@ struct ChatWebTranscriptTests {
         #expect(width == 300, "the picture, loaded from the chat")
     }
 
+    /// A chat opened again after a turn was stopped, or stopped in another app:
+    /// Claude Code's note is the line a stop leaves, not a message of yours.
+    @Test(arguments: ["[Request interrupted by user]", "[Request interrupted by user for tool use]"])
+    func aStoppedTurnsNoteIsALine(note: String) {
+        func said(_ text: String) -> JSONValue { ["sessionUpdate": "user_message_chunk", "content": ["type": "text", "text": .string(text)]] }
+        session.debugApply(said("look around"))
+        session.debugApply(said(note))
+        session.debugApply(said("never mind"))
+        session.debugApply(chunk("Fine.", messageID: "m1"))
+        let line = #"{"type":"user","entrypoint":"cli","message":{"role":"user","content":[{"type":"text","text":"\#(note)"}]}}"#
+        session.applyExternal(ClaudeTranscriptTail.parse(line + "\n" + line))
+        let shown = session.items.map { item in
+            switch item {
+            case .user(_, let text, _): "you: " + text
+            case .notice(_, let text, _): text
+            case .agentText(_, let text): text
+            default: "?"
+            }
+        }
+        #expect(shown == ["you: look around", "You stopped this turn", "you: never mind", "Fine.",
+                          "Continued in Claude Code in a terminal", "You stopped this turn"])
+    }
+
     /// One pasted in the page (called just "Pasted image"), one from a
     /// conversation opened again, and one sent from another app: pictures all.
     @Test func everyMessagesPicturesShow() async throws {

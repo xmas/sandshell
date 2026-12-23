@@ -20,6 +20,10 @@ enum ChatItem: Identifiable, Equatable {
     /// once they've been put back.
     case fileChanges(turn: String, paths: [String], restored: Bool)
 
+    /// The notice under a turn that was stopped, as it happens and when the
+    /// chat is opened again.
+    static let stoppedText = "You stopped this turn"
+
     var id: String {
         switch self {
         case .user(let id, _, _): "user-\(id)"
@@ -1155,7 +1159,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 codexRetries = 0
                 codexNotice = nil
                 if let reason = result["stopReason"]?.string, reason != "end_turn" {
-                    notice("Stopped: \(reason)", isError: false)
+                    noticeStopped(reason)
                 }
             } catch {
                 // Nothing came back, so it may never have got there: back in the field.
@@ -1296,7 +1300,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
     /// The user stopped the current turn. The adapter answers the prompt as
     /// cancelled before it has flushed the text it already had buffered; those
     /// late chunks are dropped (until the next prompt) instead of streaming in
-    /// under "Stopped: cancelled".
+    /// under "You stopped this turn".
     private var stopped = false
 
     func cancel() {
@@ -1929,6 +1933,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
                 items.append(.user(id: UUID(), text: "", attachments: []))
                 addToLastMessage(text: text, pictures: images.map { ChatAttachment(kind: .image(data: $0, mimeType: "image/png", name: "Image")) })
                 if !text.isEmpty { lastExternalPrompt = text }
+            case .stopped:
+                noticeStopped("cancelled")
             case .text(let mid, let text):
                 let message = "ext-" + mid
                 if case .agentText(let id, let t)? = items.last, ChatItem.id(id, isOfMessage: message) {
@@ -2032,7 +2038,7 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             if let error = params["error"]?.string {
                 notice(error, isError: true)
             } else if let reason = params["stopReason"]?.string, reason != "end_turn" {
-                notice("Stopped: \(reason)", isError: false)
+                noticeStopped(reason)
             }
             if case .running = phase { phase = .ready }
         case .notification("_claude/sdkMessage", let params):
@@ -2118,6 +2124,8 @@ final class ChatSession: ObservableObject, ChatFeedSource {
             }
             let text = content["text"]?.string
             guard text != nil || picture != nil else { return }
+            // Claude Code's note of a stopped turn, kept as a message of yours.
+            if let text, TranscriptReader.isStopNote(text) { return noticeStopped("cancelled") }
             let continues = if previousKind == "user_message_chunk", case .user? = items.last { true } else { false }
             if !continues { items.append(.user(id: UUID(), text: "", attachments: [])) }
             addToLastMessage(text: text ?? "", pictures: picture.map { [$0] } ?? [])
@@ -2236,6 +2244,13 @@ final class ChatSession: ObservableObject, ChatFeedSource {
 
     private func notice(_ text: String, isError: Bool) {
         items.append(.notice(id: UUID(), text: text, isError: isError))
+    }
+
+    /// Why a turn ended early (ACP's `stopReason`): said once, however many say so.
+    private func noticeStopped(_ reason: String) {
+        let text = reason == "cancelled" ? ChatItem.stoppedText : "Stopped: \(reason)"
+        if case .notice(_, text, _)? = items.last { return }
+        notice(text, isError: false)
     }
 
     private func applyModes(_ m: JSONValue?) {
