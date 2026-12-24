@@ -278,6 +278,14 @@ enum MainMenu {
         windowMenu.addItem(NSMenuItem("Chats", action: #selector(AppDelegate.showChats(_:)), symbol: "bubble.left.and.bubble.right",
                                       key: "c", modifiers: [.command, .option]))
         windowMenu.addItem(.separator())
+        // macOS's own window tabs (it adds none of these to a menu made in code).
+        windowMenu.addItem(NSMenuItem("Show Next Tab", action: #selector(NSWindow.selectNextTab(_:)), key: "\t", modifiers: [.control]))
+        windowMenu.addItem(NSMenuItem("Show Previous Tab", action: #selector(NSWindow.selectPreviousTab(_:)), key: "\t",
+                                      modifiers: [.control, .shift]))
+        windowMenu.addItem(NSMenuItem("Move Tab to New Window", action: #selector(NSWindow.moveTabToNewWindow(_:))))
+        windowMenu.addItem(NSMenuItem("Merge All Windows", action: #selector(NSWindow.mergeAllWindows(_:))))
+        windowMenu.addItem(NSMenuItem("Show Tab Bar", action: #selector(NSWindow.toggleTabBar(_:))))
+        windowMenu.addItem(.separator())
         windowMenu.addItem(withTitle: "Bring All to Front",
                            action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         windowMenu.addItem(.separator())

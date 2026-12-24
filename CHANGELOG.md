@@ -2,6 +2,9 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.74
+- **Folders as tabs.** Folder windows can be tabs of one window, with macOS's own tab bar: drag one onto another, choose Window ▸ Merge All Windows, or click + in the tab bar to open another folder there. ⌃⇥ and ⌃⇧⇥ go from tab to tab, and tabs come back as tabs when Sandshell opens again. Whether new windows open as tabs by themselves follows System Settings ▸ Desktop & Dock ▸ Prefer tabs. An agent's browser keeps working while its tab is behind another.
+
 ## v0.2.73
 - **Sandboxes start again after updating sbx.** sbx 0.56 and 0.57 can refuse to build kits over what an older sbx left behind (“Kit storage … ownership cannot be verified”), and then no sandbox with a kit to build could be made. Sandshell clears it where sbx can (0.58), and otherwise says what's wrong and offers Use a New Builder.
 - **A sandbox that couldn't start** no longer says the error twice, and its buttons stay in view.

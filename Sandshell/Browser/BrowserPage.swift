@@ -192,8 +192,10 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
 
     /// For an agent's command: in a window, and not pinched larger, so a point
     /// of its picture is that point of the page.
+    /// In a tab behind another, WebKit would hold the page still: off screen it
+    /// goes on, and its pane has it back with its tab (`WebContainer.Holder`).
     private func ensureWindow() {
-        if web.window == nil { goOffscreen() }
+        if web.window == nil || web.window?.isBehindAnotherTab == true { goOffscreen() }
         if web.magnification != 1 { web.magnification = 1 }
     }
 

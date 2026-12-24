@@ -77,6 +77,8 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     var sidebarHidden = false { didSet { if sidebarHidden != oldValue { updateWindowCorners() } } }
     /// The slim rail shows in its place (`RailHostController`).
     var railShown = false { didSet { if railShown != oldValue { updateWindowCorners() } } }
+    /// The window has macOS's tab bar: the traffic lights are above it, not on a card.
+    var tabBarShown = false { didSet { if tabBarShown != oldValue { updateWindowCorners() } } }
     /// Files shows: the top-right strip's toggle is pressed.
     var filesShown = false { didSet { if filesShown != oldValue { updateWindowCorners() } } }
 
@@ -606,14 +608,14 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         }
         let leading = corner(root, trailing: false), trailing = corner(root, trailing: true)
         for p in panes {
-            p.setWindowCorners(leading: p === leading && sidebarHidden, besideRail: railShown, trailing: p === trailing && sidebarHidden, filesShown: filesShown)
+            p.setWindowCorners(leading: p === leading && sidebarHidden, besideRail: railShown || tabBarShown, trailing: p === trailing && sidebarHidden, filesShown: filesShown)
         }
     }
 
     /// The top card's distance from the window's top. With nothing beside the
     /// desk (no sidebar, no rail) the traffic lights are on that card: its
     /// title bar comes up to them.
-    private var cardsTopInset: CGFloat { sidebarHidden && !railShown ? 3 : DeskView.gap }
+    private var cardsTopInset: CGFloat { sidebarHidden && !railShown && !tabBarShown ? 3 : DeskView.gap }
     private var cardsTop: NSLayoutConstraint?
     /// Beside Files, the split's 1 pt divider is part of the gap.
     private var cardsTrailingInset: CGFloat { filesShown && deskHost != nil ? DeskView.gap - 1 : DeskView.gap }

@@ -65,10 +65,12 @@ final class DeskGround {
     func layout(in bounds: NSRect, from start: CGFloat) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // (Its own coordinates are the view's, wherever it starts: the cards' are.)
         if layer.frame != bounds { layer.frame = bounds }
-        let frame = NSRect(x: start, y: 0, width: DeskColors.endAt, height: bounds.height)
+        if layer.bounds.origin != bounds.origin { layer.bounds.origin = bounds.origin }
+        let frame = NSRect(x: start, y: bounds.minY, width: DeskColors.endAt, height: bounds.height)
         if fade.frame != frame { fade.frame = frame }
-        side.frame = NSRect(x: 0, y: 0, width: start, height: bounds.height)
+        side.frame = NSRect(x: 0, y: bounds.minY, width: start, height: bounds.height)
         CATransaction.commit()
     }
 
@@ -190,10 +192,13 @@ final class DeskSplitView: NSSplitView {
     let ground = DeskGround()
     /// After each layout pass: the cards moved with it.
     var onLayout: (() -> Void)?
+    /// How far the ground goes on above it: behind the window's tab bar.
+    var groundAbove: CGFloat = 0 { didSet { if groundAbove != oldValue { needsLayout = true } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        clipsToBounds = false
         layer?.addSublayer(ground.layer)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -203,9 +208,87 @@ final class DeskSplitView: NSSplitView {
 
     override func layout() {
         super.layout()
-        ground.layout(in: bounds, from: arrangedSubviews.first.map { isSubviewCollapsed($0) ? 0 : max(0, $0.frame.maxX) } ?? 0)
+        let covered = NSRect(x: bounds.minX, y: isFlipped ? bounds.minY - groundAbove : bounds.minY,
+                             width: bounds.width, height: bounds.height + groundAbove)
+        ground.layout(in: covered, from: arrangedSubviews.first.map { isSubviewCollapsed($0) ? 0 : max(0, $0.frame.maxX) } ?? 0)
         onLayout?()
     }
+}
+
+/// A folder window's content: its split, below macOS's tab bar while the
+/// window is one of several tabs. The tab bar goes under the title bar, just
+/// where the cards' own title bars are, so everything moves down by its height
+/// (the desk's ground goes on behind it) and back when it goes.
+final class DeskWindowContent: NSViewController {
+    let split: DeskSplitController
+    /// The tab bar's height came or went.
+    var onTabBarChange: ((CGFloat) -> Void)?
+    private(set) var tabBarHeight: CGFloat = 0
+    private var top: NSLayoutConstraint?
+    private var layoutRect: NSKeyValueObservation?
+    private var fullScreen: AnyCancellable?
+
+    init(_ split: DeskSplitController) {
+        self.split = split
+        super.init(nibName: nil, bundle: nil)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        view = NSView()
+        addChild(split)
+        split.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(split.view)
+        let top = split.view.topAnchor.constraint(equalTo: view.topAnchor)
+        self.top = top
+        NSLayoutConstraint.activate([
+            top,
+            split.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            split.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            split.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+    }
+
+    /// Be `window`'s content, and follow its tab bar as it comes and goes.
+    func fill(_ window: NSWindow) {
+        window.contentViewController = self
+        layoutRect = window.observe(\.contentLayoutRect) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateTabBar() }
+        }
+        fullScreen = NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification, object: window))
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateTabBar() } }
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        updateTabBar()
+    }
+
+    private func updateTabBar() {
+        guard let window = view.window else { return }
+        let bars = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom && !$0.isHidden }
+        let height = Self.tabBarHeight(
+            bar: window.tabGroup?.isTabBarVisible == true ? bars.map(\.view.frame.height).reduce(0, +) : 0,
+            covered: view.bounds.height - window.contentLayoutRect.maxY,
+            titleBar: Self.titleBarHeight, isFullScreen: window.styleMask.contains(.fullScreen))
+        guard height != tabBarHeight else { return }
+        tabBarHeight = height
+        top?.constant = height
+        (split.splitView as? DeskSplitView)?.groundAbove = height
+        onTabBarChange?(height)
+    }
+
+    /// How much of the window's top the tab bar takes from the cards: its
+    /// height, as far as it's really over them. In a window the title bar is
+    /// above it, which the cards are made to be under; in full screen that's
+    /// put away until the pointer is at the top.
+    nonisolated static func tabBarHeight(bar: CGFloat, covered: CGFloat, titleBar: CGFloat, isFullScreen: Bool) -> CGFloat {
+        max(0, min(bar, covered - (isFullScreen ? 0 : titleBar)))
+    }
+
+    /// A plain title bar's height on this macOS.
+    static let titleBarHeight = NSWindow.frameRect(forContentRect: .zero, styleMask: [.titled]).height
 }
 
 /// The window's split, whose dividers are grabbed anywhere in the gap between

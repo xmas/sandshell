@@ -251,11 +251,28 @@ private struct PointerMark: View {
 
 /// Holds the page's web view while it's on screen; it goes on working off
 /// screen when this goes.
-private struct WebContainer: NSViewRepresentable {
+struct WebContainer: NSViewRepresentable {
     let page: BrowserPage
 
     final class Holder: NSView {
         var page: BrowserPage?
+        private var shown: AnyCancellable?
+
+        /// The window's tab is in front again: the page, if an agent used it
+        /// off screen meanwhile, comes back.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            shown = window.map { window in
+                NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
+                    .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification, object: window))
+                    .sink { [weak self] _ in MainActor.assumeIsolated { self?.takeBack() } }
+            }
+        }
+        func takeBack() {
+            guard let page, let window, !window.isBehindAnotherTab else { return }
+            hold(page)
+        }
+
         func hold(_ page: BrowserPage) {
             guard self.page !== page || page.web.superview !== self else { return }
             release()
@@ -281,6 +298,10 @@ private struct WebContainer: NSViewRepresentable {
         holder.hold(page)
         return holder
     }
-    func updateNSView(_ holder: Holder, context: Context) { holder.hold(page) }
+    func updateNSView(_ holder: Holder, context: Context) {
+        // (Behind another tab, it may be off screen for its agent.)
+        if holder.page === page, holder.window?.isBehindAnotherTab == true { return }
+        holder.hold(page)
+    }
     static func dismantleNSView(_ holder: Holder, coordinator: ()) { holder.release() }
 }

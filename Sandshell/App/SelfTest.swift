@@ -1231,7 +1231,7 @@ enum SelfTest {
         await wait(0.4)
 
         // As wide as you like: well past the old 480.
-        if let split = w.contentViewController as? NSSplitViewController {
+        if let split = window.split {
             let sv = split.splitView
             sv.setPosition(sv.bounds.width - 760 - sv.dividerThickness, ofDividerAt: split.splitViewItems.count - 2)
             await wait(0.6)
@@ -1341,7 +1341,7 @@ enum SelfTest {
             check(col.text.width <= ChatWebTranscript.readableWidth + 1 && abs(col.text.midX - col.composer.midX) <= 9,
                   "the transcript's text sits in the same column (\(Int(col.text.minX))–\(Int(col.text.maxX)))")
             // The column mustn't hold the pane to its width: the sidebar still resizes.
-            if let split = w.contentViewController as? NSSplitViewController, let side = split.splitViewItems.first {
+            if let split = window.split, let side = split.splitViewItems.first {
                 let sidebar = side.viewController.view
                 log("sidebar \(Int(sidebar.frame.width)), pane \(Int(v.bounds.width)) in a \(Int(w.frame.width))-point window")
                 check(sidebar.frame.width < side.maximumThickness, "a chat doesn't push the sidebar to its widest")
@@ -2374,7 +2374,7 @@ enum SelfTest {
     /// header's search hint and the footer. Fixture `sidebar`: "Shell anchor"
     /// then seven sessions, one titled apart from its first prompt.
     private static func sidebar(_ window: MainWindowController) async {
-        guard let ws = window.workspaceController, let sidebar = window.sidebarController, let w = window.window
+        guard let ws = window.workspaceController, let sidebar = window.sidebarController, window.window != nil
         else { return log("no window") }
         func session(_ prefix: String) -> Session? { ws.orderedSessions.first { $0.firstPrompt?.hasPrefix(prefix) == true } }
         guard let anchor = session("Shell anchor"), let needs = session("is hatch"), let working = session("What's not"),
@@ -2532,7 +2532,7 @@ enum SelfTest {
               "a working row with a plan reads “Working · 3/6” (“\(sidebar.debugCell(working.id)?.debugDetail ?? "-")”)")
 
         // Nothing wraps at the narrowest sidebar (220 pt beside the accounts).
-        if let split = w.contentViewController as? NSSplitViewController, let side = split.splitViewItems.first {
+        if let split = window.split, let side = split.splitViewItems.first {
             let minimum = side.minimumThickness
             let narrowest = AccountRail.width + 220
             side.minimumThickness = narrowest

@@ -54,6 +54,8 @@ final class MainWindowController: NSWindowController {
     var onClose: (() -> Void)?
     /// Called when this window becomes key (the app's menus follow it).
     var onBecomeKey: (() -> Void)?
+    /// The tab bar's + was clicked.
+    var onNewTab: (() -> Void)?
 
     /// Distinguishes duplicate windows on the same root so their frame-autosave
     /// names don't collide (index 0 keeps the legacy per-root name).
@@ -111,7 +113,10 @@ final class MainWindowController: NSWindowController {
         // Duplicate windows on the same root use a suffixed name so they don't
         // fight over one stored frame (and instead cascade — see below).
         window.setFrameAutosaveName("MainWindow-" + thisWindow)
-        window.tabbingMode = .disallowed
+        // macOS's own window tabs: folders' windows, only with each other. When
+        // one opens as a tab by itself is System Settings' "Prefer tabs".
+        window.tabbingMode = .automatic
+        window.tabbingIdentifier = Self.tabbingIdentifier
         super.init(window: window)
         window.delegate = self
 
@@ -120,6 +125,7 @@ final class MainWindowController: NSWindowController {
         controller.undoManager = window.undoManager
 
         let split = DeskSplitController()
+        self.split = split
         // Its dividers are the desk, never a line.
         let splitView = DeskSplitView()
         splitView.isVertical = true
@@ -258,7 +264,13 @@ final class MainWindowController: NSWindowController {
                 Task { @MainActor [weak self] in self?.sidebar?.refreshSections() }
             }
 
-        window.contentViewController = split
+        let content = DeskWindowContent(split)
+        content.onTabBarChange = { [weak self, weak window] height in
+            // The traffic lights are in a row of their own above the tabs.
+            window?.trafficLightCenterFromTop = height > 0 ? DeskWindowContent.titleBarHeight / 2 : TrafficLightInsetWindow.lightsCenter
+            self?.detail?.tabBarShown = height > 0
+        }
+        content.fill(window)
         // No toolbar: the cards' bars are the title bar, the sandbox's state is
         // in its account's heading; and, in DEBUG, a construction-tape banner.
         Self.forgetOldToolbarConfigurations()
@@ -331,6 +343,10 @@ final class MainWindowController: NSWindowController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    /// What folders' windows are tabbed by.
+    static let tabbingIdentifier: NSWindow.TabbingIdentifier = "SandshellFolder"
+    /// The window's split: sidebar, desk, Files, Folder Settings.
+    private(set) var split: DeskSplitController?
     private weak var splitView: DeskSplitView?
     /// The narrowest the desk gets: a card, and the desk around it.
     private static let deskMinimum: CGFloat = 420 + 2 * DeskView.gap
@@ -655,7 +671,7 @@ final class MainWindowController: NSWindowController {
 
     /// The divider before Files (the split's items: sidebar, desk, Files, Folder Settings).
     private var filesDivider: Int? {
-        guard let split = window?.contentViewController as? NSSplitViewController, let filesItem,
+        guard let split, let filesItem,
               let index = split.splitViewItems.firstIndex(of: filesItem), index > 0 else { return nil }
         return index - 1
     }
@@ -710,7 +726,7 @@ final class MainWindowController: NSWindowController {
         guard let filesItem else { return }
         filesItem.minimumThickness = width
         guard isFilesShown, let files = filesPane?.view, files.frame.width < width - 0.5,
-              let split = window?.contentViewController as? NSSplitViewController else { return }
+              let split else { return }
         let view = split.splitView
         guard let divider = filesDivider else { return }
         view.setPosition(files.convert(files.bounds, to: view).maxX - width - view.dividerThickness, ofDividerAt: divider)
@@ -1141,6 +1157,9 @@ extension MainWindowController: NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmUnsavedFiles() }
 
     func windowDidBecomeKey(_ notification: Notification) { onBecomeKey?() }
+
+    /// The tab bar's +: another folder, as a tab here.
+    override func newWindowForTab(_ sender: Any?) { onNewTab?() }
 
     func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
         (client as? NSView)?.superview is SidebarSearchField ? searchFieldEditor : nil

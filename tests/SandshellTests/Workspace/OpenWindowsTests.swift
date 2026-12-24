@@ -71,6 +71,28 @@ struct OpenWindowsTests {
         }
     }
 
+    @Test func tabsComeBackTogetherOnTheOneInFront() throws {
+        let one = try scratch.folder("one"), two = try scratch.folder("two"), gone = try scratch.folder("gone", exists: false)
+        scratch.run {
+            let open: [OpenWindows.Window] = [
+                .init(root: gone, instanceIndex: 0, tabGroup: 0, isSelectedTab: false),
+                .init(root: one, instanceIndex: 0, tabGroup: 0, isSelectedTab: true),
+                .init(root: two, instanceIndex: 1),
+                .init(root: two, instanceIndex: 0, tabGroup: 1, isSelectedTab: false),
+                .init(root: one, instanceIndex: 2, tabGroup: 1, isSelectedTab: true),
+            ]
+            OpenWindows.replace(with: open)
+            let restored = OpenWindows.windows
+            #expect(restored.map(\.instanceIndex) == [0, 1, 0, 2])
+            #expect(restored.map(\.tabGroup) == [0, nil, 1, 1])
+            #expect(restored.map(\.isSelectedTab) == [true, false, false, true])
+
+            // None tabbed any more: nothing of it is left.
+            OpenWindows.replace(with: [.init(root: one, instanceIndex: 0)])
+            #expect(OpenWindows.windows.allSatisfy { $0.tabGroup == nil && !$0.isSelectedTab })
+        }
+    }
+
     /// A list kept by the build that had a window per place restores too.
     @Test func aListWithPlacesStillRestores() throws {
         let folder = try scratch.folder("project")

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// A folder: a subfolder of the workspace root (possibly nested, so it carries a
@@ -972,6 +973,29 @@ enum OpenWindows {
     struct Window: Equatable {
         var root: URL
         var instanceIndex: Int?
+        /// Which windows were tabs of one window: the same number (nil: it was
+        /// on its own). They're listed in the order of their tabs.
+        var tabGroup: Int? = nil
+        /// It was the tab in front.
+        var isSelectedTab = false
+    }
+
+    /// `open` as they're saved: windows that are tabs together one after
+    /// another, in their tabs' order, where the first of them was.
+    @MainActor static func inTabOrder(_ open: [(saved: Window, window: NSWindow?)]) -> [Window] {
+        var groups: [ObjectIdentifier] = [], all: [Window] = []
+        for (saved, window) in open {
+            guard let window, window.isOneOfSeveralTabs, let group = window.tabGroup else { all.append(saved); continue }
+            guard !groups.contains(ObjectIdentifier(group)) else { continue }
+            for tab in group.windows {
+                guard var own = open.first(where: { $0.window === tab })?.saved else { continue }
+                own.tabGroup = groups.count
+                own.isSelectedTab = group.selectedWindow === tab
+                all.append(own)
+            }
+            groups.append(ObjectIdentifier(group))
+        }
+        return all
     }
 
     /// The windows to restore on launch, in order, including several on one
@@ -984,10 +1008,17 @@ enum OpenWindows {
            stored.count == paths.count {
             indexes = stored
         }
+        // (-1: not a tab.)
+        var tabs = Array(repeating: -1, count: paths.count), selected = Set<Int>()
+        if saved?["roots"] as? [String] == paths, let stored = saved?["tabs"] as? [Int], stored.count == paths.count {
+            tabs = stored
+            selected = Set(saved?["selectedTabs"] as? [Int] ?? [])
+        }
         return paths.indices
             .filter { FileManager.default.fileExists(atPath: paths[$0]) }
             .map { Window(root: URL(filePath: paths[$0], directoryHint: .checkFileSystem),
-                          instanceIndex: indexes[$0]) }
+                          instanceIndex: indexes[$0], tabGroup: tabs[$0] < 0 ? nil : tabs[$0],
+                          isSelectedTab: selected.contains($0)) }
     }
 
     /// Replace the persisted set with the given windows (call whenever windows change).
@@ -995,10 +1026,25 @@ enum OpenWindows {
         let paths = windows.map(\.root.standardizedPath)
         defaults.set(paths, forKey: key)
         if windows.allSatisfy({ $0.instanceIndex != nil }) {
-            defaults.set(["roots": paths, "indexes": windows.compactMap(\.instanceIndex)], forKey: indexesKey)
+            var saved: [String: Any] = ["roots": paths, "indexes": windows.compactMap(\.instanceIndex)]
+            if windows.contains(where: { $0.tabGroup != nil }) {
+                saved["tabs"] = windows.map { $0.tabGroup ?? -1 }
+                saved["selectedTabs"] = windows.indices.filter { windows[$0].isSelectedTab }
+            }
+            defaults.set(saved, forKey: indexesKey)
         } else {
             defaults.removeObject(forKey: indexesKey)
         }
+    }
+}
+
+extension NSWindow {
+    /// Other windows are tabs beside it.
+    var isOneOfSeveralTabs: Bool { (tabGroup?.windows.count ?? 0) > 1 }
+    /// A tab behind the one in front. (`isVisible` can be true of it.)
+    var isBehindAnotherTab: Bool {
+        guard isOneOfSeveralTabs, let front = tabGroup?.selectedWindow else { return false }
+        return front !== self
     }
 }
 

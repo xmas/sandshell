@@ -83,7 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor private func saveOpenWindows() {
-        OpenWindows.replace(with: windows.map { .init(root: $0.root, instanceIndex: $0.instanceIndex) })
+        OpenWindows.replace(with: OpenWindows.inTabOrder(windows.map {
+            (.init(root: $0.root, instanceIndex: $0.instanceIndex), $0.window)
+        }))
     }
 
     /// Set once launch has restored its windows. Files and folders opened with
@@ -184,7 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         primaryRoot = restore.first?.root ?? fallback
         if !restore.isEmpty {
             // Each with the index it had, so it gets its own frame and layout back.
-            for window in restore { createWindow(root: window.root, instanceIndex: window.instanceIndex) }
+            restoreWindows(restore)
         } else if RootFolderStore.all.isEmpty {
             showWelcome()   // first launch: no folder has had a sandbox yet
         } else if let fallback {
@@ -546,10 +548,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private var daemonHealthTerminal: HostTerminalWindowController?
 
-    /// Focus the window already showing `root`, or create one for it. Records the
-    /// root in the recent list so it shows up in the sidebar-header / Open menu.
+    /// Open the windows of last time, the ones that were tabs together as tabs
+    /// again, each group on the tab it was on.
+    @MainActor private func restoreWindows(_ saved: [OpenWindows.Window]) {
+        var lastTab: [Int: NSWindow] = [:], shown: [NSWindow] = []
+        for window in saved {
+            let beside = window.tabGroup.flatMap { lastTab[$0] }
+            guard let made = createWindow(root: window.root, instanceIndex: window.instanceIndex,
+                                          asTabOf: beside, staysApart: beside == nil)?.window else { continue }
+            if let group = window.tabGroup { lastTab[group] = made }
+            if window.isSelectedTab { shown.append(made) }
+        }
+        for tab in shown { tab.tabGroup?.selectedWindow = tab }
+        persistOpenWindows()
+    }
+
+    /// Focus the window already showing `root`, or create one for it (`asTabOf`:
+    /// as a tab of that window). Records the root in the recent list so it shows
+    /// up in the sidebar-header / Open menu.
     @MainActor @discardableResult
-    func openWorkspace(_ root: URL) -> MainWindowController? {
+    func openWorkspace(_ root: URL, asTabOf host: NSWindow? = nil) -> MainWindowController? {
         let key = root.standardizedFileURL.path
         let open = windows.filter { $0.root.standardizedFileURL.path == key }
         // Several: the one you were last in.
@@ -559,16 +577,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate()
             return existing
         }
-        return createWindow(root: root)
+        return createWindow(root: root, asTabOf: host)
     }
 
     /// Always create a new window for `root` (used by restore + Duplicate Window),
     /// allowing more than one window per folder. `instanceIndex` is the index
     /// the window had when the app quit (restore); `restoresLayout: false`
     /// opens one fresh pane rather than a saved layout (Duplicate Window).
+    /// `asTabOf`: a tab after that window. `staysApart`: a window of its own,
+    /// even where the Mac prefers tabs (one that was, at quit).
     @MainActor @discardableResult
-    func createWindow(root: URL, instanceIndex requested: Int? = nil,
-                      restoresLayout: Bool = true) -> MainWindowController? {
+    func createWindow(root: URL, instanceIndex requested: Int? = nil, restoresLayout: Bool = true,
+                      asTabOf host: NSWindow? = nil, staysApart: Bool = false) -> MainWindowController? {
         do {
             // An unreadable state.json is kept aside and a fresh one saved:
             // the window's store would read that one, so pass the news on.
@@ -590,7 +610,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             used: windows.filter { $0.root.standardizedFileURL.path == key }.map(\.instanceIndex))
         let controller = MainWindowController(root: root, instanceIndex: instanceIndex, restoresLayout: restoresLayout)
         controller.onOpenWorkspace = { [weak self] r in self?.openWorkspace(r) }
-        controller.onBecomeKey = { [weak self, weak controller] in self?.lastActiveController = controller }
+        controller.onBecomeKey = { [weak self, weak controller] in
+            guard let self else { return }
+            self.lastActiveController = controller
+            // A tab picked, or dragged in, out or along: it comes to the front.
+            if self.finishedLaunching { self.persistOpenWindows() }
+        }
+        controller.onNewTab = { [weak self, weak controller] in self?.showOpenPalette(asTabOf: controller?.window) }
         // Drop the window from the registry once it closes.
         controller.onClose = { [weak self, weak controller] in
             guard let self, let controller else { return }
@@ -601,6 +627,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows.append(controller)
         persistOpenWindows()
         Log.info(.app, "opened window for \(root.path) (\(windows.count) open)")
+        if let window = controller.window {
+            if let host, windows.contains(where: { $0.window === host }) { host.addTabbedWindow(window, ordered: .above) }
+            if staysApart { window.tabbingMode = .disallowed }
+        }
+        defer { if staysApart { controller.window?.tabbingMode = .automatic } }
         controller.showWindow(nil)
         // (Scripted runs never take focus from the person using the Mac.)
         guard !AutomatedRun.isActive else { return controller }
@@ -628,13 +659,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor @objc func openWorkspaceBrowser(_ sender: Any?) { showOpenPalette() }
 
     /// The Open palette, starting from `query` (⌥⌘N: "~/", ready for a path).
-    @MainActor func showOpenPalette(query: String = "") {
-        if let open = openWindow, isUp(open), query.isEmpty { return open.present() }
+    /// `asTabOf` (a tab bar's +): the folder picked opens as a tab of that window.
+    @MainActor func showOpenPalette(query: String = "", asTabOf host: NSWindow? = nil) {
+        if let open = openWindow, isUp(open), query.isEmpty, host == nil { return open.present() }
         openWindow?.close()
         let wc = OpenWindowController(
             initialQuery: query,
-            onOpen: { [weak self] url, intent in self?.openFromPalette(url, intent) },
-            onChoose: { [weak self] in self?.chooseFolderToOpen() })
+            onOpen: { [weak self, weak host] url, intent in self?.openFromPalette(url, intent, asTabOf: host) },
+            onChoose: { [weak self, weak host] in self?.chooseFolderToOpen(asTabOf: host) })
         openWindow = wc
         wc.present()
     }
@@ -644,7 +676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// one opens on defaults (no wizard), running where `OpenPalette.defaultRunner`
     /// says. ⌥ (`otherRunner`) starts a chat in its other place: on this Mac, or in its sandbox; ⌘
     /// (`customize`) sets a new one up in the wizard first.
-    @MainActor func openFromPalette(_ url: URL, _ intent: OpenPalette.Intent) {
+    @MainActor func openFromPalette(_ url: URL, _ intent: OpenPalette.Intent, asTabOf host: NSWindow? = nil) {
         let known = RootFolderStore.isKnown(url.path(percentEncoded: false))
         if !known, intent == .customize { return showSetup(folder: url) }
         if !known {
@@ -652,19 +684,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             createWorkspace(url, profile: RootProfile.makeDefault(path: SetupWizardView.plainPath(url)),
                             policy: .makeDefault(home: URL.homeDirectory),
                             kits: KitStore.defaultRefs, makeDefault: false,
-                            runner: intent == .otherRunner ? runner.other : runner)
+                            runner: intent == .otherRunner ? runner.other : runner, asTabOf: host)
             return
         }
-        let window = openWorkspace(url)
+        let window = openWorkspace(url, asTabOf: host)
         if intent == .otherRunner, let workspace = window?.workspaceController, !workspace.isChats {
             window?.newChat(draft: "", urls: [], send: false, place: workspace.place(in: workspace.opensIn.other))
         }
     }
 
     /// The palette's Choose a Folder…: the Open panel, then that folder as from the palette.
-    @MainActor private func chooseFolderToOpen() {
+    @MainActor private func chooseFolderToOpen(asTabOf host: NSWindow? = nil) {
         guard let url = pickFolder(message: "Choose the folder you want to work in.", prompt: "Open") else { return }
-        openFromPalette(url, .open)
+        openFromPalette(url, .open, asTabOf: host)
     }
 
     @MainActor private func pickFolder(message: String, prompt: String) -> URL? {
@@ -780,7 +812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// window opens already-configured (no first-run prompt), then open it.
     @MainActor private func createWorkspace(_ url: URL, profile: RootProfile,
                                             policy: MountPolicy, kits: [String], makeDefault: Bool,
-                                            runner: AgentRunner? = nil) {
+                                            runner: AgentRunner? = nil, asTabOf host: NSWindow? = nil) {
         RootFolderStore.upsert(profile)
         if makeDefault {
             RootFolderStore.defaultPath = RootFolderStore.standardize(url.path)
@@ -805,7 +837,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Alerts.inform("Couldn’t set up “\(url.lastPathComponent)”", error.localizedDescription)
             return
         }
-        openWorkspace(url)
+        openWorkspace(url, asTabOf: host)
     }
 
     /// "Default" on the Welcome screen — today's behavior: open ~/Sandshell with
@@ -853,6 +885,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 // The rest act on a workspace window's panes and sessions.
                 guard key.windowController is MainWindowController else { return false }
+                // ⌃⇥ ⌃⇧⇥ go tab to tab (alone in its window, they're the terminal's).
+                if ctrl, !cmd, !opt, key.isOneOfSeveralTabs {
+                    if chars == "\t", !shift { key.selectNextTab(nil); return true }
+                    if chars == "\u{19}" || (chars == "\t" && shift) { key.selectPreviousTab(nil); return true }
+                }
                 if cmd {
                     // Shift turns "[" / "]" into "{" / "}" in charactersIgnoringModifiers,
                     // so match both forms for ⌘⇧[ / ⌘⇧].
@@ -900,11 +937,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// closes only the current tab, or the window when it's the only tab.
     @MainActor @objc func closeWindow(_ sender: Any?) {
         guard let key = NSApp.keyWindow else { return }
-        if let group = key.tabGroup, group.windows.count > 1 {
-            for window in group.windows { window.performClose(sender) }
-        } else {
-            key.performClose(sender)
-        }
+        guard key.isOneOfSeveralTabs, let tabs = key.tabGroup?.windows else { return key.performClose(sender) }
+        // Asked first, each: Cancel on one's unsaved files keeps them all.
+        for tab in tabs where tab.delegate?.windowShouldClose?(tab) == false { return }
+        for tab in tabs { tab.close() }
     }
 
     /// ⌘, — Sandshell Settings: the app's, whatever folder is in front (or none).
@@ -1389,7 +1425,8 @@ extension AppDelegate: NSMenuItemValidation {
                 return true
             }
             item.title = controller?.closesCanvas == true ? "Close Canvas"
-                : controller?.closesSession == true ? "Close Session" : "Close Window"
+                : controller?.closesSession == true ? "Close Session"
+                : NSApp.keyWindow?.isOneOfSeveralTabs == true ? "Close Tab" : "Close Window"
             return NSApp.keyWindow != nil
         case #selector(reopenClosedSession(_:)):
             return controller?.canReopenClosedSession ?? false
