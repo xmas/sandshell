@@ -496,7 +496,7 @@ final class MainWindowController: NSWindowController {
     }
     #endif
 
-    // MARK: Panes (View ▸ Split Right / Split Down / Close Pane …)
+    // MARK: The desk (View ▸ Just the Chat, Even Sizes, Arrange)
 
     func splitRight() { detail?.splitFocused(.trailing) }
     func splitDown() { detail?.splitFocused(.bottom) }
@@ -504,6 +504,30 @@ final class MainWindowController: NSWindowController {
     func focusNextPane() { detail?.focusAdjacent(1) }
     func focusPreviousPane() { detail?.focusAdjacent(-1) }
     func equalizePanes() { detail?.equalize() }
+
+    /// Nothing is beside the chat you're in.
+    var isJustTheChat: Bool { detail?.isJustTheChat != false && !isFilesShown }
+    var canToggleJustTheChat: Bool {
+        guard let detail, let id = detail.currentChat else { return false }
+        return !isJustTheChat || filesWereShown || workspace?.appsTitle(of: id) != nil
+    }
+    /// Files went with the apps, so it comes back with them.
+    private var filesWereShown = false
+
+    /// The chat's apps and Files go, or the same ones come back.
+    func toggleJustTheChat() {
+        guard let detail, let id = detail.currentChat else { return }
+        if isJustTheChat {
+            let files = filesWereShown
+            filesWereShown = false
+            if !files || workspace?.session(id: id)?.openCanvases.isEmpty == false { detail.toggleApps(of: id) }
+            if files { setFilesShown(true) }
+        } else {
+            filesWereShown = isFilesShown
+            setFilesShown(false)
+            if !detail.isJustTheChat { detail.toggleApps(of: id) }
+        }
+    }
 
     private var backgroundTasksPanel: BackgroundTasksWindowController?
 

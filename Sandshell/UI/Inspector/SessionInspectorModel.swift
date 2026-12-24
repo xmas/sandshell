@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import Observation
 
-/// Whether chats show their Session Details beside them (View ▸ Show
+/// Whether chats show their Session Details beside them (Session ▸ Show
 /// Session Details, ⌥⌘I) — one setting for every chat, remembered.
 @MainActor
 enum SessionDetails {

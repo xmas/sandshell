@@ -1327,7 +1327,7 @@ enum SelfTest {
         snapshot(window, "details")
         SessionDetails.toggle()
         await wait(0.5)
-        check(v.isInspectorShown == false, "View ▸ Hide Session Details hides it")
+        check(v.isInspectorShown == false, "Session ▸ Hide Session Details hides it")
         // A wide pane: the conversation reads in a centered column.
         if let w = window.window {
             let before = w.frame
@@ -3931,7 +3931,7 @@ enum SelfTest {
         func card() -> TerminalStackController? { tree.panes.first { $0.boardOwner == id } }
         check(await until(5) { card() != nil }, "its board has a card beside the chat")
         if let card = card(), let chat = tree.panes.first(where: { $0.shownSession == id }) {
-            let isCanvas = card.debugStripShown.map { if case .canvas = $0 { true } else { false } } ?? false
+            let isCanvas = card.debugStripShown.map { if case .app("Canvas", _, _) = $0 { true } else { false } } ?? false
             check(isCanvas && card.debugCanClose, "its bar says it's a canvas, with a ✕")
             check(tree.debugFrame(card).minX - tree.debugFrame(chat).maxX == DeskView.gap, "the desk shows between them")
         }

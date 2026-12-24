@@ -177,75 +177,54 @@ enum MainMenu {
         bigger.allowsKeyEquivalentWhenHidden = true
         viewMenu.addItem(withTitle: "Make Text Smaller", action: #selector(AppDelegate.makeTextSmaller(_:)), keyEquivalent: "-")
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(AppDelegate.makeTextActualSize(_:)), keyEquivalent: "0")
-        // The chat's own size (`ChatTextZoom`): the same keys with ⌥, from anywhere.
-        let chatBiggerShown = viewMenu.addItem(withTitle: "Make Chat Text Bigger", action: #selector(AppDelegate.makeChatTextBigger(_:)),
-                                               keyEquivalent: "+")
-        let chatBigger = viewMenu.addItem(withTitle: "Make Chat Text Bigger", action: #selector(AppDelegate.makeChatTextBigger(_:)),
-                                          keyEquivalent: "=")
+        // The chat's own size (`ChatTextZoom`): the same keys with ⌥, from
+        // anywhere, and the same lines with ⌥ held.
+        for (after, title, action, key) in [("Make Text Bigger", "Make Chat Text Bigger", #selector(AppDelegate.makeChatTextBigger(_:)), "+"),
+                                            ("Make Text Smaller", "Make Chat Text Smaller", #selector(AppDelegate.makeChatTextSmaller(_:)), "-"),
+                                            ("Actual Size", "Chat Actual Size", #selector(AppDelegate.makeChatTextActualSize(_:)), "0")] {
+            let item = NSMenuItem(title, action: action, key: key, modifiers: [.command, .option])
+            item.isAlternate = true
+            viewMenu.insertItem(item, at: viewMenu.indexOfItem(withTitle: after) + 1)
+        }
+        let chatBigger = NSMenuItem("Make Chat Text Bigger", action: #selector(AppDelegate.makeChatTextBigger(_:)), key: "=",
+                                    modifiers: [.command, .option])
         chatBigger.isHidden = true
         chatBigger.allowsKeyEquivalentWhenHidden = true
-        let chatSmaller = viewMenu.addItem(withTitle: "Make Chat Text Smaller", action: #selector(AppDelegate.makeChatTextSmaller(_:)),
-                                           keyEquivalent: "-")
-        let chatActual = viewMenu.addItem(withTitle: "Chat Actual Size", action: #selector(AppDelegate.makeChatTextActualSize(_:)),
-                                          keyEquivalent: "0")
-        for item in [chatBiggerShown, chatBigger, chatSmaller, chatActual] { item.keyEquivalentModifierMask = [.command, .option] }
-        viewMenu.addItem(.separator())
-        // The window's Files sidebar (validation names it Show / Hide Files).
-        let showFiles = viewMenu.addItem(withTitle: "Show Files", action: #selector(AppDelegate.toggleFiles(_:)),
-                                         keyEquivalent: "0")
-        showFiles.keyEquivalentModifierMask = [.command, .option, .shift]
-        // Its columns: the tree and the diff column (titled Show / Hide by validation).
-        viewMenu.addItem(NSMenuItem("Show File Tree", action: #selector(AppDelegate.toggleFileTree(_:)),
-                                    key: "1", modifiers: [.command, .option]))
-        viewMenu.addItem(NSMenuItem("Show Diff Column", action: #selector(AppDelegate.toggleDiffColumn(_:)),
-                                    key: "2", modifiers: [.command, .option]))
-        viewMenu.addItem(.separator())
-        // The workspace's canvases (filled when the menu opens).
-        let boards = NSMenuItem(title: "Open Canvas", action: nil, keyEquivalent: "")
-        boards.submenu = NSMenu(title: "Open Canvas")
-        boards.submenu?.delegate = AppDelegate.boardsMenu
-        viewMenu.addItem(boards)
-        // The canvas in focus, or showing: its page's screens in order, its pages.
-        viewMenu.addItem(withTitle: "Next Screen", action: #selector(AppDelegate.showNextArtboard(_:)), keyEquivalent: "]")
-        viewMenu.addItem(withTitle: "Previous Screen", action: #selector(AppDelegate.showPreviousArtboard(_:)), keyEquivalent: "[")
-        viewMenu.addItem(NSMenuItem("Next Canvas", action: #selector(AppDelegate.showNextCanvasPage(_:)),
-                                    key: "]", modifiers: [.command, .option]))
-        viewMenu.addItem(NSMenuItem("Previous Canvas", action: #selector(AppDelegate.showPreviousCanvasPage(_:)),
-                                    key: "[", modifiers: [.command, .option]))
-        // ⌘↑ in the canvas (not here: it would take ⌘↑ from every text view).
-        viewMenu.addItem(NSMenuItem("All Pages", action: #selector(AppDelegate.showAllCanvasPages(_:))))
-        let goTo = NSMenuItem(title: "Go To", action: nil, keyEquivalent: "")
-        goTo.submenu = NSMenu(title: "Go To")
-        goTo.submenu?.delegate = AppDelegate.artboardsMenu
-        viewMenu.addItem(goTo)
-        viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: "Split Right", action: #selector(AppDelegate.splitRight(_:)), keyEquivalent: "d")
-        let splitDown = viewMenu.addItem(withTitle: "Split Down", action: #selector(AppDelegate.splitDown(_:)), keyEquivalent: "d")
-        splitDown.keyEquivalentModifierMask = [.command, .shift]
-        let closePane = viewMenu.addItem(withTitle: "Close Pane", action: #selector(AppDelegate.closePane(_:)), keyEquivalent: "w")
-        closePane.keyEquivalentModifierMask = [.command, .option]
-        let nextPane = viewMenu.addItem(withTitle: "Next Pane", action: #selector(AppDelegate.focusNextPane(_:)), keyEquivalent: "]")
-        nextPane.keyEquivalentModifierMask = [.command, .option]
-        let prevPane = viewMenu.addItem(withTitle: "Previous Pane", action: #selector(AppDelegate.focusPreviousPane(_:)), keyEquivalent: "[")
-        prevPane.keyEquivalentModifierMask = [.command, .option]
-        let equalize = viewMenu.addItem(withTitle: "Equalize Panes", action: #selector(AppDelegate.equalizePanes(_:)),
-                                        keyEquivalent: "=")
-        equalize.keyEquivalentModifierMask = [.command, .control]
+        viewMenu.addItem(chatBigger)
         viewMenu.addItem(.separator())
         // Titled Show/Hide by AppDelegate's validation.
         viewMenu.addItem(NSMenuItem("Hide Sidebar", action: #selector(AppDelegate.toggleSessionSidebar(_:)),
                                     key: "s", modifiers: [.command, .control]))
-        viewMenu.addItem(SidebarRailMenu.shared.item())
-        viewMenu.addItem(WorkingOnMenu.shared.item())
-        viewMenu.addItem(SidebarSortingMenu.shared.item())
-        // The sidebar's rows' density (checked: the current one).
-        for item in SidebarDensityMenu.shared.items() { viewMenu.addItem(item) }
-        viewMenu.addItem(NSMenuItem("Show Session Details", action: #selector(AppDelegate.toggleSessionDetails(_:)),
-                                    key: "i", modifiers: [.command, .option]))
-        // NSWindow names and validates these (Show/Hide Toolbar).
-        viewMenu.addItem(NSMenuItem("Hide Toolbar", action: #selector(NSWindow.toggleToolbarShown(_:)),
-                                    key: "t", modifiers: [.command, .option]))
-        viewMenu.addItem(NSMenuItem("Customize Toolbar…", action: #selector(NSWindow.runToolbarCustomizationPalette(_:))))
+        // The window's Files and its columns (titled Show / Hide by validation).
+        viewMenu.addItem(submenu("Files", [
+            NSMenuItem("Show Files", action: #selector(AppDelegate.toggleFiles(_:)), key: "0", modifiers: [.command, .option, .shift]),
+            NSMenuItem("Show File Tree", action: #selector(AppDelegate.toggleFileTree(_:)), key: "1", modifiers: [.command, .option]),
+            NSMenuItem("Show Diff Column", action: #selector(AppDelegate.toggleDiffColumn(_:)), key: "2", modifiers: [.command, .option]),
+        ]))
+        // The workspace's canvases, and going around the one in focus, or
+        // showing (the lists are filled as they open).
+        let boards = submenu("Open Canvas", []), goTo = submenu("Go To", [])
+        boards.submenu?.delegate = AppDelegate.boardsMenu
+        goTo.submenu?.delegate = AppDelegate.artboardsMenu
+        viewMenu.addItem(submenu("Canvas", [
+            boards,
+            .separator(),
+            NSMenuItem("Next Screen", action: #selector(AppDelegate.showNextArtboard(_:)), key: "]"),
+            NSMenuItem("Previous Screen", action: #selector(AppDelegate.showPreviousArtboard(_:)), key: "["),
+            NSMenuItem("Next Page", action: #selector(AppDelegate.showNextCanvasPage(_:)), key: "]", modifiers: [.command, .option]),
+            NSMenuItem("Previous Page", action: #selector(AppDelegate.showPreviousCanvasPage(_:)), key: "[", modifiers: [.command, .option]),
+            // ⌘↑ in the canvas (not here: it would take ⌘↑ from every text view).
+            NSMenuItem("All Pages", action: #selector(AppDelegate.showAllCanvasPages(_:))),
+            goTo,
+        ]))
+        viewMenu.addItem(.separator())
+        // The desk: drag a row, or an app by its title, where it should go;
+        // these tidy up, and do the same from the keyboard.
+        viewMenu.addItem(NSMenuItem("Just the Chat", action: #selector(AppDelegate.showJustTheChat(_:)), key: "0", modifiers: [.command, .control]))
+        viewMenu.addItem(NSMenuItem("Even Sizes", action: #selector(AppDelegate.equalizePanes(_:)), key: "=", modifiers: [.command, .control]))
+        let arrange = submenu("Arrange", [])
+        arrange.submenu?.delegate = AppDelegate.arrangeMenu
+        viewMenu.addItem(arrange)
         viewMenu.addItem(.separator())
         viewMenu.addItem(NSMenuItem("Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
                                     key: "f", modifiers: [.command, .control]))
@@ -263,6 +242,8 @@ enum MainMenu {
         sessionMenu.addItem(NSMenuItem("Reveal in Finder", action: #selector(AppDelegate.revealSessionFolder(_:)),
                                        key: "r", modifiers: [.command, .option]))
         sessionMenu.addItem(NSMenuItem("Rename Session…", action: #selector(AppDelegate.renameSession(_:))))
+        sessionMenu.addItem(NSMenuItem("Show Session Details", action: #selector(AppDelegate.toggleSessionDetails(_:)),
+                                       key: "i", modifiers: [.command, .option]))
         sessionMenu.addItem(.separator())
         sessionMenu.addItem(NSMenuItem("Select Next Session", action: #selector(AppDelegate.selectNextSession(_:)),
                                        key: "]", modifiers: [.command, .shift]))

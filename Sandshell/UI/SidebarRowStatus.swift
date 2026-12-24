@@ -275,7 +275,7 @@ enum WaitingFor {
     }
 }
 
-/// The sidebar's one tweak: how much each row says (View ▸ One Line / Compact
+/// The sidebar's one tweak: how much each row says (Settings ▸ Appearance ▸ Sidebar: One Line / Compact
 /// / Comfortable). One line: its name and its state's dot; the rest is in its
 /// tooltip.
 enum SidebarDensity: String, CaseIterable, Sendable {
@@ -321,31 +321,6 @@ enum SidebarDensity: String, CaseIterable, Sendable {
     }
 }
 
-/// View ▸ One Line / Compact / Comfortable: the menu items' target (checkmark on the current one).
-@MainActor
-final class SidebarDensityMenu: NSObject, NSMenuItemValidation {
-    static let shared = SidebarDensityMenu()
-
-    func items() -> [NSMenuItem] {
-        SidebarDensity.allCases.map { density in
-            let item = NSMenuItem(title: density.title, action: #selector(choose(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = density.rawValue
-            return item
-        }
-    }
-
-    @objc func choose(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let density = SidebarDensity(rawValue: raw) else { return }
-        SidebarDensity.current = density
-    }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.state = (item.representedObject as? String) == SidebarDensity.current.rawValue ? .on : .off
-        return true
-    }
-}
-
 /// Whether the sidebar's sessions move by themselves: whatever needs you
 /// first, then what's working, then the last active. Off, they stay where you
 /// have them, and drag.
@@ -361,21 +336,6 @@ enum SidebarSorting {
             UserDefaults.standard.set(newValue, forKey: defaultsKey)
             NotificationCenter.default.post(name: didChange, object: nil)
         }
-    }
-}
-
-/// View ▸ Sort Sessions by Activity: the menu item's target (checked while it's on).
-@MainActor
-final class SidebarSortingMenu: NSObject, NSMenuItemValidation {
-    static let shared = SidebarSortingMenu()
-
-    func item() -> NSMenuItem { NSMenuItem("Sort Sessions by Activity", action: #selector(toggle(_:)), target: self) }
-
-    @objc func toggle(_ sender: Any?) { SidebarSorting.byActivity.toggle() }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.state = SidebarSorting.byActivity ? .on : .off
-        return true
     }
 }
 
@@ -645,7 +605,7 @@ struct SidebarRail: Equatable {
     /// Posted (object nil) when it changes: every window shows or drops its rail.
     static let didChange = Notification.Name("SidebarRailDidChange")
 
-    /// View ▸ Slim Rail When Hidden (on unless turned off).
+    /// Settings ▸ Appearance ▸ Sidebar (on unless turned off).
     static var isOn: Bool {
         get { UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true }
         set {
@@ -653,23 +613,6 @@ struct SidebarRail: Equatable {
             UserDefaults.standard.set(newValue, forKey: defaultsKey)
             NotificationCenter.default.post(name: didChange, object: nil)
         }
-    }
-}
-
-/// View ▸ Slim Rail When Hidden: the menu item's target (checked while it's on).
-@MainActor
-final class SidebarRailMenu: NSObject, NSMenuItemValidation {
-    static let shared = SidebarRailMenu()
-
-    func item() -> NSMenuItem {
-        NSMenuItem("Slim Rail When Sidebar Is Hidden", action: #selector(toggle(_:)), target: self)
-    }
-
-    @objc func toggle(_ sender: Any?) { SidebarRail.isOn.toggle() }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.state = SidebarRail.isOn ? .on : .off
-        return true
     }
 }
 

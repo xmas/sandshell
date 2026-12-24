@@ -9,6 +9,15 @@ enum FolderSettingsPane: String, CaseIterable, Identifiable {
     case general, accounts, sandbox, kits, terminal
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
+    var symbol: String {
+        switch self {
+        case .general: "slider.horizontal.3"
+        case .accounts: "person"
+        case .sandbox: "cube"
+        case .kits: "briefcase"
+        case .terminal: "terminal"
+        }
+    }
 
     private static let lastKey = "folderSettingsPane"
     /// The pane used last, which the tray opens on.
@@ -95,6 +104,8 @@ final class FolderSettingsTrayController: NSViewController {
         // The width is the person's: a pane's ideal one would move the edge
         // each time another is picked.
         hosting.sizingOptions = []
+        // No room for the window's title bar: the tray starts under most of it.
+        hosting.safeAreaRegions = []
         self.hosting = hosting
         well.setContent(hosting)
     }
@@ -236,15 +247,11 @@ struct FolderSettingsView: View {
                     .help("Close Folder Settings (Esc)")
                     .accessibilityIdentifier("folder-settings-close")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .padding([.horizontal, .top], 16)
             .padding(.bottom, 10)
 
-            Picker("Pane", selection: $model.pane) {
-                ForEach(FolderSettingsPane.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            ViewTabs(title: "Pane", tabs: FolderSettingsPane.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbol) },
+                     selection: $model.pane)
             .padding(.horizontal, 14)
             .padding(.bottom, 4)
             .accessibilityIdentifier("folder-settings-panes")
@@ -410,6 +417,84 @@ private struct FolderSandboxPane: View {
     }
 }
 
+/// Tabs that switch what's shown below them: a symbol over each name, on one
+/// track, and a pill of accent-tinted glass that slides to the picked one,
+/// swelling a little inside the track. Not the system's (`.pickerStyle(.tabs)`):
+/// its glass swells past its track at each click, and barely shows on the tray.
+struct ViewTabs<Value: Hashable>: View {
+    struct Tab {
+        let value: Value
+        let title: String
+        var symbol: String?
+    }
+
+    let title: String
+    let tabs: [Tab]
+    @Binding var selection: Value
+    @Namespace private var places
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(tabs, id: \.value) { tab in
+                Button { selection = tab.value } label: { label(tab, isPicked: tab.value == selection) }
+                    .buttonStyle(.plain)
+                    .matchedGeometryEffect(id: tab.value, in: places)
+            }
+        }
+        .background { pill }   // (behind, not beside: it fills what it's given)
+        .padding(3)
+        .background(.primary.opacity(colorScheme == .dark ? 0.07 : 0.13), in: .capsule)
+        .animation(reducesMotion ? nil : .spring(duration: 0.35, bounce: 0.15), value: selection)
+        .accessibilityRepresentation {
+            Picker(title, selection: $selection) {
+                ForEach(tabs, id: \.value) { Text($0.title).tag($0.value) }
+            }
+            .pickerStyle(.tabs)
+        }
+    }
+
+    private var pill: some View {
+        let fill = Color(nsColor: .controlAccentColor.deepened(forWhiteAt: colorScheme == .dark ? 4.5 : 6))
+        return Color.clear
+            // (None in tests: their pictures of a view lose what's behind glass.)
+            .glassEffect(AppDelegate.isHostingTests ? .identity : .regular.tint(fill), in: .capsule)
+            // Under the glass too, so it's there whatever the tint lets through.
+            .background(fill, in: .capsule)
+            .keyframeAnimator(initialValue: 1.0, trigger: selection) { pill, swell in
+                pill.scaleEffect(y: reducesMotion ? 1 : swell)
+            } keyframes: { _ in
+                CubicKeyframe(1.08, duration: 0.14)
+                SpringKeyframe(1, duration: 0.26)
+            }
+            .matchedGeometryEffect(id: selection, in: places, isSource: false)
+    }
+
+    private func label(_ tab: Tab, isPicked: Bool) -> some View {
+        VStack(spacing: 2) {
+            if let symbol = tab.symbol {
+                Image(systemName: symbol).font(.symbol(.title)).frame(height: 18)
+            }
+            Text(tab.title).font(.role(tab.symbol == nil ? .body : .meta)).lineLimit(1)
+        }
+        .foregroundStyle(isPicked ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: tab.symbol == nil ? 24 : 44)
+        .contentShape(.capsule)
+    }
+}
+
+extension NSColor {
+    /// This color, darkened no more than white text on it needs for `contrast`.
+    func deepened(forWhiteAt contrast: Double) -> NSColor {
+        guard let base = usingColorSpace(.sRGB) else { return self }
+        return stride(from: 0, through: 0.9, by: 0.03).lazy
+            .compactMap { base.blended(withFraction: $0, of: .black) }
+            .first { $0.contrast(with: .white) >= contrast } ?? base
+    }
+}
+
 /// Kits: the folder's kits, and the custom agents it offers (kits that are
 /// whole agents), one above the other's switch.
 private struct FolderKitsPane: View {
@@ -418,12 +503,8 @@ private struct FolderKitsPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Show", selection: $showsAgents) {
-                Text("Kits").tag(false)
-                Text("Custom Agents").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            ViewTabs(title: "Show", tabs: [.init(value: false, title: "Kits"), .init(value: true, title: "Custom Agents")],
+                     selection: $showsAgents)
             .fixedSize()
             .padding(.top, 8)
             .accessibilityIdentifier("folder-settings-kits-or-agents")

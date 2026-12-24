@@ -182,7 +182,7 @@ final class WorkspaceController: ObservableObject {
                 if profile != self.rootProfile { self.rootProfile = profile }
             }
         }
-        // View ▸ Sort Sessions by Activity.
+        // Settings ▸ Appearance ▸ Sort sessions by activity.
         sortingObserver = NotificationCenter.default.addObserver(
             forName: SidebarSorting.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.revision += 1 }

@@ -1,16 +1,61 @@
 import AppKit
+import Combine
 import SwiftUI
 import WebKit
 
-/// One of a chat's browsers, in its pane: its page, loaded where it was left.
+/// A browser on the desk. Its page is one web view: in a window of its own
+/// (full screen), its pane says so, and has it back when that closes.
+final class BrowserApp: DeskApp {
+    let browser: UUID
+    private let hub: BrowserHub
+    private var changes: AnyCancellable?
+
+    init(_ browser: UUID, owner: UUID?, controller: WorkspaceController) {
+        self.browser = browser
+        hub = .hub(for: controller.rootURL)
+        super.init(owner: owner, controller: controller)
+        // Its page went somewhere, or is called something new.
+        changes = controller.$browsers.dropFirst().sink { [weak self] _ in self?.onChange?() }
+    }
+
+    override var kind: String { "Browser" }
+    override var symbol: String { "globe" }
+    override var ref: CanvasRef { CanvasRef(browser: browser) }
+    override var id: AnyHashable { browser }
+    override var title: String { hub.record(browser)?.name ?? kind }
+    override var folder: URL { hub.root }
+    override var isInUse: Bool { owner.flatMap { controller?.browsers[$0] }?.first { $0.id == browser }?.isWorking == true }
+    override var menuItems: [NSMenuItem] {
+        [NSMenuItem("Close Browser") { [hub, browser] in hub.close(browser) }]
+    }
+
+    override func makeView() -> NSView {
+        let view = NSHostingView(rootView: BrowserPane(hub: hub, id: browser, isWindow: isInWindow))
+        view.sizingOptions = []
+        return view
+    }
+    override func appear() { if isInWindow { hub.setInWindow(browser, true) } }
+    override func disappear() {
+        guard isInWindow else { return }   // (a pane's holder lets its page go on, off screen)
+        hub.setInWindow(browser, false)
+        if let page = hub.existing(browser), page.web.isDescendant(of: view) { page.goOffscreen() }
+    }
+    override func another() -> DeskApp {
+        guard let controller else { return self }
+        return BrowserApp(browser, owner: owner, controller: controller)
+    }
+}
+
+/// One of a chat's browsers: its page, loaded where it was left.
 struct BrowserPane: View {
     let hub: BrowserHub
     let id: UUID
+    var isWindow = false
     @State private var page: BrowserPage?
 
     var body: some View {
         Group {
-            if let page { BrowserView(hub: hub, page: page) } else { Color.clear }
+            if let page { BrowserView(hub: hub, page: page, isWindow: isWindow) } else { Color.clear }
         }
         .task(id: id) { page = try? await hub.page(id) }
     }
@@ -21,11 +66,30 @@ struct BrowserPane: View {
 struct BrowserView: View {
     @ObservedObject var hub: BrowserHub
     @ObservedObject var page: BrowserPage
+    /// In the browser's own window, and not its pane.
+    var isWindow = false
     @State private var address = ""
     @State private var reply = ""
     @FocusState private var editsAddress: Bool
 
     var body: some View {
+        if hub.inWindow.contains(page.id) == isWindow { browser } else if isWindow { Color.clear } else { elsewhere }
+    }
+
+    /// Its pane, while it's in a window of its own.
+    private var elsewhere: some View {
+        VStack(spacing: 12) {
+            Text("This browser is in a window of its own").foregroundStyle(.secondary)
+            HStack {
+                Button("Show Window") { AppWindowController.window(of: page.id)?.bringForward() }
+                Button("Bring It Back") { AppWindowController.window(of: page.id)?.close() }
+            }
+        }
+        .font(.role(.body))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var browser: some View {
         VStack(spacing: 0) {
             bar
             Divider()
@@ -79,7 +143,19 @@ struct BrowserView: View {
                     Task { await hub.go(typed, in: page.id) }
                 }
                 .accessibilityIdentifier("browser-address")
+            if abs(page.scale - 1) > 0.005 {
+                Button(Double(page.scale).formatted(.percent.precision(.fractionLength(0)))) { page.zoom(.actual) }
+                    .labelStyle(.titleOnly)
+                    .monospacedDigit()
+                    .help(page.zoom == .automatic ? "Drawn smaller, to fit. Click for its actual size." : "Click for its actual size.")
+                    .accessibilityIdentifier("browser-zoom")
+            }
             Menu("Browser Options", systemImage: "ellipsis") {
+                Button("Zoom In") { page.zoom(.bigger) }
+                Button("Zoom Out") { page.zoom(.smaller) }
+                Button("Actual Size") { page.zoom(.actual) }.disabled(abs(page.scale - 1) < 0.005)
+                Button("Zoom to Fit") { page.zoom(.fit) }
+                Divider()
                 Button("Open in Default Browser") { if let url = page.url { NSWorkspace.shared.open(url) } }.disabled(page.url?.isFileURL ?? true)
                 Button("Copy Address") {
                     NSPasteboard.general.clearContents()
@@ -185,9 +261,14 @@ private struct WebContainer: NSViewRepresentable {
             release()
             self.page = page
             page.web.removeFromSuperview()
+            page.web.autoresizingMask = []
             page.web.frame = bounds
-            page.web.autoresizingMask = [.width, .height]
             addSubview(page.web)
+        }
+        /// (By hand: made at no size, a resizing mask has nothing to go by.)
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            if let page, page.web.superview === self { page.web.frame = bounds }
         }
         func release() {
             if let page, page.web.superview === self { page.goOffscreen() }

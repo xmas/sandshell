@@ -6,6 +6,13 @@ A running log of what changed, newest first. Yes, we actually write these.
 - **Sandboxes start again after updating sbx.** sbx 0.56 and 0.57 can refuse to build kits over what an older sbx left behind (“Kit storage … ownership cannot be verified”), and then no sandbox with a kit to build could be made. Sandshell clears it where sbx can (0.58), and otherwise says what's wrong and offers Use a New Builder.
 - **A sandbox that couldn't start** no longer says the error twice, and its buttons stay in view.
 - **Light or dark on the web.** Remote Control's page has a sun or moon at the top of its list of chats. It follows the device until you pick, and remembers your pick in that browser.
+- **Twice the colors for a session.** Under each color in the badge's picker is a deeper one, so there are 18 to tell your work apart by. The pencil's shade now fits the badge exactly.
+- **Network settings scroll cleanly.** Sandbox names go behind the Host title when you scroll sideways.
+- **Put things where you want them.** Drag a chat, canvas or browser from the sidebar, or a canvas or browser by its title, and the desk names each place it can go: left, right, above, below, or in place of what's there. Let go outside to take it off. It's in the same place when you come back to that chat.
+- **A shorter View menu.** Just the Chat (⌃⌘0) hides everything else and brings it back, ⌘1–9 show or hide what's open with a chat, and the rest is under Files, Canvas and Arrange. How the sidebar looks and sorts is in Settings ▸ Appearance; the line above the message box is in Settings ▸ General.
+- **The browser in full screen**, in a window of its own, as a canvas can be.
+- **Pages fit the browser.** A page made for a wider window was cut off, with no way to scroll to the rest. Now it's shrunk to fit and follows the browser's size; ⌘+, ⌘− and ⌘0 or a pinch change it, and at its actual size it scrolls sideways.
+- **Folder Settings' tabs are easier to read:** a symbol over each name, and a clear pill on the one you're in.
 
 ## v0.2.72
 - **No more crash on Esc.** Pressing Esc in a chat that wasn't working could quit Sandshell.

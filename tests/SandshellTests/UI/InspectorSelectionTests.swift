@@ -112,9 +112,50 @@ struct FolderSettingsTrayWidthTests {
         for pane in FolderSettingsPane.allCases {
             tray.model.pane = pane
             let content = NSHostingController(rootView: FolderSettingsView(controller: controller, model: tray.model) {})
-            #expect(content.sizeThatFits(in: NSSize(width: room, height: 700)).width <= room, "\(pane.title)")
+            #expect(content.sizeThatFits(in: NSSize(width: room, height: 700)).width <= room + 0.01, "\(pane.title)")   // (equal shares of it round)
         }
         tray.model.pane = .general
         #expect(FolderSettingsPane.last(in: defaults) == .general)
+    }
+
+    /// The header is as far from the tray's top as from its side: the window's
+    /// hidden title bar, over the tray's top, takes no room in it.
+    @Test func headerIsAsCloseToTheTopAsToTheSide() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "tray-header-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "tray-header-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let controller = WorkspaceController(workspace: Workspace(rootURL: root, containerName: "tray-header"),
+                                             store: try WorkspaceStore.shared(root: root))
+        controller.updateRootProfile { $0.colorHex = "#FF00FF" }   // (nothing else in the tray is)
+        let tray = FolderSettingsTrayController(workspace: controller, defaults: defaults)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 780),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.contentViewController = tray
+        window.setContentSize(NSSize(width: 460, height: 780))
+        tray.attach(on: .general)
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: .now + 0.1)
+
+        let view = tray.view
+        let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        let scale = CGFloat(picture.pixelsWide) / view.bounds.width
+        func isBadge(_ x: Int, _ y: Int) -> Bool {
+            guard let c = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return c.redComponent > 0.8 && c.greenComponent < 0.4 && c.blueComponent > 0.8
+        }
+        // The badge's top edge at its middle, and its leading edge at its middle.
+        let middle = Int((16 + 15) * scale)
+        let top = try #require((0..<Int(120 * scale)).first { isBadge(middle, $0) })
+        let side = try #require((0..<Int(60 * scale)).first { isBadge($0, top + Int(4 * scale) + Int(4 * scale)) })
+        #expect(abs(CGFloat(top) / scale - DeskView.gap - 16) <= 1)
+        #expect(abs(CGFloat(side) / scale - 16) <= 1)
     }
 }

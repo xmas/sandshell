@@ -22,6 +22,8 @@ final class BrowserHub: ObservableObject {
     @Published private(set) var drivers: [UUID: Driver] = [:] { didSet { publish() } }
     /// Browsers you took back, and from which agent.
     @Published private(set) var tookOver: [UUID: String] = [:]
+    /// Browsers in a window of their own (`AppWindowController`), not in their panes.
+    @Published private(set) var inWindow: Set<UUID> = []
     @Published private(set) var question: Question? { didSet { publish() } }
 
     /// Put a browser in view, beside its chat.
@@ -114,8 +116,18 @@ final class BrowserHub: ObservableObject {
     private func putAwayOrphans() {
         for record in profile.browsers where pages[record.id] != nil && session(record.session) == nil {
             release(record.id)
-            pages.removeValue(forKey: record.id)?.close()
+            end(record.id)
         }
+    }
+
+    func setInWindow(_ id: UUID, _ isIn: Bool) {
+        if isIn { inWindow.insert(id) } else { inWindow.remove(id) }
+    }
+
+    /// A browser's page is over, and any window of its own.
+    private func end(_ id: UUID) {
+        AppWindowController.window(of: id)?.close()
+        pages.removeValue(forKey: id)?.close()
     }
 
     private func connect() {
@@ -178,6 +190,7 @@ final class BrowserHub: ObservableObject {
         queues.values.forEach { $0.cancel() }
         answer(false)
         save()
+        inWindow.forEach(end)
         pages.values.forEach { $0.close() }
         pages = [:]
     }
@@ -297,7 +310,7 @@ final class BrowserHub: ObservableObject {
         openers[id] = nil
         news[id] = nil
         saves[id] = nil
-        pages.removeValue(forKey: id)?.close()
+        end(id)
         profile.browsers.removeAll { $0.id == id }
         save()
     }

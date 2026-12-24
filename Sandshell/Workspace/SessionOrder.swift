@@ -1,7 +1,7 @@
 import Foundation
 
 /// The order the sidebar lists sessions in: groups of a session and its forks,
-/// where the person has them (new ones on top), or — View ▸ Sort Sessions by
+/// where the person has them (new ones on top), or — Settings ▸ Appearance ▸ Sort sessions by
 /// Activity — newest activity first.
 ///
 /// - A fork sits right under the session it was forked from. Nesting is one

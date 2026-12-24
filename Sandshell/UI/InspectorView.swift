@@ -149,6 +149,9 @@ private struct AppAccountsPane: View {
 private struct AppAppearancePane: View {
     @ObservedObject private var appearance = AppAppearance.shared
     @State private var roundsCorners = ScreenCorners.isOn
+    @State private var density = SidebarDensity.current
+    @State private var sortsByActivity = SidebarSorting.byActivity
+    @State private var showsRail = SidebarRail.isOn
 
     var body: some View {
         Form {
@@ -160,6 +163,19 @@ private struct AppAppearancePane: View {
             } footer: {
                 Text("A folder’s icon, colors and terminal theme: its Folder Settings ▸ General and Terminal.")
                     .font(.role(.meta)).foregroundStyle(.secondary)
+            }
+            Section("Sidebar") {
+                Picker("Rows", selection: $density) {
+                    ForEach(SidebarDensity.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .onChange(of: density) { _, new in SidebarDensity.current = new }
+                .accessibilityIdentifier("settings-sidebar-rows")
+                Toggle("Sort sessions by activity", isOn: $sortsByActivity)
+                    .onChange(of: sortsByActivity) { _, on in SidebarSorting.byActivity = on }
+                    .accessibilityIdentifier("settings-sidebar-sorts")
+                Toggle("Show a slim rail when the sidebar is hidden", isOn: $showsRail)
+                    .onChange(of: showsRail) { _, on in SidebarRail.isOn = on }
+                    .accessibilityIdentifier("settings-sidebar-rail")
             }
             Section("Full Screen") {
                 Toggle("Round the window’s corners", isOn: $roundsCorners)

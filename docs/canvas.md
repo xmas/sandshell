@@ -61,7 +61,7 @@ showing, a click on a design opens it, or type its letter; a drag pans
 (`OpenCatcher`). Open, it fills the pane and its page takes its own clicks;
 the bar has `‹ All 10` (or Esc), ‹ › and the design's screens by number (or
 type the number). ⌘[ ⌘] step the screens, ↑ ↓ the designs, ⌥⌘[ ⌥⌘] go to the
-board's next canvas; View ▸ Go To lists the shown canvas's designs, flat. A
+board's next canvas; View ▸ Canvas ▸ Go To lists the shown canvas's designs, flat. A
 board opened on its own (its window, or a pane with no chat) also has All
 Pages (⌘↑ twice): a card of pictures per page (`PageCard`, nothing loads).
 
@@ -110,7 +110,7 @@ open beside it (`Session.openCanvases`, a `CanvasRef` each: board and page).
   canvas that's open.
 - **Whose**: a board is one chat's. A chat gets the boards it writes to as its
   turn ends, and ones its last reply links to, unless they're another chat's
-  (`adoptDrawnBoards`). View ▸ Open Canvas shows any as a guest: it goes when
+  (`adoptDrawnBoards`). View ▸ Canvas ▸ Open Canvas shows any as a guest: it goes when
   the chat does, and is the chat's only once the chat draws on it.
 
 ## Design sessions

@@ -527,29 +527,16 @@ final class SidebarListController: NSViewController {
         return menu
     }
 
-    private func canvasMenu(_ canvas: CanvasSummary, of id: UUID) -> NSMenu {
-        let menu = NSMenu(), open = isOpen(canvas.ref, in: id)
-        menu.addItem(NSMenuItem("Show Only This Canvas") { [weak self] in self?.openCanvas(canvas.ref, of: id, alone: true) })
-        menu.addItem(NSMenuItem(open ? "Close" : "Show Beside the Others") { [weak self] in
-            self?.setCanvas(canvas.ref, of: id, open: !open)
-        })
-        guard let folder = controller.boardFolder(canvas.ref.board) else { return menu }
-        menu.addItem(NSMenuItem("Open in Full Screen Window") { BoardWindowController.show(folder, page: canvas.ref.page) })
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) })
-        return menu
-    }
-
-    private func browserMenu(_ browser: BrowserSummary, of id: UUID) -> NSMenu {
-        let menu = NSMenu(), open = isOpen(browser.ref, in: id)
-        menu.addItem(NSMenuItem("Show Only This Browser") { [weak self] in self?.openCanvas(browser.ref, of: id, alone: true) })
-        menu.addItem(NSMenuItem(open ? "Hide" : "Show Beside the Others") { [weak self] in
-            self?.setCanvas(browser.ref, of: id, open: !open)
-        })
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem("Close Browser") { [weak self] in
-            if let self { BrowserHub.hub(for: self.controller.rootURL).close(browser.id) }
-        })
+    /// An app's row: beside its chat or not, full screen, and what only it has.
+    private func appMenu(_ ref: CanvasRef, of id: UUID) -> NSMenu {
+        let menu = NSMenu(), open = isOpen(ref, in: id)
+        guard let app = DeskApp.make(ref, of: id, in: controller) else { return menu }
+        menu.addItem(NSMenuItem("Show Only This \(app.kind)") { [weak self] in self?.openCanvas(ref, of: id, alone: true) })
+        menu.addItem(NSMenuItem(open ? "Hide" : "Show Beside the Others") { [weak self] in self?.setCanvas(ref, of: id, open: !open) })
+        menu.addItem(NSMenuItem("Open in Full Screen Window") { app.openInWindow() })
+        let own = app.menuItems
+        if !own.isEmpty { menu.addItem(.separator()) }
+        own.forEach(menu.addItem)
         return menu
     }
 
@@ -1112,7 +1099,7 @@ final class SidebarListController: NSViewController {
             .removeDuplicates()
             .sink { [weak self] _ in self?.reloadAfterEvent() }
             .store(in: &cancellables)
-        // View ▸ One Line / Compact / Comfortable.
+        // Settings ▸ Appearance ▸ Sidebar ▸ Rows.
         NotificationCenter.default.publisher(for: SidebarDensity.didChange)
             .sink { [weak self] _ in self?.reload() }
             .store(in: &cancellables)
@@ -1997,9 +1984,14 @@ final class SidebarListController: NSViewController {
 
     // MARK: Context menu
 
-    /// Color ▸ the colors, the session's checked.
+    /// Color ▸ the colors, the session's checked, the deeper ones apart.
     private func colorItem(_ session: Session) -> NSMenuItem {
-        NSMenuItem("Color", submenu: DesignColor.allCases.map { color in
+        let rows = DesignColor.rows.map { colorItems($0, session) }
+        return NSMenuItem("Color", submenu: Array(rows.joined(separator: [.separator()])))
+    }
+
+    private func colorItems(_ colors: [DesignColor], _ session: Session) -> [NSMenuItem] {
+        colors.map { color in
             let item = NSMenuItem(color.title) { [weak self] in
                 guard let self, let now = self.controller.session(id: session.id) else { return }
                 self.controller.setLook(now.id, color: color, icon: now.icon)
@@ -2007,7 +1999,7 @@ final class SidebarListController: NSViewController {
             item.image = Self.swatch(color.color)
             item.state = color == session.badgeTint ? .on : .off
             return item
-        })
+        }
     }
 
     /// Under its badge: its color, and a symbol, letter or number for it.
@@ -2044,8 +2036,8 @@ final class SidebarListController: NSViewController {
             default: break
             }
         }
-        if let (id, canvas) = canvas(atRow: row) { return canvasMenu(canvas, of: id) }
-        if let (id, browser) = browser(atRow: row) { return browserMenu(browser, of: id) }
+        if let (id, canvas) = canvas(atRow: row) { return appMenu(canvas.ref, of: id) }
+        if let (id, browser) = browser(atRow: row) { return appMenu(browser.ref, of: id) }
         if moreCanvases(atRow: row) != nil { return nil }
         if let id = summarySession(atRow: row) {
             let hidden = hiddenFinishedCount(of: id)
@@ -2163,17 +2155,29 @@ final class SidebarListController: NSViewController {
 extension SidebarListController: NSTableViewDataSource {
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
-    /// A session row drags out as a session (onto a pane edge: split there).
+    /// A session row drags out as a session, an app's as that app (`DeskItem`).
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         if let info = subagent(atRow: row) { return info.transcript as NSURL }   // its transcript, as a file
         if workflow(atRow: row) != nil { return nil }
+        // An app's row: that app, to a place on the desk.
+        if let (id, canvas) = canvas(atRow: row) { return DeskItem.app(canvas.ref, of: id).pasteboardItem }
+        if let (id, browser) = browser(atRow: row) { return DeskItem.app(browser.ref, of: id).pasteboardItem }
         guard let id = sessionID(atRow: row) ?? chatSession(atRow: row) else { return nil }
-        let item = NSPasteboardItem()
-        item.setString(id.uuidString, forType: .sandshellSession)
+        let item = DeskItem.session(id).pasteboardItem
         // Out of the app: its folder's path as text (Terminal, TextEdit…). Not
         // a file URL, which a Finder drop would take as "copy the project".
         if let s = controller.session(id: id) { item.setString(s.workdir, forType: .string) }
         return item
+    }
+
+    /// The desk names its places while something's on its way to one.
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint,
+                   forRowIndexes rowIndexes: IndexSet) {
+        if DeskItem(session.draggingPasteboard) != nil { window?.paneTree?.deskDragBegan() }
+    }
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                   operation: NSDragOperation) {
+        window?.paneTree?.deskDragEnded()
     }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {

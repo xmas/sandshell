@@ -246,7 +246,7 @@ struct AppStripTests {
     }
 
     @Test func itSaysWhoIsUsingItOnlyWhileTheyAre() throws {
-        let s = strip(.browser, user: "Claude")
+        let s = strip(.app(kind: "Browser", symbol: "globe", tint: nil), user: "Claude")
         let label: NSTextField = try #require(find("pane-app-user", in: s))
         #expect(!label.isHidden && label.stringValue == "Claude is using it")
         #expect(s.layer?.backgroundColor == desk.workBar.cgColor, "the bar takes the sidebar's hue")
@@ -589,6 +589,122 @@ final class CanvasLinkTests {
         window.layoutIfNeeded()
         #expect(tree.panes.count == 1 && tree.arrangement?.layout == .focus)
     }
+
+    // MARK: Dragged to a place
+
+    /// The chat and two browsers, put where they're dropped; the third isn't up.
+    private func desk() throws -> (chat: TerminalStackController, refs: [CanvasRef], frame: (Int?) throws -> NSRect) {
+        let browsers = ["First", "Second", "Third"].map { Self.browser($0) }
+        controller.setBrowsers([chat.id: browsers])
+        controller.selection = .session(chat.id)
+        for browser in browsers.prefix(2) { controller.openCanvas(browser.ref, in: chat.id, alone: false) }
+        window.layoutIfNeeded()
+        let talk = try #require(tree.panes.first { $0.shownSession == chat.id })
+        return (talk, browsers.map(\.ref), { [tree, window] i in
+            window.layoutIfNeeded()
+            return tree.debugFrame(i == nil ? talk : try #require(tree.panes.first { $0.app?.ref == browsers[i!].ref }))
+        })
+    }
+    private func pane(_ ref: CanvasRef) throws -> TerminalStackController { try #require(tree.panes.first { $0.app?.ref == ref }) }
+
+    @Test func anAppGoesWhereItsDropped() throws {
+        defer { done() }
+        let (talk, refs, frame) = try desk()
+        #expect(tree.zones(for: .app(refs[0], of: chat.id), on: try pane(refs[0])).isEmpty, "on itself: nowhere to go")
+        #expect(tree.zones(for: .app(refs[0], of: chat.id), on: talk)[.middle] == "Swap")
+        tree.place(.app(refs[1], of: chat.id), on: talk, .bottom)
+        #expect(try frame(1).maxY < frame(nil).minY && frame(1).width == frame(nil).width, "under the chat")
+        #expect(try frame(0).height > frame(nil).height, "the other one has its side to itself")
+        #expect(tree.focused === (try pane(refs[1])))
+        let wasAt = try frame(0)
+        tree.place(.app(refs[0], of: chat.id), on: talk, .middle)
+        #expect(try frame(nil) == wasAt, "they traded places")
+    }
+
+    @Test func anAppNotOnTheDeskComesUpWhereItsDropped() throws {
+        defer { done() }
+        let (talk, refs, frame) = try desk()
+        #expect(tree.zones(for: .app(refs[2], of: chat.id), on: talk)[.middle] == nil, "never in place of its chat")
+        let before = try frame(1)
+        tree.place(.app(refs[2], of: chat.id), on: try pane(refs[1]), .leading)
+        #expect(try frame(2).maxX < frame(1).minX && abs(frame(2).width - frame(1).width) <= 1 && frame(2).minX == before.minX, "half of that card's room")
+        #expect(tree.panes.count == 4)
+        tree.closeFromUser(try pane(refs[2]))
+        #expect(tree.zones(for: .app(refs[2], of: chat.id), on: try pane(refs[0]))[.middle] == "Replace")
+        let place = try frame(0)
+        tree.place(.app(refs[2], of: chat.id), on: try pane(refs[0]), .middle)
+        #expect(try frame(2) == place && tree.panes.count == 3)
+        #expect(controller.shownCanvases(of: chat.id).contains { $0 == refs[0] } == false, "the one it replaced is put away")
+    }
+
+    /// Where you put things is where they are when you're back.
+    @Test func itsPlaceIsKeptWhileYoureInAnotherChat() throws {
+        defer { done() }
+        let (talk, refs, frame) = try desk()
+        tree.place(.app(refs[1], of: chat.id), on: talk, .top)
+        let was = try [nil, 0, 1].map(frame)
+        controller.selection = .session(other.id)
+        window.layoutIfNeeded()
+        #expect(tree.panes.count == 1)
+        controller.selection = .session(chat.id)
+        #expect(try [nil, 0, 1].map { i in
+            let now = i == nil ? try #require(tree.panes.first { $0.shownSession == chat.id }) : try pane(refs[i!])
+            window.layoutIfNeeded()
+            return tree.debugFrame(now)
+        } == was)
+        tree.toggleApps(of: chat.id)
+        tree.toggleApps(of: chat.id)
+        window.layoutIfNeeded()
+        #expect(tree.debugFrame(try pane(refs[1])) == was[2], "hidden and shown again, too")
+    }
+
+    @Test func aSessionGoesBesideAnAppOrInItsPlace() throws {
+        defer { done() }
+        let (_, refs, frame) = try desk()
+        let place = try frame(0)
+        tree.place(.session(other.id), on: try pane(refs[0]), .middle)
+        window.layoutIfNeeded()
+        let second = try #require(tree.panes.first { $0.shownSession == other.id })
+        #expect(tree.debugFrame(second) == place)
+        #expect(controller.shownCanvases(of: chat.id) == [refs[1]])
+        tree.place(.session(other.id), on: try pane(refs[1]), .bottom)
+        window.layoutIfNeeded()
+        #expect(tree.debugFrame(second).maxY < (try frame(1)).minY, "it moved")
+        #expect(tree.panes.compactMap(\.shownSession).count == 2)
+    }
+
+    @Test func theChatAndItsAppsAreNumbered() throws {
+        defer { done() }
+        let (_, refs, _) = try desk()
+        #expect(tree.places.map(\.name) == ["Chat", "First", "Second", "Third"])
+        #expect(tree.places.map(\.isUp) == [true, true, true, false])
+        tree.toggle(place: 3)
+        #expect(tree.places.map(\.isUp) == [true, true, true, true] && tree.focused.app?.ref == refs[2])
+        tree.toggle(place: 3)
+        #expect(tree.places.map(\.isUp) == [true, true, true, false])
+        tree.toggle(place: 0)
+        #expect(tree.focused.shownSession == chat.id && tree.panes.count == 3, "the chat only takes the focus")
+        tree.toggle(place: 8)   // (there's no ninth)
+    }
+
+    @Test(arguments: [DeskItem.session(UUID()), .app(CanvasRef(browser: UUID()), of: UUID()), .app(CanvasRef(board: "b", page: "p"), of: UUID())])
+    func whatsDraggedArrives(_ item: DeskItem) {
+        defer { done() }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.writeObjects([item.pasteboardItem])
+        #expect(DeskItem(pasteboard) == item)
+    }
+
+    @Test func aPointOfACardIsInOneZone() {
+        defer { done() }
+        for (x, y, zone) in [(0.1, 0.5, DeskZone.leading), (0.9, 0.1, .trailing), (0.5, 0.1, .top), (0.5, 0.9, .bottom), (0.5, 0.5, .middle)] {
+            #expect(DeskZone.at(CGPoint(x: x, y: y), hasMiddle: true) == zone)
+        }
+        #expect(DeskZone.at(CGPoint(x: 0.6, y: 0.5), hasMiddle: false) == .trailing, "no middle: the nearest edge")
+    }
+
+    // MARK: The desk's light and focus
 
     @Test func theLightIsBehindTheAppAnAgentIsUsing() throws {
         defer { done() }

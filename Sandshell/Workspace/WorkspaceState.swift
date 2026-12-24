@@ -74,7 +74,11 @@ enum DesignColor: String, Codable, CaseIterable, Sendable {
     case teal, violet, blue, pink, green
     // Only ever picked: a session's own doesn't change as the list grows.
     case red, orange, yellow, gray
+    // A deeper one of each, in the same order.
+    case ocean, purple, cobalt, magenta, forest, crimson, rust, olive, slate
 
+    /// As they're offered: the light ones, then the deeper ones under them.
+    static let rows: [[DesignColor]] = [Array(allCases.prefix(9)), Array(allCases.dropFirst(9))]
     /// The ones given to a session that hasn't been given one.
     static let automatic: [DesignColor] = [.teal, .violet, .blue, .pink, .green]
 
@@ -92,6 +96,15 @@ enum DesignColor: String, Codable, CaseIterable, Sendable {
         case .orange: "#F09A5A"
         case .yellow: "#DDB040"
         case .gray: "#98A0AA"
+        case .ocean: "#0E7F86"
+        case .purple: "#7146D8"
+        case .cobalt: "#2461CF"
+        case .magenta: "#C22A7E"
+        case .forest: "#2E8540"
+        case .crimson: "#C0323B"
+        case .rust: "#B4521A"
+        case .olive: "#857012"
+        case .slate: "#566173"
         }
     }
 

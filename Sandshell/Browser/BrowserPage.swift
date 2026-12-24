@@ -24,6 +24,25 @@ final class BrowserWebView: WKWebView {
     override func keyDown(with event: NSEvent) { touched(); super.keyDown(with: event) }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isSynthesizing || super.acceptsFirstMouse(for: event) }
 
+    /// Its room changed: the pane was dragged wider, or it went to a window of its own.
+    var onResized: (() -> Void)?
+    override func setFrameSize(_ newSize: NSSize) {
+        let old = frame.size
+        super.setFrameSize(newSize)
+        if newSize != old { onResized?() }
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onResized?()
+    }
+
+    /// View ▸ Make Text Bigger, Smaller, Actual Size (⌘+ ⌘− ⌘0), while the page
+    /// has the keys: the page's, as in any browser.
+    var onZoom: ((BrowserPage.ZoomStep) -> Void)?
+    @objc func makeTextBigger(_ sender: Any?) { onZoom?(.bigger) }
+    @objc func makeTextSmaller(_ sender: Any?) { onZoom?(.smaller) }
+    @objc func makeTextActualSize(_ sender: Any?) { onZoom?(.actual) }
+
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         if Date() < quietUntil { menu.removeAllItems() } else { super.willOpenMenu(menu, with: event) }
     }
@@ -78,6 +97,9 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
     @Published private(set) var failure: String?
     @Published private(set) var dialog: Dialog?
     @Published private(set) var pointer: Pointer?
+    /// How big the page is drawn now (1: its actual size).
+    @Published private(set) var scale: CGFloat = 1
+    @Published private(set) var zoom = Zoom.automatic
 
     /// An agent is using it (`BrowserHub.drivers`): what a page starts then
     /// is refused where it would land on the user.
@@ -124,12 +146,20 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
         content.add(messages, contentWorld: .page, name: "sandshellConsole")
         web.isInspectable = true
         web.allowsBackForwardNavigationGestures = true
+        web.allowsMagnification = true
+        web.onResized = { [weak self] in self?.resized() }
+        web.onZoom = { [weak self] in self?.zoom($0) }
         web.navigationDelegate = self
         web.uiDelegate = self
         observations = [
             web.observe(\.title) { [weak self] web, _ in MainActor.assumeIsolated { self?.title = web.title ?? ""; self?.onMoved?() } },
             web.observe(\.url) { [weak self] web, _ in MainActor.assumeIsolated { self?.url = web.url; self?.onMoved?() } },
-            web.observe(\.isLoading) { [weak self] web, _ in MainActor.assumeIsolated { self?.isLoading = web.isLoading } },
+            web.observe(\.isLoading) { [weak self] web, _ in
+                MainActor.assumeIsolated {
+                    self?.isLoading = web.isLoading
+                    if !web.isLoading { self?.measureSoon() }
+                }
+            },
             web.observe(\.canGoBack) { [weak self] web, _ in MainActor.assumeIsolated { self?.canGoBack = web.canGoBack } },
             web.observe(\.canGoForward) { [weak self] web, _ in MainActor.assumeIsolated { self?.canGoForward = web.canGoForward } },
         ]
@@ -160,9 +190,76 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
         offscreen.orderBack(nil)
     }
 
-    private func ensureWindow() { if web.window == nil { goOffscreen() } }
+    /// For an agent's command: in a window, and not pinched larger, so a point
+    /// of its picture is that point of the page.
+    private func ensureWindow() {
+        if web.window == nil { goOffscreen() }
+        if web.magnification != 1 { web.magnification = 1 }
+    }
+
+    // MARK: How big it's drawn
+
+    /// `automatic`: its actual size, unless it's made at a fixed width its view
+    /// hasn't room for and won't scroll there (a mockup, a slide), when it's
+    /// drawn to fit. `fit`: any page wider than its view is.
+    enum Zoom: Equatable { case automatic, fit, by(CGFloat) }
+    enum ZoomStep { case bigger, smaller, actual, fit }
+    static let zoomLevels: [CGFloat] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+    /// The width the page needs, once known (nil: it follows its view's).
+    private var neededWidth: CGFloat?
+    private var measuring: Task<Void, Never>?
+
+    func zoom(_ step: ZoomStep) {
+        neededWidth = nil
+        switch step {
+        case .bigger: zoom = .by(Self.zoomLevels.first { $0 > web.pageZoom + 0.01 } ?? Self.zoomLevels.last!)
+        case .smaller: zoom = .by(Self.zoomLevels.last { $0 < web.pageZoom - 0.01 } ?? Self.zoomLevels[0])
+        case .actual: zoom = .by(1)
+        case .fit: zoom = .fit
+        }
+        web.magnification = 1
+        applyZoom()
+        measureSoon()
+    }
+
+    /// Off screen it's always its actual size: an agent picks the view's size
+    /// there, to see what the page does at it.
+    private func applyZoom() {
+        let now: CGFloat = if case .by(let by) = zoom { by } else if isOffscreen { 1 } else {
+            neededWidth.map { max(0.1, min(1, web.bounds.width / $0)) } ?? 1
+        }
+        if abs(web.pageZoom - now) > 0.0005 { web.pageZoom = now }
+        // (Said after: this can run while SwiftUI lays the view out.)
+        if scale != now { Task { [weak self] in if let self { self.scale = self.web.pageZoom } } }
+    }
+
+    private func resized() {
+        applyZoom()
+        if neededWidth == nil { measureSoon() }
+    }
+
+    /// See what width the page needs, once it has settled at its new size.
+    private func measureSoon() {
+        measuring?.cancel()
+        guard !isOffscreen else { return }
+        measuring = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !Task.isCancelled { await self?.measure() }
+        }
+    }
+
+    private func measure() async {
+        guard !isOffscreen, dialog == nil, !web.isLoading, neededWidth == nil else { return }
+        let fits = zoom == .fit
+        guard let width = try? await run(Double.self, BrowserScripts.neededWidth, ["whole": fits]),
+              !Task.isCancelled, (zoom == .fit) == fits else { return }
+        // (0: it follows its view.)
+        neededWidth = width > 0 ? width : nil
+        applyZoom()
+    }
 
     func close() {
+        measuring?.cancel()
         answerDialog(nil)
         finishWaiting(Problem("The browser was closed."))
         web.stopLoading()
@@ -615,7 +712,7 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
 
     func resize(_ width: Int, _ height: Int) throws -> String {
         ensureWindow()
-        guard isOffscreen else { throw Problem("The browser is on the user's screen, where its pane decides its size (\(Int(web.bounds.width)) by \(Int(web.bounds.height)) now).") }
+        guard isOffscreen else { throw Problem("The browser is on the user's screen, which decides its size (\(Int(web.bounds.width)) by \(Int(web.bounds.height)) now).") }
         offscreen.setContentSize(NSSize(width: width, height: height))
         return "The browser is \(width) by \(height)."
     }
@@ -701,6 +798,8 @@ extension BrowserPage: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         failure = nil
+        neededWidth = nil   // the next page's is its own
+        applyZoom()
         refs = []
         // Its frames are the new page's: the old ones went with it.
         frames = frames.filter { $0.key == topFrame }

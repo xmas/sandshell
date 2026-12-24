@@ -13,7 +13,19 @@ One browser is one page, and a child of its chat, like a canvas:
 - a pane paired with the chat. Choosing another chat swaps in that chat's;
 - hiding one keeps it and its page; Close Browser ends it. A page that opens
   another (a sign-in window) has the new one take its place, and comes back when
-  that closes itself.
+  that closes itself;
+- a window of its own, in full screen (its title bar's button, or the row's
+  menu). A page is in one place at a time, so the pane says where it went and
+  has Bring It Back.
+
+It's a `DeskApp` (`BrowserApp`), as a canvas is: the pane, its title bar,
+dragging and the window are the same for both.
+
+A page follows its pane's width. One of a fixed width that also stops sideways
+scrolling would be cut off with no way to the rest, so it's shrunk to fit
+(`BrowserPage.Zoom`), and at its actual size it scrolls sideways. The % at the
+top says so and changes it, as do ⌘+ ⌘− ⌘0 and a pinch. In no pane, a page is
+always its actual size.
 
 `CanvasRef.browser` is how a chat remembers which are open
 (`Session.openCanvases`); `PaneTreeController.syncCanvases` opens and closes the

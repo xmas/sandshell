@@ -606,10 +606,10 @@ def test_all(ws, names=None):
     batches = [[name] for name in SLOW if name in names]
     rest = [name for name in names if name not in SLOW]
     batches += [rest[i:i + 20] for i in range(0, len(rest), 20)]  # 40 of them outgrew the gateway's minute
-    passed = failed = skipped = 0
-    for batch in batches:
-        run = {}
-        for _ in range(12):
+    passed = failed = skipped = done = 0
+    while batches:
+        batch, run, silent = batches.pop(0), {}, 0
+        while batch and silent < (2 if len(batch) > 1 else 12):
             arguments = {"workspaceIdentifier": ws, "tests": [{"targetName": TARGET, "testIdentifier": n} for n in batch]}
             answer = run_tests("RunSomeTests", arguments)
             try:
@@ -622,9 +622,18 @@ def test_all(ws, names=None):
             missing = re.search(r"Test '(\w+)' not found", answer or "")
             if missing and missing.group(1) in batch:
                 batch.remove(missing.group(1))
+            else:
+                silent += 1  # (the first run after a build can answer with nothing)
+        if not batch:
+            continue
         counts = run.get("counts")
+        if not counts and len(batch) > 1:  # more than the minute holds: each half, then
+            half = len(batch) // 2
+            batches[:0] = [batch[:half], batch[half:]]
+            continue
+        done += 1
         if not counts:
-            print(f"No result for {batch[0]} and {len(batch) - 1} more: {json.dumps(run)[:300]}")
+            print(f"No result for {batch[0]}: {json.dumps(run)[:300]}")
             return False, None
         passed += counts.get("passed", 0)
         failed += counts.get("failed", 0)
@@ -632,7 +641,7 @@ def test_all(ws, names=None):
         for result in run.get("results", []):
             if result.get("state") not in ("Passed", "Skipped"):
                 print(f"  {result.get('state')} {result.get('identifier')}: " + " | ".join(result.get("errorMessages") or [])[:400])
-    summary = f"{passed + failed + skipped} tests in {len(batches)} batches: {passed} passed, {failed} failed, {skipped} skipped"
+    summary = f"{passed + failed + skipped} tests in {done} batches: {passed} passed, {failed} failed, {skipped} skipped"
     print(summary)
     return failed == 0 and passed > 0, summary
 

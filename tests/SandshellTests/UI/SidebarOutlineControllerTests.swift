@@ -726,6 +726,9 @@ final class SidebarFoldingTests {
         let cell = try #require(sidebar.debugCell(idle.id))
         cell.layoutSubtreeIfNeeded()
         #expect(cell.debugLookButton.frame == cell.badgeRect && cell.badgeRect.width == SidebarMetrics.badgeSide)
+        cell.debugShowPencil()
+        cell.layoutSubtreeIfNeeded()
+        #expect(cell.debugLookButton.image != nil && cell.debugLookButton.frame == cell.badgeRect, "the pencil's shade is right over it")
         controller.setLook(idle.id, color: nil, icon: nil)
         try await eventually("and give it back") {
             sidebar.debugCell(idle.id)?.debugBadge.debugColor == AgentKind.claude.badgeColor.cgColor

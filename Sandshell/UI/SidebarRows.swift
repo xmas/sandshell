@@ -503,7 +503,7 @@ final class SessionCellView: NSTableCellView {
     private weak var owner: SidebarListController?
     private let badge = AgentBadgeView(side: SidebarMetrics.badgeSide, fontSize: 9, radius: 6)
     /// Over the badge: picks its color and icon; a pencil while the pointer's there.
-    private let lookButton = NSButton()
+    private let lookButton = BadgeButton()
     private let forkGlyph = NSImageView()
     private let nameLabel = NSTextField.sidebarLabel(.role(.body))
     /// Behind the name while it's renamed: a soft field in the sidebar's own
@@ -966,6 +966,7 @@ final class SessionCellView: NSTableCellView {
     var debugBadgeMinX: CGFloat { badge.frame.minX }
     var debugBadge: AgentBadgeView { badge }
     var debugLookButton: NSButton { lookButton }
+    func debugShowPencil() { showsPencil = true }
     var debugBadgeAlpha: CGFloat { badge.alphaValue }
     /// Every label showing, for the no-wrap checks.
     var debugLabels: [NSTextField] {
@@ -1656,4 +1657,11 @@ extension SidebarSearchField: NSTextFieldDelegate {
         default: return false
         }
     }
+}
+
+/// A button exactly as big as it's laid out: a borderless one with an image is
+/// 2 pt taller each way, so its shade stuck out of the badge.
+private final class BadgeButton: NSButton {
+    override func alignmentRect(forFrame frame: NSRect) -> NSRect { frame }
+    override func frame(forAlignmentRect alignmentRect: NSRect) -> NSRect { alignmentRect }
 }

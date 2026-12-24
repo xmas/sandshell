@@ -102,23 +102,8 @@ struct SessionLookView: View {
                     .help("Back to the icon and color it came with")
                     .accessibilityIdentifier("session-look-reset")
             }
-            HStack(spacing: 8) {
-                ForEach(DesignColor.allCases, id: \.self) { choice in
-                    Button { tint = choice; onChange(tint, icon) } label: {
-                        Circle().fill(Color(nsColor: choice.color))
-                            .frame(width: 22, height: 22)
-                            .overlay {
-                                if tint == choice {
-                                    Image(systemName: "checkmark").font(.mark(11, weight: .bold)).foregroundStyle(.white)
-                                }
-                            }
-                            .contentShape(.circle)
-                    }
-                    .buttonStyle(.plain)
-                    .help(choice.title)
-                    .accessibilityLabel(choice.title)
-                    .accessibilityAddTraits(tint == choice ? .isSelected : [])
-                }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(DesignColor.rows, id: \.self) { row in HStack(spacing: 8) { ForEach(row, id: \.self, content: swatch) } }
             }
             TextField("Search symbols", text: $query)
                 .textFieldStyle(.roundedBorder)
@@ -144,6 +129,23 @@ struct SessionLookView: View {
         .padding(14)
         .frame(width: 316)
         .accessibilityIdentifier("session-look")
+    }
+
+    private func swatch(_ choice: DesignColor) -> some View {
+        Button { tint = choice; onChange(tint, icon) } label: {
+            Circle().fill(Color(nsColor: choice.color))
+                .frame(width: 22, height: 22)
+                .overlay {
+                    if tint == choice {
+                        Image(systemName: "checkmark").font(.mark(11, weight: .bold)).foregroundStyle(.white)
+                    }
+                }
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help(choice.title)
+        .accessibilityLabel(choice.title)
+        .accessibilityAddTraits(tint == choice ? .isSelected : [])
     }
 
     private func pick(_ choice: SessionIcon?) {

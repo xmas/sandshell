@@ -96,7 +96,8 @@ struct ReleasedMenuKeysTests {
         MainMenu.install(appName: "Sandshell")
         let menu = try #require(NSApp.mainMenu)
         func walk(_ menu: NSMenu) -> [Shortcut] {
-            menu.items.flatMap { item in (Shortcut(item).map { [$0] } ?? []) + (item.submenu.map(walk) ?? []) }
+            menu.delegate?.menuNeedsUpdate?(menu)   // filled as they open, or as AppKit looks for a key
+            return menu.items.flatMap { item in (Shortcut(item).map { [$0] } ?? []) + (item.submenu.map(walk) ?? []) }
         }
         return walk(menu)
     }
@@ -115,10 +116,19 @@ struct ReleasedMenuKeysTests {
         #expect(leftToGhostty.subtracting(bound) == [], "no longer Ghostty's: release them, or say why not")
     }
 
+    @Test("The View menu is short: what's listed is under Files, Canvas and Arrange")
+    func theViewMenusLines() throws {
+        MainMenu.install(appName: "Sandshell")
+        let view = try #require(NSApp.mainMenu?.items.compactMap(\.submenu).first { $0.title == "View" })
+        let lines = view.items.filter { !$0.isHidden && !$0.isAlternate && !$0.isSeparatorItem }.map(\.title)
+        #expect(lines == ["Make Text Bigger", "Make Text Smaller", "Actual Size", "Hide Sidebar", "Files", "Canvas",
+                          "Just the Chat", "Even Sizes", "Arrange", "Enter Full Screen"])
+    }
+
     @Test("Shortcuts Ghostty binds by default reach the menu in Sandshell's terminals", arguments: [
         Shortcut("f", [.command, .control]),   // View ▸ Enter Full Screen
         Shortcut("t", [.command, .shift]),     // File ▸ Reopen Closed Session
-        Shortcut("i", [.command, .option]),    // View ▸ Show Session Details
+        Shortcut("i", [.command, .option]),    // Session ▸ Show Session Details
         Shortcut("w", [.command, .shift]),     // File ▸ Close Window
         Shortcut("z", [.command]),             // Edit ▸ Undo
         Shortcut("z", [.command, .shift]),     // Edit ▸ Redo

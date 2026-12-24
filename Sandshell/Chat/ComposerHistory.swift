@@ -226,7 +226,7 @@ enum WorkingOn {
     /// Posted (object nil) when it changes: every chat shows or drops its note.
     static let didChange = Notification.Name("WorkingOnDidChange")
 
-    /// What you picked, on the Welcome, in Settings ▸ General or the View menu;
+    /// What you picked, on the Welcome, or in Settings ▸ General;
     /// nil until you have.
     @MainActor static var chosen: Bool? { ComposerDrafts.defaults.object(forKey: defaultsKey) as? Bool }
 
@@ -571,21 +571,6 @@ final class WorkingOnNote {
     func debugShow(_ note: WorkingOn.Note) { change { $0 = note } }
     func debugTake(_ reply: String) { take(reply) }
     #endif
-}
-
-/// View ▸ What You’re Working On: the menu item's target (checked while it's on).
-@MainActor
-final class WorkingOnMenu: NSObject, NSMenuItemValidation {
-    static let shared = WorkingOnMenu()
-
-    func item() -> NSMenuItem { NSMenuItem("What You’re Working On", action: #selector(toggle(_:)), target: self) }
-
-    @objc func toggle(_ sender: Any?) { WorkingOn.isOn.toggle() }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.state = WorkingOn.isOn ? .on : .off
-        return true
-    }
 }
 
 /// What a chat was on, from the clock under the window's own chat bar while its

@@ -864,8 +864,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // test it explicitly (⌘[ / ⌘] without ⌥ switch sessions below).
                     case "∑": app.closePane(nil); return true
                     case "w" where opt: app.closePane(nil); return true
-                    case let c where opt && ["[", "{", "“", "”"].contains(c): app.focusPreviousPane(nil); return true
-                    case let c where opt && ["]", "}", "‘", "’"].contains(c): app.focusNextPane(nil); return true
+                    case "[" where ctrl: app.focusPreviousPane(nil); return true
+                    case "]" where ctrl: app.focusNextPane(nil); return true
+                    // (⌥⌘[ and ⌥⌘]: the pages of the canvas showing, as in the menu.)
+                    case let c where opt && ["[", "{", "“", "”"].contains(c): app.showPreviousCanvasPage(nil); return true
+                    case let c where opt && ["]", "}", "‘", "’"].contains(c): app.showNextCanvasPage(nil); return true
+                    case "0" where ctrl: app.showJustTheChat(nil); return true
+                    case let c where !opt && !ctrl && !shift && (1...9).contains(Int(c) ?? 0):
+                        app.activeController?.paneTree?.toggle(place: Int(c)! - 1); return true
                     case "=" where ctrl: app.equalizePanes(nil); return true
                     case "∫": app.showBackgroundTasks(nil); return true
                     case "b" where opt: app.showBackgroundTasks(nil); return true
@@ -979,7 +985,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Panes (View menu)
 
-    /// View ▸ Open Canvas: the active window's canvases, listed as the menu opens.
+    /// View ▸ Canvas ▸ Open Canvas: the active window's canvases, listed as the menu opens.
     @MainActor static let boardsMenu = BoardsMenu()
 
     /// View ▸ Next / Previous Artboard, Go to Artboard: the canvas in focus,
@@ -1022,13 +1028,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let title = (try? CanvasBoard.load(folder: folder).get().title) ?? folder.lastPathComponent
                 menu.addItem(NSMenuItem(title) { [weak window] in window?.paneTree?.presentBoard(folder) })
                 // ⌥: the board in a full-screen window of its own.
-                let own = NSMenuItem("\(title) in Full Screen Window") { BoardWindowController.show(folder) }
+                let own = NSMenuItem("\(title) in Full Screen Window") { AppWindowController.show(CanvasApp(folder)) }
                 own.isAlternate = true
                 own.keyEquivalentModifierMask = [.option]
                 menu.addItem(own)
             }
         }
     }
+
+    /// View ▸ Arrange: what's on the desk, how it's laid out, and moving around it.
+    @MainActor static let arrangeMenu = ArrangeMenu()
+
+    @MainActor final class ArrangeMenu: NSObject, NSMenuDelegate {
+        /// (Also as its keys are looked for: ⌘1… are the ones in front now.)
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            let tree = (NSApp.delegate as? AppDelegate)?.activeController?.paneTree
+            menu.removeAllItems()
+            menu.autoenablesItems = true
+            menu.items = [NSMenuItem.sectionHeader(title: "On the Desk")]
+            let places = tree?.places ?? []
+            for (n, place) in places.prefix(9).enumerated() {
+                let item = NSMenuItem(place.name, action: #selector(AppDelegate.toggleOnDesk(_:)), symbol: place.symbol, key: "\(n + 1)")
+                item.tag = n
+                item.state = place.isUp ? .on : .off
+                menu.addItem(item.showingImage())
+            }
+            if places.isEmpty { menu.addItem(NSMenuItem(title: "No Chat Showing", action: nil, keyEquivalent: "")) }
+            if let tree, let chat = tree.currentChat {
+                let layouts = tree.layoutMenuItems(ofSession: chat)
+                if !layouts.isEmpty { menu.items += [.separator()] + layouts }
+            }
+            menu.items += [
+                .separator(),
+                NSMenuItem("Second Chat Beside", action: #selector(AppDelegate.splitRight(_:)), key: "d"),
+                NSMenuItem("Second Chat Below", action: #selector(AppDelegate.splitDown(_:)), key: "d", modifiers: [.command, .shift]),
+                .separator(),
+                NSMenuItem("Next on the Desk", action: #selector(AppDelegate.focusNextPane(_:)), key: "]", modifiers: [.command, .control]),
+                NSMenuItem("Previous on the Desk", action: #selector(AppDelegate.focusPreviousPane(_:)), key: "[", modifiers: [.command, .control]),
+                NSMenuItem("Open in Full Screen Window", action: #selector(AppDelegate.openAppInWindow(_:))),
+                NSMenuItem("Take Off the Desk", action: #selector(AppDelegate.closePane(_:)), key: "w", modifiers: [.command, .option]),
+            ]
+        }
+    }
+
+    /// ⌘1 the chat, ⌘2… its apps: on the desk, or off it.
+    @MainActor @objc func toggleOnDesk(_ sender: Any?) {
+        guard let item = sender as? NSMenuItem else { return }
+        activeController?.paneTree?.toggle(place: item.tag)
+    }
+    /// ⌃⌘0 — the chat with nothing beside it; again: what was there.
+    @MainActor @objc func showJustTheChat(_ sender: Any?) { activeController?.toggleJustTheChat() }
+    @MainActor @objc func openAppInWindow(_ sender: Any?) { activeController?.paneTree?.focused?.app?.openInWindow() }
 
     @MainActor @objc func splitRight(_ sender: Any?) { activeController?.splitRight() }
     @MainActor @objc func splitDown(_ sender: Any?) { activeController?.splitDown() }
@@ -1320,6 +1370,13 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(toggleDiffColumn(_:)):
             item.title = controller?.isDiffColumnShown == true ? "Hide Diff Column" : "Show Diff Column"
             return controller != nil
+        case #selector(showJustTheChat(_:)):
+            item.state = controller?.isJustTheChat == true ? .on : .off
+            return controller?.canToggleJustTheChat == true
+        case #selector(openAppInWindow(_:)):
+            return controller?.paneTree?.focused?.app != nil
+        case #selector(toggleOnDesk(_:)):
+            return controller?.paneTree?.currentChat != nil
         case #selector(toggleSessionDetails(_:)):
             item.title = SessionDetails.isShown ? "Hide Session Details" : "Show Session Details"
             return true

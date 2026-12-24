@@ -42,6 +42,7 @@ def call(tool, arguments=None):
         with open(log + ".tested", "a") as f: f.write(" ".join(t["testIdentifier"] for t in (arguments or {}).get("tests", [])) + "\n")
         if os.environ.get("EDITS"):
             with open(x.ROOT / os.environ["EDITS"], "a") as f: f.write("// edited\n")
+        if len((arguments or {}).get("tests", [])) > int(os.environ.get("HOLDS", "99")): return ""
         if os.environ.get("FAILS"): return json.dumps({"summary": "1 test", "counts": {"passed": 0, "failed": 1}})
     if tool == "RunSomeTests": return json.dumps({"summary": "1 test", "counts": {"passed": 1, "failed": 0}})
     return ""
@@ -221,6 +222,17 @@ class TestingWhatChanged(WithFakeXcode):
         self.write("Sandshell/New.swift", "struct New {}\n")
         self.write("tests/SandshellTests/NewTests.swift", "struct NewTests {\n    @Test func a() { New() }\n}\n")
         self.assertEqual(self.x("test", "--changed")[2], ["BoatTests", "NewTests"])
+
+    def test_a_batch_that_outgrows_xcodes_minute_is_run_in_parts(self):
+        code, output, _ = self.x("test", HOLDS="3")
+        self.assertEqual(code, 0, output)
+        runs = [line.split() for line in (self.dir / "log.tested").read_text().splitlines()]
+        answered = [suite for run in runs if len(run) <= 3 for suite in run]
+        self.assertEqual(sorted(answered), ["ATests", "BTests", "BoatTests", "CTests", "DTests", "LinkTests", "PageTests", "WhaleTests"], "each once")
+        self.assertIn("4 tests in 4 batches", output)
+        code, output, _ = self.x("test", HOLDS="0")
+        self.assertNotEqual(code, 0, "a suite with no answer at all is no pass")
+        self.assertIn("No result for", output)
 
     def test_a_deleted_file_is_for_the_suites_that_named_it(self):
         self.x("test")

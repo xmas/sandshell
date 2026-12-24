@@ -49,6 +49,82 @@ struct BrowserPageTests {
         await #expect(throws: BrowserPage.Problem.self, "a menu would open on the user's screen") { try await page.click(.name("Size"), .single, by: "Claude") }
     }
 
+    // MARK: How big it's drawn
+
+    /// In a pane: a window that isn't the one off screen.
+    private func shown(_ html: String, width: CGFloat) async throws -> (page: BrowserPage, window: NSWindow) {
+        let page = try await page(html)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: width, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        page.web.frame = NSRect(x: 0, y: 0, width: width, height: 600)
+        page.web.autoresizingMask = []
+        window.contentView?.addSubview(page.web)
+        return (page, window)
+    }
+    private func until(_ test: () async throws -> Bool) async rethrows -> Bool {
+        for _ in 0..<60 {
+            if try await test() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return try await test()
+    }
+    private static let mockup = "<body style='margin:0;width:1280px;height:800px;overflow:hidden'><button style='position:absolute;left:1180px;top:20px'>Far</button></body>"
+
+    @Test func aFixedPageFitsItsPaneAndFollowsIt() async throws {
+        let (page, window) = try await shown(Self.mockup, width: 640)
+        defer { page.close(); window.close() }
+        #expect(await until { abs(page.web.pageZoom - 0.5) < 0.001 }, "zoomed to \(page.web.pageZoom)")
+        page.web.setFrameSize(NSSize(width: 960, height: 600))
+        #expect(abs(page.web.pageZoom - 0.75) < 0.001, "the pane got wider")
+        page.web.setFrameSize(NSSize(width: 1500, height: 600))
+        #expect(page.web.pageZoom == 1, "never larger than it is")
+        page.web.setFrameSize(NSSize(width: 640, height: 600))
+        #expect(try await page.click(.name("Far"), .single, by: "Claude") == #"Clicked button "Far"."#, "an agent's clicks land on it, small as it is")
+    }
+
+    @Test(arguments: ["", "<!doctype html>"])
+    func atItsActualSizeAFixedPageScrollsSideways(_ doctype: String) async throws {
+        let (page, window) = try await shown(doctype + Self.mockup, width: 640)
+        defer { page.close(); window.close() }
+        #expect(await until { page.web.pageZoom < 1 })
+        page.zoom(.actual)
+        #expect(page.web.pageZoom == 1)
+        #expect(try await page.eval("getComputedStyle(document.documentElement).overflowX") == "auto", "it shut its own scrolling off")
+        _ = try await page.scroll(.by(dx: 400, dy: 0))
+        #expect(try await page.eval("scrollX") == "400")
+        // And as a trackpad or a wheel does.
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 150, wheel3: 0))
+        page.web.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+        #expect(try await until { try await page.eval("scrollX") == "250" }, "the wheel moves it back")
+        page.zoom(.fit)
+        #expect(await until { abs(page.web.pageZoom - 0.5) < 0.001 })
+        page.zoom(.bigger)
+        #expect(page.web.pageZoom == 0.67)
+    }
+
+    /// An ordinary site keeps its size: it follows the pane, scrolls, or hides
+    /// something hung over its edge on purpose.
+    @Test(arguments: [
+        "<body style='margin:0'><p>Text</p></body>",
+        "<body style='margin:0'><div style='width:1400px;height:40px'>Wide table</div></body>",
+        "<body style='margin:0;overflow-x:hidden'><div style='width:1400px;height:40px'>Carousel</div></body>",
+    ])
+    func anOrdinaryPageIsntShrunk(_ html: String) async throws {
+        let (page, window) = try await shown(html, width: 640)
+        defer { page.close(); window.close() }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(page.web.pageZoom == 1)
+        #expect(try await page.eval("document.documentElement.style.overflow || 'untouched'") == "untouched")
+    }
+
+    @Test func offScreenAPageIsItsActualSize() async throws {
+        let page = try await page(Self.mockup)
+        defer { page.close() }
+        _ = try page.resize(390, 844)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(page.web.pageZoom == 1, "an agent asked to see it at that size")
+    }
+
     @Test func leavesSecretsToTheUser() async throws {
         let page = try await page("<input type=password aria-label=Password autofocus><script>document.querySelector('input').focus()</script>")
         defer { page.close() }

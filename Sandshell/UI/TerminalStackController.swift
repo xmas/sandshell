@@ -628,7 +628,7 @@ final class TerminalStackController: NSViewController {
     }
 
     /// What its title bar calls it, in the layouts' menus.
-    var cardName: String { titleStrip.name ?? (shownBrowser != nil ? "Browser" : "Canvas") }
+    var cardName: String { titleStrip.name ?? app?.kind ?? "Chat" }
     /// Where this app is on the desk, for its title bar's map (nil: no map).
     var deskPosition: CGRect? {
         get { titleStrip.deskPosition }
@@ -648,13 +648,8 @@ final class TerminalStackController: NSViewController {
     }
 
     func updateUser() {
-        guard let owner = boardOwner, let canvas = shownCanvas(in: controller) else { return user = nil }
-        let used = if let browser = canvas.browser {
-            controller.browsers[owner]?.first { $0.id == browser }?.isWorking == true
-        } else {
-            controller.drawingCanvases.contains { $0.matches(canvas) }
-        }
-        user = used ? controller.session(id: owner)?.agent.displayName ?? "An agent" : nil
+        guard let app, let owner = app.owner, app.isInUse else { return user = nil }
+        user = controller.session(id: owner)?.agent.displayName ?? "An agent"
     }
 
     private func applyEdge(animated: Bool) {
@@ -666,11 +661,8 @@ final class TerminalStackController: NSViewController {
     func updateDesign() {
         guard isViewLoaded else { return }
         var shown: PaneStripView.Shown?
-        if let board = shownBoard {
-            let id = boardOwner ?? controller.designSession(forBoard: board)
-            shown = .canvas(tint: id.flatMap(controller.session(id:))?.designTint?.color)
-        } else if shownBrowser != nil {
-            shown = .browser
+        if let app {
+            shown = .app(kind: app.kind, symbol: app.symbol, tint: app.tint)
         } else if let id = shownSession, let session = controller.session(id: id) {
             shown = .session(session.agent, tint: session.badgeTint?.color, icon: session.icon)
             chats[id]?.setArtboardStrip(color: session.designTint?.color,
@@ -762,111 +754,60 @@ final class TerminalStackController: NSViewController {
     /// Show `id` in this pane (nil = empty).
     func show(_ id: UUID?) {
         shownSession = id
-        clearBoard()
-        emptyCanvasIfPutAway()
+        putAppAway()
         refresh()
     }
 
-    // MARK: Canvas
+    // MARK: Apps
 
-    /// The Canvas board this pane shows instead of a session (its folder).
-    private(set) var shownBoard: URL?
-    /// The chat it's shown beside (nil: opened on its own).
-    private(set) var boardOwner: UUID?
-    /// The board's page it shows (nil: not known yet, or an empty board).
-    private(set) var shownPage: String?
-    /// The canvas went to another page itself; which one it was.
-    var onCanvasPage: ((CanvasRef) -> Void)?
+    /// The app this pane shows instead of a session.
+    private(set) var app: DeskApp?
+    /// Its app is being dragged by its title bar.
+    var onAppDrag: ((PaneStripView.AppDrag) -> Void)?
+    /// The app went to another part of itself (a canvas, its page); what it was.
+    var onAppMoved: ((CanvasRef) -> Void)?
 
-    /// The canvas this pane shows, as its chat keeps it.
-    func shownCanvas(in controller: WorkspaceController) -> CanvasRef? {
-        if let shownBrowser { return CanvasRef(browser: shownBrowser) }
-        return shownBoard.map { CanvasRef(board: controller.relativeBoard($0), page: shownPage) }
-    }
+    /// The chat its app is beside (nil: no app, or one opened on its own).
+    var boardOwner: UUID? { app?.owner }
+    /// The Canvas board it shows, and its page.
+    var shownBoard: URL? { (app as? CanvasApp)?.folder }
+    var shownPage: String? { (app as? CanvasApp)?.page }
+    /// The browser it shows.
+    var shownBrowser: UUID? { (app as? BrowserApp)?.browser }
 
-    private func clearBoard() {
-        shownBoard = nil
-        boardOwner = nil
-        shownPage = nil
-        shownBrowser = nil
-        browserView?.removeFromSuperview()   // its page goes on, off screen
-        browserView = nil
-    }
-
-    // MARK: Browser
-
-    /// The chat's browser this pane shows (`boardOwner` is the chat).
-    private(set) var shownBrowser: UUID?
-    private var browserView: NSView?
-
-    /// Show one of `owner`'s browsers in this pane (it replaces the session shown).
-    func showBrowser(_ id: UUID, for owner: UUID) {
-        clearBoard()
-        shownBrowser = id
-        boardOwner = owner
+    /// Show an app in this pane (it replaces the session shown). The one it
+    /// has goes where the new one is.
+    func show(_ new: DeskApp) {
         shownSession = nil
-        emptyCanvasIfPutAway()
-        refresh()
-    }
-
-    private var browserTitle: String {
-        guard let boardOwner, let shownBrowser else { return "Browser" }
-        return controller.appName(CanvasRef(browser: shownBrowser), of: boardOwner) ?? "Browser"
-    }
-
-    private func showBrowserPage(_ id: UUID) {
-        let view = browserView ?? {
-            let made = NSHostingView(rootView: BrowserPane(hub: .hub(for: controller.rootURL), id: id))
-            made.sizingOptions = []
-            addTerminalView(made)
-            browserView = made
-            return made
-        }()
-        showBesideChat(view, folder: controller.rootURL, title: browserTitle, kind: "Browser")
-    }
-    private lazy var canvas: CanvasView = {
-        let view = CanvasView()
-        addTerminalView(view)
-        // Its artboards came or went: the strip counts them, and names the board.
-        view.onLoad = { [weak self, weak view] in
-            guard let self, self.shownBoard != nil else { return }
-            self.updateStripName()
-            self.updateDesign()
-            guard let page = view?.pageID, page != self.shownPage, let old = self.shownCanvas(in: self.controller) else { return }
-            self.shownPage = page
-            self.onCanvasPage?(old)
+        if let app, app.id == new.id, app.owner == new.owner { app.go(to: new.ref) } else {
+            putAppAway()
+            app = new
+            new.onChange = { [weak self, weak new] in
+                guard let self, self.app === new else { return }
+                self.updateStripName()
+                self.updateDesign()
+            }
+            new.onMoved = { [weak self] old in self?.onAppMoved?(old) }
         }
-        madeCanvas = view
-        return view
-    }()
-    /// The canvas, once there is one (reading `canvas` would make it).
-    private var madeCanvas: CanvasView?
-
-    /// A board put away leaves nothing running: hidden, the canvas kept its
-    /// folder watcher and a web view per artboard, reloading as the agent drew.
-    private func emptyCanvasIfPutAway() {
-        if shownBoard == nil { madeCanvas?.show(nil) }
-    }
-
-    /// Show a board's folder in this pane (it replaces the session shown), on
-    /// `page`, beside the chat `owner`.
-    func showBoard(_ folder: URL?, page: String? = nil, for owner: UUID? = nil) {
-        clearBoard()
-        shownBoard = folder
-        boardOwner = folder == nil ? nil : owner
-        shownPage = page
-        if folder != nil { shownSession = nil }
-        emptyCanvasIfPutAway()
         refresh()
     }
 
-    private func showCanvas(_ folder: URL) {
-        canvas.show(folder, page: shownPage, standalone: boardOwner == nil)
-        showBesideChat(canvas, folder: folder, title: canvas.board?.title ?? folder.lastPathComponent,
-                       kind: "Canvas · \(folder.path(percentEncoded: false).tildeAbbreviated)")
+    private func putAppAway() {
+        let old = app
+        app = nil
+        old?.onChange = nil
+        old?.onMoved = nil
+        old?.putAway()
     }
 
-    /// A canvas or a browser fills the pane: nothing of a session's shows.
+    private func showApp(_ app: DeskApp) {
+        if app.view.superview !== host { addTerminalView(app.view) }
+        app.appear()
+        showBesideChat(app.view, folder: app.folder, title: app.name,
+                       kind: app.represented.map { "\(app.kind) · \($0.path(percentEncoded: false).tildeAbbreviated)" } ?? app.kind)
+    }
+
+    /// An app fills the pane: nothing of a session's shows.
     private func showBesideChat(_ view: NSView, folder: URL, title: String, kind: String) {
         hideHostContents(except: view)
         view.isHidden = false
@@ -888,12 +829,11 @@ final class TerminalStackController: NSViewController {
 
     /// Bring one of the shown board's artboards into view.
     func revealArtboard(_ id: String) {
-        guard shownBoard != nil else { return }
-        canvas.reveal(id)
+        (app as? CanvasApp)?.canvas.reveal(id)
     }
 
     #if DEBUG
-    var debugCanvas: CanvasView? { shownBoard == nil ? nil : canvas }
+    var debugCanvas: CanvasView? { (app as? CanvasApp)?.canvas }
     #endif
 
     /// Whether this pane shows a live chat.
@@ -908,8 +848,7 @@ final class TerminalStackController: NSViewController {
 
     /// Re-send this pane's identity/status to the window (it became focused).
     func reemitChrome() {
-        if let board = shownBoard { return showCanvas(board) }
-        if let browser = shownBrowser { return showBrowserPage(browser) }
+        if let app { return showApp(app) }
         if let id = activeSessionID, id == shownSession, let session = controller.session(id: id) {
             configureHeader(session)
             updateHeaderStatus(id)
@@ -921,21 +860,14 @@ final class TerminalStackController: NSViewController {
 
     /// The strip names what the pane shows: it's the title bar (there's no other).
     private func updateStripName() {
-        // Where the session runs (a board, or nothing, runs nowhere).
-        let shown = shownBoard == nil ? activeSessionID.flatMap(controller.session(id:)) : nil
+        // Where the session runs (an app, or nothing, runs nowhere).
+        let shown = app == nil ? activeSessionID.flatMap(controller.session(id:)) : nil
         titleStrip.runner = shown.map { controller.place(of: $0).runner }
         titleStrip.moveItems = { [weak self] in
-            guard let self, self.shownBoard == nil, let id = self.activeSessionID else { return [] }
+            guard let self, self.app == nil, let id = self.activeSessionID else { return [] }
             return (self.view.window?.windowController as? MainWindowController)?.moveItems(for: id) ?? []
         }
-        if let board = shownBoard {
-            // Beside its chat, by its page; on its own, by its board.
-            guard let boardOwner else { return titleStrip.setName(canvas.board?.title ?? board.lastPathComponent) }
-            let listed = madeCanvas?.showsAllPages == true ? nil
-                : shownCanvas(in: controller).flatMap { controller.appName($0, of: boardOwner) }
-            return titleStrip.setName(listed ?? madeCanvas?.stripLabel ?? "Canvas")
-        }
-        if shownBrowser != nil { return titleStrip.setName(browserTitle) }
+        if let app { return titleStrip.setName(app.name) }
         guard let id = activeSessionID, let session = controller.session(id: id) else {
             return titleStrip.setName(nil)
         }
@@ -1114,9 +1046,13 @@ final class TerminalStackController: NSViewController {
         titleStrip.onToggleApps = { [weak self] in
             if let id = self?.activeSessionID { self?.onToggleApps?(id) }
         }
-        titleStrip.onBoardWindow = { [weak self] in
-            if let board = self?.shownBoard { BoardWindowController.show(board, page: self?.shownPage) }
+        titleStrip.onOpenInWindow = { [weak self] in self?.app?.openInWindow() }
+        titleStrip.dragged = { [weak self] in
+            guard let app = self?.app, let owner = app.owner else { return nil }
+            return .app(app.ref, of: owner)
         }
+        titleStrip.onAppDrag = { [weak self] in self?.onAppDrag?($0) }
+        titleStrip.appItems = { [weak self] in self?.app?.menuItems ?? [] }
         titleStrip.onStopSession = { [weak self] in self?.stopClicked() }
         titleStrip.onRestartSession = { [weak self] in self?.headerRestartClicked() }
         titleStrip.onRemote = { [weak self] anchor in self?.showRemoteControl(below: anchor) }
@@ -1290,12 +1226,6 @@ final class TerminalStackController: NSViewController {
             guard let self else { return }
             for chat in self.chats.values { chat.applySendColor(sidebarHex: profile.sidebarHex, dark: self.theme.isDark) }
         }.store(in: &cancellables)
-        // Its page went somewhere, or is called something new.
-        controller.$browsers.dropFirst().sink { [weak self] _ in
-            guard let self, self.shownBrowser != nil else { return }
-            self.updateStripName()
-            self.updateDesign()
-        }.store(in: &cancellables)
         // Kit startup findings arrive asynchronously after the container is up.
         // (`@Committed` publishes after the store, so reading the controller here
         // sees the new findings.)
@@ -1354,9 +1284,7 @@ final class TerminalStackController: NSViewController {
     /// Single source of truth for what the detail pane shows.
     func refresh() {
         defer { updateDesign() }
-        titleStrip.showsBoardWindowButton = shownBoard != nil
-        if let board = shownBoard { return showCanvas(board) }
-        if let browser = shownBrowser { return showBrowserPage(browser) }
+        if let app { return showApp(app) }
         // Another sandbox building doesn't hide a session that's already up —
         // its own being rebuilt does (what's on screen is about to go). One on
         // this Mac has nothing to do with any.
@@ -2661,8 +2589,8 @@ private final class AppearanceReactiveView: NSView {
     private var paneTree: PaneDropContainer? {
         sequence(first: superview, next: { $0?.superview }).lazy.compactMap { $0 as? PaneDropContainer }.first
     }
-    private static func isSession(_ sender: NSDraggingInfo?) -> Bool {
-        sender?.draggingPasteboard.types?.contains(.sandshellSession) == true
+    private static func isDeskItem(_ sender: NSDraggingInfo?) -> Bool {
+        sender?.draggingPasteboard.availableType(from: NSPasteboard.PasteboardType.deskItems) != nil
     }
 
     /// Files this pane can't take (it shows a canvas, or nothing yet): the
@@ -2670,12 +2598,12 @@ private final class AppearanceReactiveView: NSView {
     private var windowDrop: TrafficLightInsetWindow? { window as? TrafficLightInsetWindow }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if Self.isSession(sender), let tree = paneTree { return tree.draggingEntered(sender) }
+        if Self.isDeskItem(sender), let tree = paneTree { return tree.draggingEntered(sender) }
         return pasteboardDragMoved(sender)
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        if Self.isSession(sender), let tree = paneTree { return tree.draggingUpdated(sender) }
+        if Self.isDeskItem(sender), let tree = paneTree { return tree.draggingUpdated(sender) }
         return pasteboardDragMoved(sender)
     }
 
@@ -2688,19 +2616,19 @@ private final class AppearanceReactiveView: NSView {
     }
 
     override func draggingExited(_ sender: NSDraggingInfo?) {
-        if Self.isSession(sender), let tree = paneTree { return tree.draggingExited(sender) }
+        if Self.isDeskItem(sender), let tree = paneTree { return tree.draggingExited(sender) }
         onPasteboardDragEnd?()
         windowDrop?.draggingExited(sender)
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        if Self.isSession(sender), let tree = paneTree { return tree.performDragOperation(sender) }
+        if Self.isDeskItem(sender), let tree = paneTree { return tree.performDragOperation(sender) }
         if onPasteboardDrop?(sender.draggingPasteboard) == true { return true }
         return windowDrop?.performDragOperation(sender) ?? false
     }
 
     override func concludeDragOperation(_ sender: NSDraggingInfo?) {
-        if Self.isSession(sender), let tree = paneTree { return tree.concludeDragOperation(sender) }
+        if Self.isDeskItem(sender), let tree = paneTree { return tree.concludeDragOperation(sender) }
         onPasteboardDragEnd?()
         windowDrop?.concludeDragOperation(sender)
     }

@@ -648,7 +648,7 @@ final class ChatSessionView: NSView {
     static let inspectorMinPaneWidth: CGFloat = 640
 
     /// The session inspector to show beside the conversation (built once);
-    /// shown while Session Details is on (View ▸ Show Session Details).
+    /// shown while Session Details is on (Session ▸ Show Session Details).
     func setInspector(_ view: NSView) {
         inspector?.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false

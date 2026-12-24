@@ -1290,6 +1290,12 @@ struct DesignSessionStateTests {
                 "past one each: the fewest again, in the list's order")
     }
 
+    @Test func theColorsAreTwoFullRowsAllDifferent() {
+        #expect(DesignColor.rows.map(\.count) == [9, 9] && DesignColor.rows.flatMap(\.self) == DesignColor.allCases)
+        #expect(Set(DesignColor.allCases.map(\.hex)).count == 18)
+        #expect(DesignColor.automatic.allSatisfy(DesignColor.rows[0].contains), "a deeper one is only ever picked")
+    }
+
     @Test func aBoardFromBeforeColorsKeepsTheSameOne() {
         var session = Session(folderID: UUID(), agent: .claude, name: "", order: 0, workdir: "")
         #expect(session.designTint == nil, "no board: not a design")

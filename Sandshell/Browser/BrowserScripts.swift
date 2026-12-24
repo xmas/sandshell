@@ -362,6 +362,24 @@ enum BrowserScripts {
     return "true";
     """#
 
+    /// The width a page needs, where that's more than its view's and it says so:
+    /// its own box is wider (a fixed width) and it won't scroll sideways, or,
+    /// for `whole`, whatever is on it reaches further. Else 0. One that won't
+    /// scroll may from now on: at its actual size the rest is out of reach.
+    static let neededWidth = #"""
+    const root = document.documentElement, body = document.body;
+    if (!root || !body) return "0";
+    const shut = e => /hidden|clip/.test(getComputedStyle(e).overflowX) || /hidden|clip/.test(getComputedStyle(e).overflowY);
+    const own = Math.max(root.getBoundingClientRect().width, body.getBoundingClientRect().width), room = innerWidth + 1;
+    // (`visible` on the root: the body's setting is the page's.)
+    const rules = getComputedStyle(root).overflowX === "visible" ? body : root;
+    const cut = own > room && /hidden|clip/.test(getComputedStyle(rules).overflowX);
+    const short = location.protocol === "file:" && body.getBoundingClientRect().height > innerHeight + 1 && shut(rules);
+    if (cut || short) root.style.setProperty("overflow", "auto", "important");
+    const all = whole ? Math.max(own, root.scrollWidth) : 0;
+    return JSON.stringify(whole ? (all > room ? Math.ceil(all) : 0) : (cut ? Math.ceil(own) : 0));
+    """#
+
     /// Scrolls the page, or the part of it under the middle of the view.
     static let scroll = #"""
     const page = document.scrollingElement || document.documentElement;
@@ -369,10 +387,12 @@ enum BrowserScripts {
     let box = page;
     if (page.scrollHeight <= innerHeight + 4)
       for (let e = document.elementFromPoint(innerWidth / 2, innerHeight / 2); e && e !== document.body; e = e.parentElement) if (can(e)) { box = e; break; }
-    const top = to === "top" ? -box.scrollTop : to === "bottom" ? box.scrollHeight : dy + pages * box.clientHeight;
-    box.scrollBy({ left: dx, top, behavior: "instant" });
+    // The page itself scrolls by its window: a page with no doctype ignores it on its root.
+    const whole = box === page, high = whole ? innerHeight : box.clientHeight, at = () => whole ? scrollY : box.scrollTop;
+    const top = to === "top" ? -at() : to === "bottom" ? box.scrollHeight : dy + pages * high;
+    (whole ? window : box).scrollBy({ left: dx, top, behavior: "instant" });
     await new Promise(done => setTimeout(done, 80));
-    const below = Math.max(0, Math.round(box.scrollHeight - box.clientHeight - box.scrollTop));
+    const below = Math.max(0, Math.round(box.scrollHeight - high - at()));
     return JSON.stringify(below > 1 ? "Scrolled. " + below + " points are below." : "Scrolled. This is the end.");
     """#
 

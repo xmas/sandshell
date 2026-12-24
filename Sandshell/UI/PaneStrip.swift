@@ -96,8 +96,15 @@ final class PaneStripView: NSView {
     /// "Continue on This Mac…" and the like: the sections the session could
     /// move to (none: it can't).
     var moveItems: () -> [NSMenuItem] = { [] }
-    /// A board pane's "Open in Full Screen Window".
-    var onBoardWindow: (() -> Void)?
+    /// An app's "Open in Full Screen Window", and the commands only it has.
+    var onOpenInWindow: (() -> Void)?
+    var appItems: () -> [NSMenuItem] = { [] }
+    /// An app's title bar moves it, not the window: what's dragged (nil: a
+    /// session's, or an app no chat has, whose title bar is the window's).
+    enum AppDrag { case began, moved(NSPoint), ended(NSPoint, landed: Bool) }
+    var dragged: () -> DeskItem? = { nil }
+    var onAppDrag: ((AppDrag) -> Void)?
+    private let grip = StripGrip()
     /// The layouts for the chat and its apps: an app's little map, a chat's ⋯ (empty: none).
     var layoutItems: () -> [NSMenuItem] = { [] }
     /// A session's Hide Apps / Show Apps (nil: it has none).
@@ -124,8 +131,8 @@ final class PaneStripView: NSView {
     private let layoutButton = StripIconButton()
     /// A chat's Remote Control, on the bar only while it's on.
     private let remoteButton = StripIconButton()
-    /// A designer pane's own full-screen window: always on its bar.
-    private let boardWindowButton = StripIconButton()
+    /// An app's own full-screen window: always on its bar.
+    private let ownWindowButton = StripIconButton()
     /// The window's: the sidebar's toggle (top-left strip, sidebar hidden)
     /// and Files' (top-right strip).
     private let sidebarButton = StripIconButton()
@@ -199,18 +206,13 @@ final class PaneStripView: NSView {
             needsLayout = true
         }
     }
-    /// Whether the pane shows a board (the designer): its full-screen
-    /// window's button is on the bar, and in ⋯.
-    var showsBoardWindowButton = false {
-        didSet { if showsBoardWindowButton != oldValue { boardWindowButton.isHidden = !showsBoardWindowButton; needsLayout = true } }
-    }
 
     /// What the card shows, for its mark before the name.
     enum Shown: Equatable {
         /// A session (`tint`, `icon`: its own, if it has them).
         case session(AgentKind, tint: NSColor?, icon: SessionIcon? = nil)
-        case canvas(tint: NSColor?)
-        case browser
+        /// An app beside a chat (`DeskApp`), by what it is.
+        case app(kind: String, symbol: String, tint: NSColor?)
         var isApp: Bool { if case .session = self { false } else { true } }
     }
     var shown: Shown? { didSet { if shown != oldValue { restyleMark() } } }
@@ -250,8 +252,8 @@ final class PaneStripView: NSView {
              #selector(moreClicked), "pane-more"),
             (layoutButton, "rectangle.split.2x1", "Layout", #selector(layoutClicked), "pane-layout"),
             (closeButton, "xmark", "Close Pane (⌥⌘W)", #selector(closeClicked), "pane-close"),
-            (boardWindowButton, "arrow.up.left.and.arrow.down.right", "Open in Full Screen Window",
-             #selector(boardWindowClicked), "pane-board-window"),
+            (ownWindowButton, "arrow.up.left.and.arrow.down.right", "Open in Full Screen Window",
+             #selector(ownWindowClicked), "pane-own-window"),
             (sidebarButton, "sidebar.left", "Show Sidebar (⌃⌘S)", #selector(sidebarClicked), "window-show-sidebar"),
             (filesButton, "sidebar.right", "Show or Hide Files (⇧⌥⌘0)", #selector(filesClicked), "window-files"),
         ] {
@@ -261,7 +263,7 @@ final class PaneStripView: NSView {
         }
         closeButton.isHidden = true
         layoutButton.isHidden = true
-        boardWindowButton.isHidden = true
+        ownWindowButton.isHidden = true
         sidebarButton.isHidden = true
         filesButton.isHidden = true
         content.addSubview(remoteButton)
@@ -272,6 +274,14 @@ final class PaneStripView: NSView {
         appGlyph.imageScaling = .scaleProportionallyUpOrDown
         badge.translatesAutoresizingMaskIntoConstraints = true
         for v in [badge, appGlyph, userDot, userLabel] as [NSView] { v.isHidden = true; content.addSubview(v) }
+
+        grip.isHidden = true
+        grip.setAccessibilityElement(false)   // (View ▸ Arrange has the same)
+        grip.toolTip = "Drag it to another place on the desk, or off it"
+        grip.item = { [weak self] in self?.dragged() }
+        grip.picture = { [weak self] in self?.dragPicture() }
+        grip.onDrag = { [weak self] in self?.onAppDrag?($0) }
+        content.addSubview(grip)
 
         restyleRemote()
         // Commits and edits happen behind our back: re-read the branch now and then.
@@ -431,11 +441,11 @@ final class PaneStripView: NSView {
         case .session(let agent, let tint, let icon)?:
             badge.configure(agent, tint: tint, icon: icon)
             badge.isHidden = false
-        case .canvas?: glyph("paintpalette", "Canvas")
-        case .browser?: glyph("globe", "Browser")
+        case .app(let kind, let symbol, _)?: glyph(symbol, kind)
         case nil: break
         }
         let app = shown?.isApp == true
+        ownWindowButton.isHidden = !app
         closeButton.toolTip = app ? "Hide (its row under the chat shows it again)" : "Close Pane (⌥⌘W)"
         closeButton.setAccessibilityLabel(app ? "Hide" : "Close Pane")
         restyleUser(animated: false)
@@ -452,11 +462,11 @@ final class PaneStripView: NSView {
         userLabel.textColor = desk?.workInk ?? colors.stripCrumb
         layer?.fade("backgroundColor", to: (desk?.workBar ?? colors.stripFill).cgColor, animated: animated)
         let ink = desk?.workInk ?? colors.stripCrumb, hover = desk?.ink.withAlphaComponent(0.1) ?? colors.stripHover
-        for b in [moreButton, layoutButton, closeButton, boardWindowButton, sidebarButton] {
+        for b in [moreButton, layoutButton, closeButton, ownWindowButton, sidebarButton] {
             b.contentTintColor = ink
             b.hoverColor = hover
         }
-        appGlyph.contentTintColor = if case .canvas(let tint?)? = shown { tint } else { ink }
+        appGlyph.contentTintColor = if case .app(_, _, let tint?)? = shown { tint } else { ink }
         restyleName()
         restyleFiles()
         needsLayout = true
@@ -514,7 +524,7 @@ final class PaneStripView: NSView {
         // The window's Files toggle, at its far end.
         if !filesButton.isHidden { place(filesButton); x -= 4 }
         if !closeButton.isHidden { place(closeButton) }
-        if !boardWindowButton.isHidden { place(boardWindowButton) }
+        if !ownWindowButton.isHidden { place(ownWindowButton) }
         place(moreButton)
         if !layoutButton.isHidden { place(layoutButton) }
         if !remoteButton.isHidden { place(remoteButton) }
@@ -547,6 +557,10 @@ final class PaneStripView: NSView {
         // The name, then the branch chip while there's room; the chip gives way first.
         let crumbsWidth = max(x - Self.crumbsGap - leading, 0)
         crumbs.frame = NSRect(x: leading, y: 0, width: crumbsWidth, height: height)
+        // Its own view, there or not: whether a click moves the window is asked once per view.
+        grip.isHidden = shown?.isApp != true || dragged() == nil
+        let start = isWindowLeading ? sidebarButtonX + Self.controlSize + 6 : 0
+        grip.frame = NSRect(x: start, y: 0, width: max(x - 4 - start, 0), height: height)
         let showsBranch = hasBranch && condensing.branch && shown?.isApp != true
         branchCrumb.isHidden = !showsBranch
         nameCrumb.isHidden = name == nil
@@ -564,12 +578,12 @@ final class PaneStripView: NSView {
         }
         // Who's using it: its words go before its dot does.
         guard user != nil else { return }
-        let start = leading + cx, room = x - Self.crumbsGap - start
+        let userX = leading + cx, room = x - Self.crumbsGap - userX
         userDot.isHidden = room < 7
-        userDot.frame = NSRect(x: start, y: ((height - 7) / 2).rounded(), width: 7, height: 7)
+        userDot.frame = NSRect(x: userX, y: ((height - 7) / 2).rounded(), width: 7, height: 7)
         let size = userLabel.fittingSize
         userLabel.isHidden = room < 60
-        userLabel.frame = NSRect(x: start + 12, y: ((height - size.height) / 2).rounded(),
+        userLabel.frame = NSRect(x: userX + 12, y: ((height - size.height) / 2).rounded(),
                                  width: min(ceil(size.width), max(room - 12, 0)), height: size.height)
     }
 
@@ -588,6 +602,31 @@ final class PaneStripView: NSView {
         return widths
     }
 
+    /// What follows the pointer: its mark and its name.
+    private func dragPicture() -> NSImage? {
+        let title = NSAttributedString(string: name ?? "", attributes: [.font: NSFont.role(.bodyEmphasis), .foregroundColor: colors.stripName])
+        let width = min(ceil(title.size().width), 220), side: CGFloat = 15, height: CGFloat = 30
+        let mark = appGlyph.image, tint = appGlyph.contentTintColor ?? colors.stripCrumb, fill = colors.stripFill
+        return NSImage(size: NSSize(width: 10 + side + 7 + width + 12, height: height), flipped: false) { r in
+            fill.setFill()
+            NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+            if let mark {
+                let drawn = NSImage(size: NSSize(width: side, height: side), flipped: false) { box in
+                    let scale = min(box.width / mark.size.width, box.height / mark.size.height, 1)
+                    let size = NSSize(width: mark.size.width * scale, height: mark.size.height * scale)
+                    mark.draw(in: NSRect(x: (box.width - size.width) / 2, y: (box.height - size.height) / 2, width: size.width, height: size.height))
+                    tint.set()
+                    box.fill(using: .sourceAtop)
+                    return true
+                }
+                drawn.draw(in: NSRect(x: 10, y: (height - side) / 2, width: side, height: side))
+            }
+            title.draw(with: NSRect(x: 10 + side + 7, y: (height - title.size().height) / 2, width: width, height: title.size().height),
+                       options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            return true
+        }
+    }
+
     // MARK: Actions
 
     @objc private func moreClicked() { moreMenu().popUp(below: moreButton) }
@@ -598,7 +637,7 @@ final class PaneStripView: NSView {
     }
     @objc private func closeClicked() { onClose?() }
     @objc private func remoteClicked() { onRemote?(remoteButton) }
-    @objc private func boardWindowClicked() { onBoardWindow?() }
+    @objc private func ownWindowClicked() { onOpenInWindow?() }
     @objc private func sidebarClicked() { onToggleSidebar?() }
     @objc private func filesClicked() { onToggleFiles?() }
 
@@ -687,8 +726,9 @@ final class PaneStripView: NSView {
         if let title = appsTitle() {
             add(title, symbol: "rectangle.split.2x1") { [weak self] in self?.onToggleApps?() }
         }
-        if showsBoardWindowButton {
-            add("Open in Full Screen Window", symbol: "arrow.up.left.and.arrow.down.right") { [weak self] in self?.onBoardWindow?() }
+        if shown?.isApp == true {
+            add("Open in Full Screen Window", symbol: "arrow.up.left.and.arrow.down.right") { [weak self] in self?.onOpenInWindow?() }
+            appItems().forEach(menu.addItem)
         }
         if let on = remoteState {
             add(on ? "Remote Control…" : "Turn On Remote Control…", symbol: "antenna.radiowaves.left.and.right") { [weak self] in
@@ -762,6 +802,43 @@ private extension GitStatus {
 }
 
 // MARK: - Pieces
+
+/// An app's title, to drag it by. Over the name and the empty part of the bar,
+/// under none of its controls.
+@MainActor
+final class StripGrip: NSView, NSDraggingSource {
+    var item: () -> DeskItem? = { nil }
+    var picture: () -> NSImage? = { nil }
+    var onDrag: ((PaneStripView.AppDrag) -> Void)?
+    private var pressed: NSEvent?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2, let window { return PaneStripView.titleBarDoubleClick(window) }
+        pressed = event
+    }
+    override func mouseUp(with event: NSEvent) { pressed = nil }
+    override func mouseDragged(with event: NSEvent) {
+        guard let pressed, hypot(event.locationInWindow.x - pressed.locationInWindow.x, event.locationInWindow.y - pressed.locationInWindow.y) > 4,
+              let item = item(), let picture = picture() else { return }
+        self.pressed = nil
+        let dragged = NSDraggingItem(pasteboardWriter: item.pasteboardItem), at = convert(event.locationInWindow, from: nil)
+        dragged.setDraggingFrame(NSRect(x: at.x + 10, y: at.y - picture.size.height - 6, width: picture.size.width, height: picture.size.height), contents: picture)
+        beginDraggingSession(with: [dragged], event: pressed, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        session.animatesToStartingPositionsOnCancelOrFail = false
+        onDrag?(.began)
+    }
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) { onDrag?(.moved(screenPoint)) }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onDrag?(.ended(screenPoint, landed: operation != []))
+    }
+}
 
 /// One crumb: an optional 12 pt symbol and a label, 24 pt high, with a hover
 /// wash when it does something. Laid out by hand so the strip knows its width.
@@ -1028,7 +1105,7 @@ extension PaneStripView {
 
     func debugState(in view: NSView) -> DebugState {
         layoutSubtreeIfNeeded()
-        let controls = [viewSwitch, boardWindowButton, remoteButton, layoutButton, moreButton, closeButton, filesButton]
+        let controls = [viewSwitch, ownWindowButton, remoteButton, layoutButton, moreButton, closeButton, filesButton]
             .filter { !$0.isHidden } as [NSView]
         return DebugState(
             height: bounds.height, condensing: condensing,
