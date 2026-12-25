@@ -58,8 +58,8 @@ struct WelcomeView: View {
         .padding(.horizontal, 44).padding(.top, 40).padding(.bottom, 28)
         .frame(width: 680, height: 460, alignment: .topLeading)
         .background(alignment: .topTrailing) {
-            Image(.welcomeWhale).resizable().frame(width: 400, height: 400)
-                .offset(x: 46, y: -48).accessibilityHidden(true)   // its tail clear of the buttons
+            Image(.welcomeWhale).resizable().frame(width: 360, height: 360)
+                .offset(x: 20, y: -54).accessibilityHidden(true)   // its fins clear of the buttons
         }
         .background { Ocean().ignoresSafeArea() }
         .environment(\.colorScheme, .dark)
