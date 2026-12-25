@@ -265,9 +265,9 @@ enum KitStore {
     /// workflow, `scripts/kits-repo/publish.yml`): `<repository>/<kit>:<version>`.
     static let publishedRepository = "ghcr.io/xmas"
 
-    /// Whether this app's published kits answered (`checkPublishedKits`): until
-    /// then, and offline, sbx builds the bundled copies instead.
-    private static let publishedAvailable = Mutex(false)
+    /// This app's published kits that answered (`checkPublishedKits`): until
+    /// then, offline, or for one that isn't there, sbx builds the bundled copy.
+    private static let publishedAvailable = Mutex<Set<String>>([])
 
     /// The published kit this app version uses for `name`, or nil where it
     /// builds its bundled copy: a Debug build (its kits may hold changes not
@@ -276,7 +276,7 @@ enum KitStore {
         #if DEBUG
         return nil
         #else
-        guard publishedAvailable.withLock({ $0 }), let version = appVersion else { return nil }
+        guard publishedAvailable.withLock({ $0.contains(name) }), let version = appVersion else { return nil }
         return "\(publishedRepository)/\(name):\(version)"
         #endif
     }
@@ -289,20 +289,27 @@ enum KitStore {
     /// launch; a bring-up awaits it before handing sbx the kits).
     static let publishedKitsChecked = Task { await checkPublishedKits() }
 
-    /// Ask whether this version's kits are published: then sandboxes take
-    /// them as built images, not built from source on this Mac.
+    /// The `kits` that `isPublished`: each for itself, so one that isn't there
+    /// doesn't have the others built on this Mac too.
+    static func published(_ kits: [String], isPublished: @escaping @Sendable (String) async -> Bool) async -> Set<String> {
+        await withTaskGroup(of: String?.self) { group in
+            for kit in kits { group.addTask { await isPublished(kit) ? kit : nil } }
+            return await group.reduce(into: []) { found, kit in if let kit { found.insert(kit) } }
+        }
+    }
+
+    /// Ask which of this version's kits are published: sandboxes take those
+    /// as built images, not built from source on this Mac.
     private static func checkPublishedKits() async {
         #if !DEBUG
         guard let version = appVersion else { return }
-        var reachable = true
-        for kit in sandshellKits + optionalSandshellKits {
-            let ref = "\(publishedRepository)/\(kit.ref):\(version)"
-            let info = await SbxClient.shared.kitInspect(ref)
-            if info?.schemaVersion != "3" { reachable = false; break }
+        let found = await published(bundledKitNames) { kit in
+            await SbxClient.shared.kitInspect("\(publishedRepository)/\(kit):\(version)")?.schemaVersion == "3"
         }
-        Log.info(.workspace, reachable ? "Sandshell's kits: the published \(version) ones (\(publishedRepository))"
-                                       : "Sandshell's kits: \(version) isn't published or reachable; building the bundled ones")
-        publishedAvailable.withLock { $0 = reachable }
+        let missing = bundledKitNames.filter { !found.contains($0) }
+        Log.info(.workspace, "Sandshell's kits: \(found.count) of \(bundledKitNames.count) published for \(version) (\(publishedRepository))"
+            + (missing.isEmpty ? "" : "; not published or reachable, so built from the bundled ones: \(missing.joined(separator: ", "))"))
+        publishedAvailable.withLock { $0 = found }
         #endif
     }
 

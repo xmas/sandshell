@@ -253,6 +253,25 @@ struct KitStoreCatalogTests {
 // MARK: - Recognizing and resolving Sandshell's kits
 
 struct KitStoreSandshellKitTests {
+    /// One left out was never there to download, and every Mac built them all.
+    @Test func everyBundledKitIsPublished() throws {
+        let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let workflow = try String(contentsOf: repo.appending(path: "scripts/kits-repo/publish.yml"), encoding: .utf8)
+        let list = try #require(workflow.firstMatch(of: /kit: \[([^\]]+)\]/)).output.1
+        let published = Set(list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        #expect(published == Set(KitStore.bundledKitNames))
+        let kits = try FileManager.default.contentsOfDirectory(at: repo.appending(path: "kits"), includingPropertiesForKeys: nil)
+            .filter { FileManager.default.fileExists(atPath: $0.appending(path: "spec.yaml").path(percentEncoded: false)) }
+        #expect(published == Set(kits.map(\.lastPathComponent)))
+    }
+
+    @Test func aKitThatIsntPublishedLeavesTheOthersToDownload() async {
+        let found = await KitStore.published(["sandshell-claude", "beads", "berg"]) { $0 != "beads" }
+        #expect(found == ["sandshell-claude", "berg"])
+        #expect(await KitStore.published(["beads"]) { _ in false }.isEmpty)
+    }
+
     @Test("A Sandshell kit is recognized by name or by a path ending in /kits/<name>", arguments: [
         "sandshell-claude",
         "sandshell-codex",

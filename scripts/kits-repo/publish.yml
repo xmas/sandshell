@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kit: [sandshell-claude, sandshell-codex, berg]
+        kit: [sandshell-claude, sandshell-codex, beads, berg]   # every one in kits/ (KitStoreSandshellKitTests)
     steps:
       - name: Version
         id: v

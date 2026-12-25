@@ -29,6 +29,8 @@ if git -C "$KITS_DIR" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev
 fi
 
 for kit in "$ROOT"/kits/*/; do
+  # As last published: it validated then, and building it again needs a builder that can reach its hosts.
+  diff -rq "$kit" "$KITS_DIR/$(basename "$kit")" >/dev/null 2>&1 && continue
   # v3 source kits build in sbx's builder sandbox (Docker Desktop's builder can't export them).
   SBX_KIT_BUILDER=sandbox sbx kit validate "$kit" >/dev/null || { echo "kit $(basename "$kit") doesn't validate" >&2; exit 1; }
 done
