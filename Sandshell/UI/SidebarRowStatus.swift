@@ -275,10 +275,10 @@ enum WaitingFor {
     }
 }
 
-/// The sidebar's one tweak: how much each row says (Settings ▸ Appearance ▸ Sidebar: One Line / Compact
+/// How much each of a sidebar's rows says (Folder Settings ▸ General: One Line / Compact
 /// / Comfortable). One line: its name and its state's dot; the rest is in its
 /// tooltip.
-enum SidebarDensity: String, CaseIterable, Sendable {
+enum SidebarDensity: String, Codable, CaseIterable, Sendable {
     case oneLine, compact, comfortable
 
     /// (Not the key from before one line was the sidebar's design.)
@@ -286,6 +286,7 @@ enum SidebarDensity: String, CaseIterable, Sendable {
     /// Posted (object nil) when it changes: every sidebar re-lays its rows.
     static let didChange = Notification.Name("SidebarDensityDidChange")
 
+    /// For a folder that hasn't picked (`ThemeController.sidebarRows`).
     static var current: SidebarDensity {
         get { UserDefaults.standard.string(forKey: defaultsKey).flatMap(SidebarDensity.init(rawValue:)) ?? .oneLine }
         set {
@@ -1198,6 +1199,7 @@ final class RailCardPanel {
             origin.y = max(origin.y, screen.minY)
         }
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        panel.appearanceSource = window
         if panel.parent !== window { panel.parent?.removeChildWindow(panel); window.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
     }

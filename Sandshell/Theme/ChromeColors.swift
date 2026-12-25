@@ -41,7 +41,7 @@ extension NSColor {
 struct DeskColors: Equatable {
     /// The window's.
     let isDark: Bool
-    /// The sidebar's and the rail's: the window's, or dark in a light one (`AppAppearance.sidebarStaysDark`).
+    /// The sidebar's and the rail's: the window's, or dark in a light one (`ThemeController.sidebarStaysDark`).
     private(set) var sidebarIsDark: Bool
     private(set) var rail, side: NSColor
     let end: NSColor

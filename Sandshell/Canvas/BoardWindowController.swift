@@ -188,6 +188,7 @@ final class AppWindowController: NSWindowController, NSWindowDelegate {
         window.setFrameAutosaveName(frameName)
         super.init(window: window)
         window.delegate = self
+        window.takeLook(of: app.controller)
         window.contentView = app.view
         screenCorners = ScreenCorners(window)
         app.onChange = { [weak self] in self?.updateTitle() }

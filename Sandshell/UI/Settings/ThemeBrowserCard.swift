@@ -5,13 +5,13 @@ import SwiftUI
 struct ThemeBrowserCard: View {
     let t: SidebarTheme
     let isSelected: Bool
+    let sidebarStaysDark: Bool
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var appearance = AppAppearance.shared
 
     var body: some View {
         let dark = colorScheme == .dark
-        let desk = DeskColors.of(sidebarHex: t.deep, dark: dark)
+        let desk = DeskColors.of(sidebarHex: t.deep, dark: dark, staysDark: sidebarStaysDark)
         Button(action: action) {
             VStack(spacing: 0) {
                 // Mini sidebar + detail preview

@@ -9,10 +9,10 @@ struct AppearancePreview: View {
     let sidebar: String
     let detail: Color
     let name: String
-    @ObservedObject private var appearance = AppAppearance.shared
+    let sidebarStaysDark: Bool
 
     var body: some View {
-        let desk = DeskColors.of(sidebarHex: sidebar, dark: dark)
+        let desk = DeskColors.of(sidebarHex: sidebar, dark: dark, staysDark: sidebarStaysDark)
         let sb = Color(desk.side), ink = Color(desk.ink)
         VStack(alignment: .leading, spacing: 4) {
             Text(dark ? "Dark" : "Light").font(.role(.meta)).foregroundStyle(.secondary)

@@ -1,16 +1,12 @@
 import SwiftUI
 
-/// A folder's look in Folder Settings ▸ General: icon, colors and theme (and,
-/// where `showsAppAppearance`, the app's light / dark).
+/// A folder's look in Folder Settings ▸ General: icon, colors and theme.
 struct AppearanceEditor: View {
     let folderName: String
-    /// The app's Light / Dark / System picker above it (Settings ▸ Appearance has it).
-    var showsAppAppearance = false
     @Binding var icon: String
     @Binding var colorHex: String
     @Binding var sidebarHex: String
     @ObservedObject var theme: ThemeController
-    @ObservedObject private var appearance = AppAppearance.shared
     @State private var showAllSymbols = false
 
     private let symCols = Array(repeating: GridItem(.fixed(40), spacing: 8), count: 8)
@@ -31,24 +27,14 @@ struct AppearanceEditor: View {
         // The theme these colors are, if any: the one the browser highlights.
         let selectedThemeID = SidebarTheme.all.first { $0.bright == colorHex && $0.deep == sidebarHex }?.id
         VStack(alignment: .leading, spacing: 18) {
-            // Global appearance toggle
-            if showsAppAppearance {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Appearance — applies to all of Sandshell")
-                    .font(.role(.meta)).foregroundStyle(.secondary)
-                Picker("Appearance", selection: $appearance.mode) {
-                    ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
-                }
-                .labelsHidden().pickerStyle(.segmented)
-            }
-            }
-
             // Side-by-side light + dark previews
             HStack(spacing: 12) {
                 AppearancePreview(dark: false, icon: icon, iconColor: colorHex, sidebar: sidebarHex,
-                                  detail: detailColor(dark: false), name: folderName)
+                                  detail: detailColor(dark: false), name: folderName,
+                                  sidebarStaysDark: theme.sidebarStaysDark)
                 AppearancePreview(dark: true, icon: icon, iconColor: colorHex, sidebar: sidebarHex,
-                                  detail: detailColor(dark: true), name: folderName)
+                                  detail: detailColor(dark: true), name: folderName,
+                                  sidebarStaysDark: theme.sidebarStaysDark)
             }
 
             // Icon symbol picker
@@ -92,7 +78,7 @@ struct AppearanceEditor: View {
                 Text("Themes").font(.role(.meta)).foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], spacing: 8) {
                     ForEach(SidebarTheme.all) { t in
-                        ThemeBrowserCard(t: t, isSelected: selectedThemeID == t.id) { applyTheme(t) }
+                        ThemeBrowserCard(t: t, isSelected: selectedThemeID == t.id, sidebarStaysDark: theme.sidebarStaysDark) { applyTheme(t) }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

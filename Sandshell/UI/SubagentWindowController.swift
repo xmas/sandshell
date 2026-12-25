@@ -20,6 +20,7 @@ final class SubagentWindowController: NSWindowController, NSWindowDelegate {
         // Kept open while its folder's window closed and opened again: follow the new one.
         controller.workspace = workspace
         open[info.id] = controller
+        controller.window?.takeLook(of: workspace)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
     }

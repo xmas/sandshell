@@ -184,6 +184,8 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
     /// Keep it working while nothing shows it.
     func goOffscreen() {
         guard let content = offscreen.contentView else { return }
+        // Still light or dark as the window it was in.
+        offscreen.appearanceSource = web.window.flatMap { $0 === offscreen ? nil : $0 } ?? offscreen.appearanceSource ?? NSApp
         web.removeFromSuperview()
         web.autoresizingMask = [.width, .height]
         web.frame = content.bounds

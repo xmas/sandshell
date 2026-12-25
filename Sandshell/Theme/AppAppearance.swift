@@ -1,14 +1,13 @@
 import AppKit
 import Combine
 
-/// The **single, global** source of truth for the app's light/dark appearance.
+/// Light or dark for Sandshell's own windows (Settings, Open, the Welcome…),
+/// and for the folders that haven't picked their own (`ThemePreferences.appearance`,
+/// which each folder's `ThemeController` resolves).
 ///
-/// Light/Dark/System is one setting for all of Sandshell. This object owns it:
-/// it sets the process-wide `NSApp.appearance` in exactly one place, observes the
-/// system appearance once (so `.system` mode reacts with a single update), and
-/// publishes `isDark` — the resolved current state — for everything else to read
-/// synchronously (`AppAppearance.shared.isDark`) or observe (`$isDark`). Changing
-/// `mode` here flips the whole app; per-window `ThemeController`s just follow.
+/// It sets the process-wide `NSApp.appearance` in exactly one place, observes the
+/// system appearance once, and publishes `isDark` — the app's, resolved — and
+/// `systemIsDark` — the Mac's — to read synchronously or observe.
 @MainActor
 final class AppAppearance: ObservableObject {
     static let shared = AppAppearance()
@@ -25,16 +24,18 @@ final class AppAppearance: ObservableObject {
         }
     }
 
-    /// Dark sidebars in light mode too (Settings ▸ Appearance ▸ Sidebar).
-    @Committed var sidebarStaysDark = UserDefaults.standard.bool(forKey: AppAppearance.sidebarKey) {
-        didSet { UserDefaults.standard.set(sidebarStaysDark, forKey: Self.sidebarKey) }
-    }
+    /// Dark sidebars in light mode too, where a folder hasn't picked: what it
+    /// was for all of them before each had its own (0.2.75).
+    let sidebarStaysDark = UserDefaults.standard.bool(forKey: AppAppearance.sidebarKey)
 
     /// Whether the app is rendering dark right now — the resolved truth everything
     /// derives from. Read it directly, or observe `$isDark` to react to changes.
     @Published private(set) var isDark = false
+    /// Whether the Mac is dark, whatever the app's own setting: a folder can follow it by itself.
+    @Published private(set) var systemIsDark = false
 
     private var systemObserver: NSKeyValueObservation?
+    private var themeObserver: AnyCancellable?
 
     private init() {
         if let raw = UserDefaults.standard.string(forKey: Self.key),
@@ -55,6 +56,11 @@ final class AppAppearance: ObservableObject {
         systemObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.refreshIsDark() }
         }
+        // While the app is set to light or dark, its own appearance doesn't say what the Mac's is.
+        themeObserver = DistributedNotificationCenter.default()
+            .publisher(for: Notification.Name("AppleInterfaceThemeChangedNotification"))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.refreshIsDark() } }
     }
 
     /// Set the process-wide appearance — the one place that touches `NSApp.appearance`.
@@ -69,21 +75,22 @@ final class AppAppearance: ObservableObject {
 
     /// Re-derive `isDark`. Cheap and idempotent; the KVO calls it on system flips.
     private func refreshIsDark() {
-        let dark: Bool
-        switch mode {
-        case .light: dark = false
-        case .dark: dark = true
-        case .system:
-            dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        }
+        let system = mode == .system ? NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            : UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        set(system: system)
+    }
+
+    private func set(system: Bool) {
+        if system != systemIsDark { systemIsDark = system }
+        let dark = mode.isDark(system: system)
         if dark != isDark { isDark = dark }
     }
 
     /// Authoritative nudge from a view whose `effectiveAppearance` just settled —
     /// sidesteps the launch-time race where an early read returns the wrong scheme.
+    /// (Only from a window that has the app's: a folder's own says nothing of the Mac.)
     func systemAppearanceSettled(_ appearance: NSAppearance) {
         guard mode == .system else { return }
-        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        if dark != isDark { isDark = dark }
+        set(system: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
     }
 }

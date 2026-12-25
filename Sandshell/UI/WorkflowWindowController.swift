@@ -19,6 +19,7 @@ final class WorkflowWindowController: NSWindowController, NSWindowDelegate {
         if !controller.model.follows(workspace) {
             controller.bind(WorkflowWindowModel(run: run, sessionID: sessionID, workspace: workspace, stop: stop))
         }
+        controller.window?.takeLook(of: workspace)
         controller.showWindow(nil)
         controller.window?.makeKeyAndOrderFront(nil)
     }

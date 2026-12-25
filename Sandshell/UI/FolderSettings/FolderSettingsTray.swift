@@ -303,6 +303,7 @@ private struct FolderGeneralPane: View {
                 .onChange(of: controller.archiveInterval) { _, new in archiveMinutes = Self.minutes(new) }
             }
             Section {
+                FolderAppearanceRows(theme: controller.theme)
                 AppearanceEditor(folderName: controller.rootProfile.name,
                                  icon: bind(\.icon), colorHex: bind(\.colorHex),
                                  sidebarHex: bind(\.sidebarHex), theme: controller.theme)
@@ -322,6 +323,25 @@ private struct FolderGeneralPane: View {
     private func bind(_ keyPath: WritableKeyPath<RootProfile, String>) -> Binding<String> {
         Binding(get: { controller.rootProfile[keyPath: keyPath] },
                 set: { value in controller.updateRootProfile { $0[keyPath: keyPath] = value } })
+    }
+}
+
+/// This folder's light or dark, and its sidebar's rows and color.
+struct FolderAppearanceRows: View {
+    @ObservedObject var theme: ThemeController
+
+    var body: some View {
+        Picker("Appearance", selection: $theme.appearance) {
+            ForEach(AppearanceMode.allCases) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("folder-settings-appearance")
+        Picker("Sidebar Rows", selection: $theme.sidebarRows) {
+            ForEach(SidebarDensity.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .accessibilityIdentifier("folder-settings-sidebar-rows")
+        Toggle("Keep the sidebar dark in light mode", isOn: $theme.sidebarStaysDark)
+            .accessibilityIdentifier("folder-settings-sidebar-dark")
     }
 }
 

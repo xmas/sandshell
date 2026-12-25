@@ -144,12 +144,12 @@ private struct AppAccountsPane: View {
     }
 }
 
-/// Settings ▸ Appearance: light, dark, or as the Mac is. A folder's colors
-/// and terminal theme are its own (Folder Settings).
+/// Settings ▸ Appearance: light, dark, or as the Mac is, for Sandshell's own
+/// windows; and what's the same in every folder's. A folder's own light or
+/// dark, sidebar rows, colors and terminal theme are in Folder Settings.
 private struct AppAppearancePane: View {
     @ObservedObject private var appearance = AppAppearance.shared
     @State private var roundsCorners = ScreenCorners.isOn
-    @State private var density = SidebarDensity.current
     @State private var sortsByActivity = SidebarSorting.byActivity
     @State private var showsRail = SidebarRail.isOn
 
@@ -161,17 +161,11 @@ private struct AppAppearancePane: View {
                 }
                 .pickerStyle(.segmented)
             } footer: {
-                Text("A folder’s icon, colors and terminal theme: its Folder Settings ▸ General and Terminal.")
+                Text("For Sandshell’s own windows, like this one, and folders you haven’t picked one for. Each folder’s "
+                     + "light or dark, sidebar rows and colors are in its Folder Settings ▸ General.")
                     .font(.role(.meta)).foregroundStyle(.secondary)
             }
             Section("Sidebar") {
-                Picker("Rows", selection: $density) {
-                    ForEach(SidebarDensity.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .onChange(of: density) { _, new in SidebarDensity.current = new }
-                .accessibilityIdentifier("settings-sidebar-rows")
-                Toggle("Keep the sidebar dark in light mode", isOn: $appearance.sidebarStaysDark)
-                    .accessibilityIdentifier("settings-sidebar-dark")
                 Toggle("Sort sessions by activity", isOn: $sortsByActivity)
                     .onChange(of: sortsByActivity) { _, on in SidebarSorting.byActivity = on }
                     .accessibilityIdentifier("settings-sidebar-sorts")

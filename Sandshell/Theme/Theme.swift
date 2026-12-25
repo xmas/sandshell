@@ -13,6 +13,15 @@ enum AppearanceMode: String, Codable, CaseIterable, Identifiable {
         case .system: "System"
         }
     }
+
+    /// Light or dark now, the Mac being `system`.
+    func isDark(system: Bool) -> Bool {
+        switch self {
+        case .light: false
+        case .dark: true
+        case .system: system
+        }
+    }
 }
 
 /// Terminal cursor shape. `theme` defers to the engine/theme default (block).
@@ -129,7 +138,12 @@ struct ThemeColors {
 /// separately for light and dark per the user's requirement.
 struct ThemePreferences: Codable, Equatable {
     // Default look ("Workspace"): light detail/terminal.
-    // (Light/Dark/System is global — see `AppAppearance` — and no longer here.)
+    /// This folder's Light/Dark/System, sidebar rows, and dark sidebar in
+    /// light mode (Folder Settings ▸ General). Nil until picked here: as
+    /// Sandshell's (`AppAppearance`, `SidebarDensity.current`).
+    var appearance: AppearanceMode?
+    var sidebarRows: SidebarDensity?
+    var sidebarStaysDark: Bool?
     var lightKeyHex = "1d63ed"
     var lightAccentHex = "1d63ed"
     var darkKeyHex = "4f8bff"
@@ -191,6 +205,10 @@ struct ThemePreferences: Codable, Equatable {
         mainMatchTerminal = try c.decodeIfPresent(Bool.self, forKey: .mainMatchTerminal) ?? false
         detailVibrancy = try c.decodeIfPresent(Double.self, forKey: .detailVibrancy) ?? 1.0
         sidebarVibrancy = try c.decodeIfPresent(Double.self, forKey: .sidebarVibrancy) ?? 1.0
+        // (A value from a later Sandshell reads as none picked, not as a config that can't be read.)
+        appearance = try? c.decodeIfPresent(AppearanceMode.self, forKey: .appearance)
+        sidebarRows = try? c.decodeIfPresent(SidebarDensity.self, forKey: .sidebarRows)
+        sidebarStaysDark = try? c.decodeIfPresent(Bool.self, forKey: .sidebarStaysDark)
     }
 }
 

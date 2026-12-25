@@ -9,14 +9,15 @@ import SwiftUI
 
 extension WorkspaceController {
     /// The window's colors, from this folder's sidebar color.
-    var desk: DeskColors { .of(sidebarHex: rootProfile.sidebarHex, dark: theme.colors.isDark) }
+    var desk: DeskColors { .of(sidebarHex: rootProfile.sidebarHex, dark: theme.colors.isDark,
+                                      staysDark: theme.sidebarStaysDark) }
 }
 
 extension DeskColors {
     /// The last ones made: they're asked for at every step of a drag.
     @MainActor private static var made: [String: DeskColors] = [:]
-    @MainActor static func of(sidebarHex: String, dark: Bool) -> DeskColors {
-        let darkSidebar = !dark && AppAppearance.shared.sidebarStaysDark
+    @MainActor static func of(sidebarHex: String, dark: Bool, staysDark: Bool) -> DeskColors {
+        let darkSidebar = !dark && staysDark
         let key = "\(sidebarHex)/\(dark)/\(darkSidebar)"
         if let kept = made[key] { return kept }
         if made.count > 20 { made = [:] }   // (picking a color goes through many)

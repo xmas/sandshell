@@ -1115,9 +1115,10 @@ final class SidebarListController: NSViewController {
             .removeDuplicates()
             .sink { [weak self] _ in self?.reloadAfterEvent() }
             .store(in: &cancellables)
-        // Settings ▸ Appearance ▸ Sidebar ▸ Rows.
-        NotificationCenter.default.publisher(for: SidebarDensity.didChange)
-            .sink { [weak self] _ in self?.reload() }
+        // Folder Settings ▸ General ▸ Sidebar Rows.
+        NotificationCenter.default.publisher(for: SidebarDensity.didChange).map { _ in }
+            .merge(with: controller.theme.$prefs.map(\.sidebarRows).removeDuplicates().dropFirst().map { _ in })
+            .sink { [weak self] in self?.reload() }
             .store(in: &cancellables)
         // Only when a row would change: a running subagent's or workflow's
         // transcripts are written all the time, and every poll would rebuild
@@ -2290,7 +2291,7 @@ extension SidebarListController: NSTableViewDelegate {
     private func nest(_ id: UUID?) -> CGFloat { id.map(nestedForkIDs.contains) == true ? SidebarMetrics.childIndent : 0 }
 
     /// The density, read once per reload's worth of rows.
-    private var density: SidebarDensity { SidebarDensity.current }
+    var density: SidebarDensity { controller.theme.sidebarRows }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         if rows.indices.contains(row) {

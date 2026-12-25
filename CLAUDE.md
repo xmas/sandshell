@@ -198,7 +198,7 @@ AppDelegate (@main)
 | `UI/Setup/WelcomeView.swift` (`SbxSetup`, `SbxSetupModel`) | The Welcome: Start Chatting (no folder) or In a Folder… (on this Mac), and sandboxes, whose card sets sbx up in a terminal window: Homebrew if there's none, `docker/tap/sbx`, `sbx login`, `sbx policy init balanced` (sbx refuses it where rules are set). Signed in or not is read from `sbx diagnose --json`, only when its answer is plain |
 | `UI/OpenFoldersView.swift`, `UI/OpenFolders/OpenPalette.swift` | The Open palette (⌘O, ⌥⌘N, Spotlight-style `OpenWindowController`): a name finds folders opened before (with how each runs), a path (`~/…`) finds any folder on disk (⇥ completes); ↩ opens — a new folder on defaults, no wizard (`AppDelegate.openFromPalette`), ⌥↩ with the other runner, ⌘↩ through the one-sheet setup (`UI/Setup/SetupWizardView.swift`: folder, Runs, then Mounts · Kits · Look as lines with Change…) |
 | `UI/SearchWindowController.swift` | Search window (⇧⌘F; ⌘F is Find): live results select/focus the session, past ones `restoreSession` |
-| `Theme/ThemeController.swift` | Per-window `ThemePreferences` + resolved `ThemeColors` |
+| `Theme/ThemeController.swift` | Per-window `ThemePreferences` + resolved `ThemeColors`. Light/Dark/System, sidebar rows and the dark sidebar are each folder's (Folder Settings ▸ General; nil: as Sandshell's, `AppAppearance`): read them from its `ThemeController`, never `AppAppearance.shared` or `NSApp`. A window opened for a folder calls `NSWindow.takeLook(of:)` |
 
 ### Shared building blocks (use these, don't re-create them)
 

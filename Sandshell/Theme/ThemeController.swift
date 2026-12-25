@@ -49,25 +49,53 @@ final class ThemeController: ObservableObject {
     var persist: ((ThemePreferences) -> Void)?
 
     private var appearanceObserver: AnyCancellable?
-    private var sidebarObserver: AnyCancellable?
 
     init(prefs: ThemePreferences) {
         GhosttyTheme.reload()   // a new window picks up an edited Ghostty config
         self.prefs = prefs
-        resolve(mainDark: AppAppearance.shared.isDark)
-        // Follow the one global appearance source — when it flips light/dark, every
-        // window's palette re-resolves from the same place.
-        appearanceObserver = AppAppearance.shared.$isDark
-            .removeDuplicates()
-            .sink { [weak self] dark in self?.resolve(mainDark: dark) }
-        // The palette stays; what's drawn from it (the desk, the sidebar) is asked for again.
-        sidebarObserver = AppAppearance.shared.$sidebarStaysDark.dropFirst().removeDuplicates()
-            .sink { [weak self] _ in self?.apply() }
+        apply()
+        // The app's light or dark, or the Mac's, changed: what this folder
+        // makes of it. (Published before it's stored, so passed on.)
+        let app = AppAppearance.shared
+        appearanceObserver = app.$isDark.combineLatest(app.$systemIsDark).dropFirst()
+            .sink { [weak self] dark, system in
+                guard let self else { return }
+                resolve(mainDark: Self.isDark(prefs.appearance, app: dark, system: system))
+            }
     }
 
-    /// Re-resolve after a local prefs change (colors, terminal mode, etc.). The
-    /// global light/dark state is read from `AppAppearance`.
-    private func apply() { resolve(mainDark: AppAppearance.shared.isDark) }
+    /// Whether a folder that picked `own` is dark: nil is as the app.
+    nonisolated static func isDark(_ own: AppearanceMode?, app: Bool, system: Bool) -> Bool {
+        own?.isDark(system: system) ?? app
+    }
+
+    /// Re-resolve after a local prefs change (colors, light or dark, terminal mode, etc.).
+    private func apply() {
+        let app = AppAppearance.shared
+        resolve(mainDark: Self.isDark(prefs.appearance, app: app.isDark, system: app.systemIsDark))
+    }
+
+    // MARK: - As this folder has them (picked here, else Sandshell's)
+
+    var appearance: AppearanceMode {
+        get { prefs.appearance ?? AppAppearance.shared.mode }
+        set { prefs.appearance = newValue }
+    }
+    var sidebarRows: SidebarDensity {
+        get { prefs.sidebarRows ?? .current }
+        set { prefs.sidebarRows = newValue }
+    }
+    var sidebarStaysDark: Bool {
+        get { prefs.sidebarStaysDark ?? AppAppearance.shared.sidebarStaysDark }
+        set { prefs.sidebarStaysDark = newValue }
+    }
+
+    /// What the folder's window is set to: nil where the app's own is right,
+    /// so it changes along with the Mac by itself.
+    var windowAppearance: NSAppearance? {
+        guard let own = prefs.appearance, own != .system || AppAppearance.shared.mode != .system else { return nil }
+        return NSAppearance(named: colors.isDark ? .darkAqua : .aqua)
+    }
 
     /// The palette, from the settings and light or dark.
     private func resolve(mainDark: Bool) {
@@ -112,7 +140,7 @@ final class ThemeController: ObservableObject {
     // MARK: - Terminal theme
 
     /// Whether the terminal should render in its dark variant right now. Follows
-    /// the global app appearance unless this workspace forces light/dark.
+    /// the folder's appearance unless its terminals are set to light or dark.
     /// Stored (not computed) so it reflects the value from the most recent
     /// resolve() call — safe to read inside the $colors Combine chain.
     private(set) var terminalIsDark: Bool = false

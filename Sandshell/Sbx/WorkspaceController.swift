@@ -131,6 +131,9 @@ final class WorkspaceController: ObservableObject {
     /// publishes the resolved palette for this window's chrome/terminals.
     let theme: ThemeController
 
+    /// The folder's window: its other windows are light or dark as it is (`NSWindow.takeLook`).
+    weak var folderWindow: NSWindow?
+
     /// This folder's identity (icon, color, sidebar background). Drives the
     /// sidebar header/background; editable in General.
     @Committed private(set) var rootProfile: RootProfile

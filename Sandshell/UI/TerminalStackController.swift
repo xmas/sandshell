@@ -1005,7 +1005,7 @@ final class TerminalStackController: NSViewController {
         // source when it settles/changes (fixes the launch race in `.system` mode)
         // and repaint. `AppAppearance` re-resolving flips every window's palette.
         container.onAppearanceChange = { [weak self] appearance in
-            AppAppearance.shared.systemAppearanceSettled(appearance)
+            if let window = self?.view.window, window.appearance == nil { AppAppearance.shared.systemAppearanceSettled(appearance) }
             self?.applyTheme()
         }
         container.onPasteboardDrag = { [weak self] pasteboard in
@@ -2549,6 +2549,7 @@ extension TerminalStackController {
             // The session's, not this pane's (which may close first).
             wc.onClose = { [weak surfaces = self.surfaces] in surfaces?.searchWindows[id] = nil }
             if let text { wc.loadText(text) }
+            wc.window?.takeLook(of: self.controller)
             wc.showWindow(nil)
             self.searchWindows[id] = wc
         }

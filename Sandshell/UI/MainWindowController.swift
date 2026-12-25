@@ -335,10 +335,9 @@ final class MainWindowController: NSWindowController {
             }
         }
 
-        // Light/Dark/System is global (`AppAppearance` sets `NSApp.appearance`),
-        // so the window inherits it automatically — we only theme the chrome
-        // colors (titlebar continuous with the detail background) and repaint when
-        // the resolved palette changes.
+        // The folder's light or dark, and the chrome's colors: again whenever
+        // the resolved palette changes. Its other windows take theirs from this one.
+        controller.folderWindow = window
         applyWindowTheme(controller.theme.colors)
         themeObserver = controller.theme.$colors.dropFirst().sink { [weak self] c in
             self?.applyWindowTheme(c)
@@ -378,6 +377,8 @@ final class MainWindowController: NSWindowController {
 
     /// The window in the desk's colors, Files in the theme's.
     private func applyWindowTheme(_ colors: ThemeColors) {
+        let appearance = workspace?.theme.windowAppearance
+        if window?.appearance != appearance { window?.appearance = appearance }
         filesPane?.applyChrome(colors)
         dressDesk()
     }
@@ -587,6 +588,7 @@ final class MainWindowController: NSWindowController {
                 canStop: { [weak self] sid, _ in self?.detail?.surfaces.chats[sid] != nil },
                 stopTask: { [weak self] sid, task in await self?.detail?.surfaces.chats[sid]?.session.stopBackgroundTask(task.id) ?? false })
         }
+        backgroundTasksPanel?.window?.takeLook(of: workspace)
         backgroundTasksPanel?.showWindow(nil)
     }
 
@@ -1308,6 +1310,12 @@ extension MainWindowController: NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmUnsavedFiles() }
 
     func windowDidBecomeKey(_ notification: Notification) { onBecomeKey?() }
+
+    /// Its sheets are light or dark as it is.
+    func window(_ window: NSWindow, willPositionSheet sheet: NSWindow, using rect: NSRect) -> NSRect {
+        sheet.appearanceSource = window
+        return rect
+    }
 
     /// The tab bar's +: another folder, as a tab here.
     override func newWindowForTab(_ sender: Any?) { onNewTab?() }

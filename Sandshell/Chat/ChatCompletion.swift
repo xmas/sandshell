@@ -80,6 +80,7 @@ final class CompletionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
         panel.setFrame(NSRect(origin: origin, size: NSSize(width: 440, height: height)), display: true)
         if !panel.isVisible {
+            panel.appearanceSource = parent ?? NSApp
             parent?.addChildWindow(panel, ordered: .above)
             panel.orderFront(nil)
         }

@@ -29,6 +29,14 @@ extension NSPopover {
     }
 }
 
+extension NSWindow {
+    /// Light or dark as `controller`'s folder window is, following it; as the
+    /// app once that's closed.
+    @MainActor func takeLook(of controller: WorkspaceController?) {
+        appearanceSource = controller?.folderWindow ?? NSApp
+    }
+}
+
 extension NSViewController {
     /// A SwiftUI view as popover / sheet content.
     @MainActor static func hosting(_ view: some View) -> NSViewController { NSHostingController(rootView: view) }

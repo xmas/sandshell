@@ -14,6 +14,7 @@ final class SandboxInspectWindowController: NSWindowController, NSWindowDelegate
         // The window may outlive the workspace window that opened it (its
         // workspace weak, gone): Keep as Kit and Rebuild act on this one.
         controller.model.workspace = workspace
+        controller.window?.takeLook(of: workspace)
         if let parent, controller.window?.isVisible != true, let window = controller.window {
             window.setFrameTopLeftPoint(NSPoint(x: parent.frame.midX - window.frame.width / 2, y: parent.frame.maxY - 60))
         }
