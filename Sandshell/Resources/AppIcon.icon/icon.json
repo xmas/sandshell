@@ -19,13 +19,14 @@
     {
       "layers" : [
         {
-          "image-name" : "creator_04_whale_exact_shape.png",
-          "name" : "creator_04_whale_exact_shape",
+          "glass" : false,
+          "image-name" : "whale.png",
+          "name" : "whale",
           "position" : {
             "scale" : 1,
             "translation-in-points" : [
-              -17.6640625,
-              106.8515625
+              0,
+              0
             ]
           }
         },
