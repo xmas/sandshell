@@ -96,29 +96,42 @@ struct KitBuilderOverrideTests {
         #expect(KitBuilderOverride.apply(to: ["PATH": "/bin"], isOn: true) == ["PATH": "/bin", name: KitBuilderOverride.image])
         #expect(KitBuilderOverride.apply(to: [name: "mine:1"], isOn: true) == [name: "mine:1"])
     }
+}
 
+struct KitSourcesTests {
     @Test("The allowed sources are read from the setting's record", arguments: [
         #"{"key":"kit.allowedSources","value":["docker.io/","github.com/docker/"],"source":"default"}"#,
         #"{"key":"kit.allowedSources","value":"[\"docker.io/\",\"github.com/docker/\"]"}"#,
         "Starting the daemon…\n" + #"{"value":["docker.io/","github.com/docker/"]}"#,
     ])
     func readsSources(output: String) {
-        #expect(KitBuilderOverride.allowedSources(in: output) == ["docker.io/", "github.com/docker/"])
+        #expect(KitSources.allowed(in: output) == ["docker.io/", "github.com/docker/"])
     }
 
     @Test("What can't be read is never taken for an empty list", arguments: [
         "", "error: unknown setting", #"{"value":null}"#, #"{"value":[]}"#, #"{"value":"docker.io/"}"#,
     ])
     func unreadableSources(output: String) {
-        #expect(KitBuilderOverride.allowedSources(in: output) == nil)
+        #expect(KitSources.allowed(in: output) == nil)
     }
 
     @Test("The builder's address joins the others, once")
     func addsSource() {
-        #expect(KitBuilderOverride.adding(to: ["docker.io/", "github.com/xmas/"])
+        #expect(KitSources.adding(KitBuilderOverride.source, to: ["docker.io/", "github.com/xmas/"])
             == #"["docker.io/","github.com/xmas/","registry-1.docker.io/docker/sbx-kit-builder"]"#)
-        #expect(KitBuilderOverride.adding(to: ["docker.io/", KitBuilderOverride.source]) == nil)
-        #expect(KitBuilderOverride.adding(to: ["registry-1.docker.io/"]) == nil)
+        #expect(KitSources.adding(KitBuilderOverride.source, to: ["docker.io/", KitBuilderOverride.source]) == nil)
+        #expect(KitSources.adding(KitBuilderOverride.source, to: ["registry-1.docker.io/"]) == nil)
+        #expect(KitSources.adding(KitSources.sandshell, to: ["docker.io/"]) == #"["docker.io/","ghcr.io/xmas/"]"#)
+    }
+
+    @Test("A new sbx refuses Sandshell's published kits; its address, a wider one or any allows them", arguments: [
+        (["docker.io/"], false), (["docker.io/", "github.com/docker/", "github.com/xmas/"], false),
+        (["ghcr.io/xmas-other/"], false), (["ghcr.io/xm"], false),
+        (["docker.io/", "ghcr.io/xmas/"], true), (["ghcr.io/xmas"], true), (["ghcr.io/"], true), (["*"], true),
+    ])
+    func allowsSandshells(sources: [String], isAllowed: Bool) {
+        #expect(KitSources.allows(KitSources.sandshell, in: sources) == isAllowed)
+        #expect((KitSources.adding(KitSources.sandshell, to: sources) == nil) == isAllowed)
     }
 }
 

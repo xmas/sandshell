@@ -441,23 +441,33 @@ actor SbxClient {
     /// (`KitBuilderOverride`): its address joins the sources sbx allows, whose
     /// other entries stay as they are, then every sbx call names it.
     func useNewKitBuilder() async throws {
-        let setting = KitBuilderOverride.setting
+        try await allowKits(from: KitBuilderOverride.source)
+        KitBuilderOverride.isOn = true
+        Log.info(.sbx, "kits build with \(KitBuilderOverride.image) from now on")
+    }
+
+    /// Where sbx takes kits from now; nil when it doesn't say.
+    func allowedKitSources() async -> [String]? {
+        guard let read = try? await run(["--no-input", "settings", "get", "--json", KitSources.setting], timeout: 30),
+              read.ok else { return nil }
+        return KitSources.allowed(in: read.stdout)
+    }
+
+    /// Have sbx take kits from `source` too. Its other sources stay as they are.
+    func allowKits(from source: String) async throws {
+        let setting = KitSources.setting
         let read = try await run(["--no-input", "settings", "get", "--json", setting], timeout: 30)
-        guard read.ok, let sources = KitBuilderOverride.allowedSources(in: read.stdout) else {
+        guard read.ok, let sources = KitSources.allowed(in: read.stdout) else {
             Log.error(.sbx, "couldn't read \(setting): \(read.stderr) \(read.stdout)")
             throw SbxError.command("Couldn’t read sbx’s list of allowed kit sources (\(setting)), so nothing was changed."
                 + (read.stderr.isEmpty ? "" : "\n\n" + Self.clean(read.stderr)))
         }
-        if let value = KitBuilderOverride.adding(to: sources) {
-            let write = try await run(["--no-input", "settings", "set", setting, value], timeout: 30)
-            guard write.ok else {
-                throw SbxError.command("sbx didn’t allow the new builder’s image:\n\n" + Self.clean(write.stderr))
-            }
-            // sbx takes a new setting up within about five seconds.
-            try? await Task.sleep(for: .seconds(6))
-        }
-        KitBuilderOverride.isOn = true
-        Log.info(.sbx, "kits build with \(KitBuilderOverride.image) from now on")
+        guard let value = KitSources.adding(source, to: sources) else { return }
+        let write = try await run(["--no-input", "settings", "set", setting, value], timeout: 30)
+        guard write.ok else { throw SbxError.command("sbx didn’t allow kits from \(source):\n\n" + Self.clean(write.stderr)) }
+        Log.info(.sbx, "sbx takes kits from \(source) too")
+        // sbx takes a new setting up within about five seconds.
+        try? await Task.sleep(for: .seconds(6))
     }
 
     /// Kick off an `sbx create …` invocation without blocking on it (`sbx create`

@@ -266,6 +266,17 @@ struct KitStoreSandshellKitTests {
         #expect(published == Set(kits.map(\.lastPathComponent)))
     }
 
+    /// The builder's network rules may not allow a package mirror: a kit that
+    /// needed one couldn't be made on a Mac that builds it.
+    @Test(arguments: KitStore.bundledKitNames)
+    func aBundledKitBuildsWithoutAPackageMirror(kit: String) throws {
+        let repo = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let dockerfile = try String(contentsOf: repo.appending(path: "kits/\(kit)/Dockerfile"), encoding: .utf8)
+        let steps = dockerfile.split(separator: "\n").filter { !$0.hasPrefix("#") }.joined(separator: "\n")
+        #expect(!steps.contains("apt-get") && !steps.contains("apk add"))
+    }
+
     @Test func aKitThatIsntPublishedLeavesTheOthersToDownload() async {
         let found = await KitStore.published(["sandshell-claude", "beads", "berg"]) { $0 != "beads" }
         #expect(found == ["sandshell-claude", "berg"])

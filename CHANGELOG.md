@@ -2,6 +2,10 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.76
+- **Sandboxes on a new Mac start.** sbx only takes kits from Docker's own addresses until you add others, so on most Macs Sandshell's ready-made kits were refused without a word and built there instead, and the beads kit's build needed a host sbx blocks (“Something wicked happened resolving 'deb.debian.org'”). Sandshell now asks before it makes a sandbox: “Download Sandshell’s kits ready-made?” Allow adds only `ghcr.io/xmas/` to the kit sources sbx allows. If you'd rather not, the kits are still built on your Mac, and beads and berg no longer need that host.
+- **The new whale on the Welcome,** as on the app icon.
+
 ## v0.2.75
 - **Sandboxes start without building kits on your Mac.** Since 0.2.70 Sandshell built its own kits for every new sandbox instead of downloading them ready-made, because the beads kit wasn't published with the others. It was slow, and where sbx's network rules don't let its builder reach the hosts a build needs, the sandbox didn't start (“Something wicked happened resolving 'deb.debian.org'”). They're all published now, and one that can't be reached no longer has the others built too.
 - **Dark sidebar in light mode, again.** Settings ▸ Appearance ▸ Sidebar ▸ Keep the sidebar dark in light mode. It went missing in 0.2.70, with the desk.

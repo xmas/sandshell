@@ -2,14 +2,14 @@
 # bd from its GitHub release, verified as beads' own installer verifies it
 # (the archive's sha256 against the release's checksums.txt), at
 # /usr/local/bin/bd with the installer's `beads` alias beside it.
+# Downloads are ADDs, and nothing is installed: where sbx builds this on a Mac,
+# its builder's network rules may not allow Debian's mirror (apt-get).
 FROM debian:trixie-slim AS build
 ARG BD_VERSION
 ARG TARGETARCH
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null \
- && cd /tmp \
- && base="https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}" \
- && archive="beads_${BD_VERSION}_linux_${TARGETARCH}.tar.gz" \
- && curl -fsSLO "$base/$archive" && curl -fsSLO "$base/checksums.txt" \
+ADD https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/beads_${BD_VERSION}_linux_${TARGETARCH}.tar.gz /tmp/
+ADD https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}/checksums.txt /tmp/
+RUN cd /tmp && archive="beads_${BD_VERSION}_linux_${TARGETARCH}.tar.gz" \
  && grep -E "^[0-9a-f]{64} +\*?${archive}\$" checksums.txt | sed 's/ \*/  /' | sha256sum -c - \
  && mkdir x && tar -xzf "$archive" -C x \
  && install -D -m 0755 "$(find x -type f -name bd | head -1)" /out/usr/local/bin/bd \
@@ -23,9 +23,8 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-cert
 # plugin beads publishes, which you may have, hooks and all.
 FROM debian:trixie-slim AS skill
 ARG BD_VERSION
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null \
- && mkdir /src && curl -fsSL "https://github.com/gastownhall/beads/archive/refs/tags/v${BD_VERSION}.tar.gz" \
-      | tar -xz -C /src --strip-components=1 \
+ADD https://github.com/gastownhall/beads/archive/refs/tags/v${BD_VERSION}.tar.gz /tmp/src.tar.gz
+RUN mkdir /src && tar -xzf /tmp/src.tar.gz -C /src --strip-components=1 \
  && plugin=/out/usr/share/beads/plugin && mkdir -p "$plugin/.claude-plugin" "$plugin/skills" \
  && cp -R /src/plugins/beads/skills/beads "$plugin/skills/beads" && cp /src/LICENSE "$plugin/" \
  && printf '{"name":"beads-kit","version":"%s","description":"How to use bd (beads), the issue tracker."}\n' "$BD_VERSION" \

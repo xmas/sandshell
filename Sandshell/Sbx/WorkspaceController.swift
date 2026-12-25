@@ -1527,6 +1527,7 @@ final class WorkspaceController: ObservableObject {
             return
         }
         await offerXcodeBeforeBuilding(name)
+        await offerReadyMadeKits(refs)
         Log.info(.workspace, "adding \(refs.count) kit(s) to '\(name)' with sbx kit add")
         // "Rebuilding…": the recreate swaps the container, so its sessions end
         // just as in a rebuild (the detail pane drops their terminals on this prefix).
@@ -1672,6 +1673,7 @@ final class WorkspaceController: ObservableObject {
                 throw error
             }
             await offerXcodeBeforeBuilding(name)
+            await offerReadyMadeKits(kits)
             Log.info(.workspace, "rebuilding container '\(name)' (\(mounts.count) mounts, \(kits.count) kits, force=\(force))")
             beginBuilding(agent, .rebuilding, "Rebuilding \(name)…")
             do {
@@ -1688,6 +1690,7 @@ final class WorkspaceController: ObservableObject {
                 throw error
             }
             await offerXcodeBeforeBuilding(name)
+            await offerReadyMadeKits(kits)
             Log.info(.workspace, "creating container '\(name)' for \(agent.rawValue) (\(mounts.count) mounts, \(kits.count) kits)")
             beginBuilding(agent, .creating, "Building \(name)…")
             do {
@@ -1770,6 +1773,55 @@ final class WorkspaceController: ObservableObject {
         Self.xcodeOffersAsking[root] = task
         defer { Self.xcodeOffersAsking[root] = nil }
         await task.value
+    }
+
+    /// The question about where kits come from, being asked (one, for every
+    /// folder: it's sbx's setting), and whether it had a Not Now since
+    /// Sandshell started.
+    private static var kitSourceAsking: Task<Void, Never>?
+    private static var kitSourcePostponed = false
+    private static let kitSourceDeclinedKey = "kitSourceDeclined"
+
+    /// Before a sandbox is made or rebuilt with `kits`: where sbx would build
+    /// Sandshell's own on this Mac though they're published, because it takes
+    /// kits only from Docker's addresses, ask to add Sandshell's. Not Now
+    /// builds them here, as before.
+    private func offerReadyMadeKits(_ kits: [String]) async {
+        if let asking = Self.kitSourceAsking { return await asking.value }
+        guard !isClosed, !AutomatedRun.isActive, !AppDelegate.isHostingTests, KitStore.buildsPublishedKits(kits) else { return }
+        let task = Task { @MainActor in
+            guard let sources = await SbxClient.shared.allowedKitSources() else { return }
+            if !KitSources.allows(KitSources.sandshell, in: sources) {
+                guard !Self.kitSourcePostponed, !UserDefaults.standard.bool(forKey: Self.kitSourceDeclinedKey), !self.isClosed else { return }
+                let answer = await Alerts.choose(
+                    "Download Sandshell’s kits ready-made?",
+                    "A sandbox needs Sandshell’s kits for its chats. sbx only takes kits from Docker’s own addresses, so it would "
+                        + "build them on this Mac: slower, and it fails where a download the build needs is blocked."
+                        + "\n\nAllow adds \(KitSources.sandshell) to the kit sources sbx allows (\(KitSources.setting)), for every sandbox on this Mac.",
+                    buttons: ["Allow", "Not Now", "Don’t Ask Again"], style: .informational, in: nil)
+                switch answer {
+                case 0:
+                    do { try await SbxClient.shared.allowKits(from: KitSources.sandshell) } catch {
+                        Self.kitSourcePostponed = true
+                        Log.error(.workspace, "couldn't allow \(KitSources.sandshell): \(error.localizedDescription)")
+                        Alerts.inform("Couldn’t allow Sandshell’s kits", error.localizedDescription
+                            + "\n\nThey’re built on this Mac instead.", style: .warning)
+                        return
+                    }
+                case 2:
+                    UserDefaults.standard.set(true, forKey: Self.kitSourceDeclinedKey)
+                    return
+                default:
+                    Self.kitSourcePostponed = true
+                    return
+                }
+            }
+            // Allowed now, or there was no reaching them when Sandshell started.
+            await KitStore.checkPublishedKits()
+        }
+        Self.kitSourceAsking = task
+        await task.value
+        Self.kitSourceAsking = nil
     }
 
     /// Give a new sandbox the Mac's Xcode (`SbxClient.xcodeMCPServer`) when

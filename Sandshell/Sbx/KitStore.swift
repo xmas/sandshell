@@ -298,11 +298,26 @@ enum KitStore {
         }
     }
 
+    /// Whether this version's published kits could be used for `kits` but
+    /// aren't, so sbx would build them on this Mac.
+    static func buildsPublishedKits(_ kits: [String]) -> Bool {
+        #if DEBUG
+        return false
+        #else
+        return appVersion != nil && kits.contains { bundledKitNames.contains($0) && publishedRef($0) == nil }
+        #endif
+    }
+
     /// Ask which of this version's kits are published: sandboxes take those
-    /// as built images, not built from source on this Mac.
-    private static func checkPublishedKits() async {
+    /// as built images, not built from source on this Mac. None, where sbx
+    /// doesn't take kits from there (`WorkspaceController.offerReadyMadeKits`).
+    static func checkPublishedKits() async {
         #if !DEBUG
         guard let version = appVersion else { return }
+        if let sources = await SbxClient.shared.allowedKitSources(), !KitSources.allows(KitSources.sandshell, in: sources) {
+            Log.info(.workspace, "Sandshell's kits: sbx doesn't take kits from \(KitSources.sandshell), so they're built from the bundled ones")
+            return publishedAvailable.withLock { $0 = [] }
+        }
         let found = await published(bundledKitNames) { kit in
             await SbxClient.shared.kitInspect("\(publishedRepository)/\(kit):\(version)")?.schemaVersion == "3"
         }

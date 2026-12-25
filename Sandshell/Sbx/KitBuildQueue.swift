@@ -95,13 +95,12 @@ actor KitBuildQueue {
 /// Docker's way around a builder sbx refuses to make (`KitBuildQueue.isRefusedStorage`):
 /// the same image by another address, which gives the builder another name and
 /// an empty cache. sbx takes it from the environment, each time it makes the
-/// builder, and only from an address its `kit.allowedSources` setting has.
+/// builder, and only from an address it allows (`KitSources`).
 /// Chosen by the person (the launch failure's Use a New Builder), then kept.
 enum KitBuilderOverride {
     static let variable = "SBX_KIT_BUILDER_KIT"
     static let source = "registry-1.docker.io/docker/sbx-kit-builder"
     static let image = source + ":1"
-    static let setting = "kit.allowedSources"
     private static let key = "kitBuilderOverride"
 
     static var isOn: Bool {
@@ -114,11 +113,20 @@ enum KitBuilderOverride {
         guard isOn, environment[variable] == nil else { return environment }
         return environment.merging([variable: image]) { old, _ in old }
     }
+}
+
+/// Where sbx takes kits from: its `kit.allowedSources` setting, a list of
+/// address prefixes. A new install has only Docker's, and refuses a kit from
+/// anywhere else, Sandshell's own published ones too.
+enum KitSources {
+    static let setting = "kit.allowedSources"
+    /// Sandshell's published kits (`KitStore.publishedRepository`), and nothing else there.
+    static let sandshell = KitStore.publishedRepository + "/"
 
     /// The sources sbx allows, from `sbx settings get --json kit.allowedSources`:
     /// the setting's record, its value a list (or one written as a string).
     /// Nil when it can't be read, or is empty: never write over what isn't known.
-    static func allowedSources(in output: String) -> [String]? {
+    static func allowed(in output: String) -> [String]? {
         guard let object = SbxClient.firstJSONObject(in: output),
               let record = try? JSONSerialization.jsonObject(with: Data(object.utf8)) as? [String: Any] else { return nil }
         var list = record["value"] as? [String]
@@ -128,10 +136,18 @@ enum KitBuilderOverride {
         return list?.isEmpty == false ? list : nil
     }
 
-    /// The setting's new value, with the builder's address added; nil when
-    /// `sources` allows it already.
-    static func adding(to sources: [String]) -> String? {
-        guard !sources.contains(where: { source.hasPrefix($0) }) else { return nil }
+    /// Whether `sources` lets a kit at `source` in ("*" is any). A prefix
+    /// ends at a `/`, as sbx has it: `ghcr.io/xmas` isn't `ghcr.io/xmas-other`.
+    static func allows(_ source: String, in sources: [String]) -> Bool {
+        sources.contains { prefix in
+            prefix == "*" || source == prefix || source.hasPrefix(prefix.hasSuffix("/") ? prefix : prefix + "/")
+        }
+    }
+
+    /// The setting's new value: `source` added to `sources`, which all stay;
+    /// nil when they allow it already.
+    static func adding(_ source: String, to sources: [String]) -> String? {
+        guard !allows(source, in: sources) else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         return (try? encoder.encode(sources + [source])).map { String(decoding: $0, as: UTF8.self) }
