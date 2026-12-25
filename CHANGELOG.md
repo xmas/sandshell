@@ -4,6 +4,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 
 ## v0.2.77
 - **Each folder has its own light or dark.** Light, Dark or System, how much its sidebar's rows say, and Keep the sidebar dark in light mode are now in Folder Settings ▸ General, for that folder alone; its canvases, panels and other windows go with it. A folder looks as it did until you pick, and Apply to All there gives every open folder the same. Settings ▸ Appearance keeps light or dark for Sandshell's own windows.
+- **Copy on Remote Control's page.** Replies, your messages and code blocks have Copy on your other devices too: point at one with a mouse; on a phone it's on each code block and under each reply.
 
 ## v0.2.76
 - **Sandboxes on a new Mac start.** sbx only takes kits from Docker's own addresses until you add others, so on most Macs Sandshell's ready-made kits were refused without a word and built there instead, and the beads kit's build needed a host sbx blocks (“Something wicked happened resolving 'deb.debian.org'”). Sandshell now asks before it makes a sandbox: “Download Sandshell’s kits ready-made?” Allow adds only `ghcr.io/xmas/` to the kit sources sbx allows. If you'd rather not, the kits are still built on your Mac, and beads and berg no longer need that host.

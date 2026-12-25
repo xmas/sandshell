@@ -607,23 +607,34 @@ details[open] > summary::after { transform: rotate(90deg); }
 .in-window .item.text { font-family: var(--reply-font, var(--font)); line-height: 1.5; }
 .in-window .item.text code, .in-window .item.text pre { font-family: var(--mono); }
 .in-window .user .bubble { font-family: var(--message-font, var(--font)); }
-.in-window .item { position: relative; }
+.can-copy .item { position: relative; }
 /* Above the reply, not over its first line: you're reading the row you hover.
    (Touching its top, so the pointer can move onto it without letting go.) */
-.in-window .item > .actions {
+.can-copy .item > .actions {
   position: absolute; bottom: calc(100% - 2px); right: 0; display: none; gap: 2px; padding: 2px;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.08);
 }
-.in-window .item:hover > .actions { display: flex; }
-.in-window .item > .actions button, .in-window .copy-code, .in-window .act-undo {
+.can-copy .item:hover > .actions { display: flex; }
+.can-copy .item > .actions button, .can-copy .copy-code, .in-window .act-undo {
   border: 0; background: transparent; color: var(--muted); font-size: var(--t-small); padding: 2px 8px; border-radius: 6px;
 }
-.in-window .item > .actions button:hover, .in-window .copy-code:hover, .in-window .act-undo:hover { background: var(--hover); color: var(--text); }
-.in-window button.done { color: var(--ok); }
+.can-copy .item > .actions button:hover, .can-copy .copy-code:hover, .in-window .act-undo:hover { background: var(--hover); color: var(--text); }
+.can-copy button.done { color: var(--ok); }
 .in-window:not(.can-fork) .act-fork, .in-window:not(.can-undo) .act-undo { display: none; }
-.in-window .code { position: relative; }
-.in-window .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); -webkit-user-select: none; user-select: none; }
-.in-window .code:hover .copy-code { display: block; }
+.can-copy .code { position: relative; }
+.can-copy .copy-code { position: absolute; top: 4px; right: 4px; display: none; background: var(--panel); -webkit-user-select: none; user-select: none; }
+.can-copy .code:hover .copy-code { display: block; }
+/* No pointer to hover with: a code block's Copy stays on it, and a reply's is
+   under it. (Your own message: hold it, as anywhere.) */
+@media (hover: none) {
+  .can-copy .copy-code { display: block; padding: 6px 10px; }
+  .can-copy .code pre { padding-right: 64px; }
+  .can-copy .item.text > .actions {
+    position: static; display: flex; margin: 2px 0 0 -10px; padding: 0; background: none; border: 0; box-shadow: none;
+  }
+  .can-copy .item.text > .actions button { padding: 6px 10px; }
+  .can-copy .item.user:hover > .actions { display: none; }
+}
 /* A command in a reply (`!…`, `&…`): Copy and Run over it while you hover it.
    (Touching it, so the pointer can move onto them.) */
 .in-window .cmd { position: relative; }

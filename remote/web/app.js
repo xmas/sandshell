@@ -13,6 +13,8 @@ if (native) document.documentElement.classList.add("embedded");
 // own composer and cards ("transcript-only"), this page is the conversation.
 const inWindow = !!native && document.documentElement.classList.contains("in-window");
 const transcriptOnly = document.documentElement.classList.contains("transcript-only");
+// Replies, messages and code have Copy, in the window and on a device.
+if (inWindow || !native) document.documentElement.classList.add("can-copy");
 const el = {
   app: $("app"), listPane: $("list-pane"), chatPane: $("chat-pane"), checkPane: $("check-pane"), placeholder: $("placeholder"),
   host: $("host"), conn: $("conn"), theme: $("theme"), inbox: $("inbox"), sessions: $("sessions"), empty: $("empty"),
@@ -497,6 +499,7 @@ function scrollToBottom() {
 function renderItem(item) {
   const div = buildItem(item);
   if (inWindow) decorate(item, div);
+  else if (!native) addCopy(item, div);
   if (div.querySelector(".bubble.folded")) requestAnimationFrame(() => unfoldIfShort(div));
   itemSizes.observe(div);
   return div;
@@ -1008,11 +1011,16 @@ async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch { /* the old way */ }
   const area = document.createElement("textarea");
   area.value = text;
-  area.style.position = "fixed";
+  // Out of sight, without the phone's keyboard, or a zoom (under 16 px).
+  area.readOnly = true;
+  Object.assign(area.style, { position: "fixed", top: "0", opacity: "0", fontSize: "16px" });
+  const back = document.activeElement;
   document.body.append(area);
   area.select();
+  area.setSelectionRange(0, text.length);   // (iOS)
   const ok = document.execCommand("copy");
   area.remove();
+  if (back && back !== document.body) back.focus({ preventScroll: true });
   return ok;
 }
 
@@ -2799,6 +2807,32 @@ function isCommand(text) {
   return /^[!&]\s*\S/.test(text.trim()) && !text.trim().includes("\n");
 }
 
+// On a device: Copy on a reply, on your message and on a code block, onto the
+// device's clipboard. (Fork, Run and Undo are the window's.)
+function addCopy(item, div) {
+  if (item.kind === "text" || (item.kind === "user" && item.text)) {
+    const bar = document.createElement("div");
+    bar.className = "actions";
+    bar.append(actionButton("act-copy", "Copy", item.kind === "text" ? "Copy Reply" : "Copy Message"));
+    div.append(bar);
+  }
+  for (const pre of div.querySelectorAll(".text pre, .item.text > pre")) {
+    const wrap = document.createElement("div");
+    wrap.className = "code";
+    pre.replaceWith(wrap);
+    wrap.append(pre, actionButton("copy-code", "Copy", "Copy Code"));
+  }
+}
+
+async function onCopyClick(e) {
+  const target = e.target.closest(".act-copy, .copy-code");
+  if (!target) return;
+  const item = state.items.get(target.closest(".item")?.dataset.id);
+  const text = target.matches(".copy-code") ? target.closest(".code").querySelector("pre").textContent : item?.text;
+  if (!text) return;
+  copied(target, await copyText(text) ? "Copied" : "Couldn’t copy");
+}
+
 // Copy and Fork on a reply, Copy on your message, Copy on a code block,
 // Copy and Run on a command; Undo on a turn's changes; file paths that exist
 // on the Mac become links.
@@ -2919,9 +2953,10 @@ function commandText(button) {
   return (holder.querySelector(":scope > code, :scope > pre")?.textContent || "").trim();
 }
 
-function copied(b) {
+function copied(b, says = "Copied") {
+  if (b.classList.contains("done")) return;
   const was = b.textContent;
-  b.textContent = "Copied";
+  b.textContent = says;
   b.classList.add("done");
   setTimeout(() => { b.textContent = was; b.classList.remove("done"); }, 1200);
 }
@@ -3256,6 +3291,7 @@ el.transcript.addEventListener("load", keepAtEnd, true);
 (async () => {
   if (inWindow) setUpTranscript();
   if (native) { route(); return; }
+  el.transcript.addEventListener("click", onCopyClick);
   // A pairing link (QR code, AirDrop): /#<secret> (/pair#<secret> before 0.2.63).
   if ((location.pathname === "/" || location.pathname === "/pair") && location.hash.length > 1) {
     const secret = decodeURIComponent(location.hash.slice(1));
