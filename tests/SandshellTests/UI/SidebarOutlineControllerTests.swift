@@ -635,7 +635,7 @@ struct DeskColorsTests {
         let d = DeskColors(sidebarHex: hex, dark: dark)
         #expect(contrast(d.ink, d.side) >= 7 && contrast(d.ink, d.rail) >= 7)
         #expect(contrast(d.dim, d.side) >= 4.5)
-        #expect(contrast(d.workInk, d.workBar) >= 4.5 && contrast(d.ink, d.workBar) >= 7)
+        #expect(contrast(d.workInk, d.workBar) >= 4.5 && contrast(d.barInk, d.workBar) >= 7)
     }
 
     @Test("A theme's sidebar is its own color, and text reads on it", arguments: SidebarTheme.all, [true, false])
@@ -644,6 +644,21 @@ struct DeskColorsTests {
         #expect(contrast(d.ink, d.side) >= 7 && contrast(d.ink, d.rail) >= 7 && contrast(d.dim, d.side) >= 4.5)
         let picked = NSColor.hex(theme.deep).hslComponents, side = d.side.hslComponents
         if dark, picked.saturation > 0.42 { #expect(abs(side.saturation - picked.saturation) < 0.02, "\(theme.name) isn't greyed") }
+    }
+
+    @Test("A dark sidebar in a light window: the sidebar's a dark window's, the cards' a light one's",
+          arguments: ["2B3550", "E0442B", "FFD400", "808080", "FFFFFF"])
+    func darkSidebarInLight(_ hex: String) {
+        let d = DeskColors.light(sidebarHex: hex, darkSidebar: true)
+        let dark = DeskColors(sidebarHex: hex, dark: true), light = DeskColors(sidebarHex: hex, dark: false)
+        #expect(d.sidebarIsDark && !d.isDark)
+        #expect(d.side == dark.side && d.rail == dark.rail && d.ink == dark.ink && d.selected == dark.selected)
+        #expect(contrast(d.ink, d.side) >= 7 && contrast(d.dim, d.side) >= 4.5)
+        // The desk ends light, and an app's bar is the light one, its text still read on it.
+        #expect(d.color(at: 2000) == light.end && d.workBar == light.workBar && d.edge == light.edge)
+        #expect(contrast(d.barInk, d.workBar) >= 7)
+        #expect(SidebarPalette(d).isDark)
+        #expect(DeskColors.light(sidebarHex: hex, darkSidebar: false) == light)
     }
 
     @Test func cosmicIsOrange() {

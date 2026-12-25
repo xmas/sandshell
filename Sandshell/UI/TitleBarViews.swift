@@ -16,10 +16,11 @@ extension DeskColors {
     /// The last ones made: they're asked for at every step of a drag.
     @MainActor private static var made: [String: DeskColors] = [:]
     @MainActor static func of(sidebarHex: String, dark: Bool) -> DeskColors {
-        let key = "\(sidebarHex)/\(dark)"
+        let darkSidebar = !dark && AppAppearance.shared.sidebarStaysDark
+        let key = "\(sidebarHex)/\(dark)/\(darkSidebar)"
         if let kept = made[key] { return kept }
         if made.count > 20 { made = [:] }   // (picking a color goes through many)
-        let colors = DeskColors(sidebarHex: sidebarHex, dark: dark)
+        let colors = dark ? DeskColors(sidebarHex: sidebarHex, dark: true) : .light(sidebarHex: sidebarHex, darkSidebar: darkSidebar)
         made[key] = colors
         return colors
     }

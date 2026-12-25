@@ -39,20 +39,24 @@ extension NSColor {
 /// `endAt`). And the light that follows the work: the window
 /// Claude is using has `glow` behind it and its title bar takes the hue.
 struct DeskColors: Equatable {
+    /// The window's.
     let isDark: Bool
-    let rail, side, end: NSColor
+    /// The sidebar's and the rail's: the window's, or dark in a light one (`AppAppearance.sidebarStaysDark`).
+    private(set) var sidebarIsDark: Bool
+    private(set) var rail, side: NSColor
+    let end: NSColor
     /// Text on the rail and the sidebar.
-    let ink, dim, faint: NSColor
+    private(set) var ink, dim, faint: NSColor
     /// The picked row, a row that's open on the desk, the search field.
-    let selected, open, field: NSColor
+    private(set) var selected, open, field: NSColor
     /// An account's tile.
-    let avatar: NSColor
+    private(set) var avatar: NSColor
     /// A card's hairline edge, and its shadow.
     let edge, shadow: NSColor
     let shadowRadius: CGFloat
-    /// The window Claude is using: its title bar, the small text on that, the
-    /// light behind it and its edge.
-    let workBar, workInk, glow, workEdge: NSColor
+    /// The window Claude is using: its title bar, the text and the small text
+    /// on that, the light behind it and its edge.
+    let workBar, barInk, workInk, glow, workEdge: NSColor
     let glowOpacity: Float
 
     static let endAt: CGFloat = 834
@@ -69,11 +73,13 @@ struct DeskColors: Equatable {
             .hsl(h, grey ? picked : min(saturation, 1), l, alpha)
         }
         isDark = dark
+        sidebarIsDark = dark
         if dark {
             // A dark pick is used as it is; a brighter one comes down until text
             // reads on it, a muted one to a quiet background.
             let vivid = max(0, (s - 0.42) / 0.58)
             ink = .hex("EEF1F7")
+            barInk = ink
             side = Self.bar(under: ink, from: min(max(lightness, 0.13), 0.24 + 0.16 * vivid), by: -0.005) { c(s, $0) }
             rail = c(s, side.hslComponents.lightness * 0.68)
             end = c(0.07, 0.12)
@@ -97,6 +103,7 @@ struct DeskColors: Equatable {
             side = c(soft + 0.14, 0.89)
             end = .hex("FAFAFB")
             ink = c(0.30, 0.15)
+            barInk = ink
             dim = Self.bar(under: side, from: 0.38, by: -0.01, contrast: 4.6) { c(0.16, $0) }
             faint = c(0.12, 0.50)
             selected = .white.withAlphaComponent(0.77)
@@ -112,6 +119,19 @@ struct DeskColors: Equatable {
             workEdge = c(0.45, 0.58, 0.6)
             glowOpacity = 0.42
         }
+    }
+
+    /// A light window's desk with a dark window's sidebar: its color fades out
+    /// to the light one, and the cards on it stay as they are.
+    static func light(sidebarHex: String, darkSidebar: Bool) -> DeskColors {
+        var desk = DeskColors(sidebarHex: sidebarHex, dark: false)
+        guard darkSidebar else { return desk }
+        let dark = DeskColors(sidebarHex: sidebarHex, dark: true)
+        desk.sidebarIsDark = true
+        (desk.rail, desk.side, desk.avatar) = (dark.rail, dark.side, dark.avatar)
+        (desk.ink, desk.dim, desk.faint) = (dark.ink, dark.dim, dark.faint)
+        (desk.selected, desk.open, desk.field) = (dark.selected, dark.open, dark.field)
+        return desk
     }
 
     /// A color that `ink` reads on (or that reads on it, as text): some hues

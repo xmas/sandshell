@@ -388,7 +388,7 @@ struct SidebarPalette {
     /// The sidebar as part of the window's desk.
     init(_ desk: DeskColors) {
         func over(_ color: NSColor) -> NSColor { desk.side.mixed(with: color, 1) }
-        isDark = desk.isDark
+        isDark = desk.sidebarIsDark
         (background, foreground) = (desk.side, desk.ink)
         dimForeground = desk.side.mixed(with: desk.ink, 0.86)
         muted = desk.dim
@@ -1289,6 +1289,8 @@ final class RailHostController: NSViewController {
 private struct RailRoot: View {
     @ObservedObject var model: RailModel
     var body: some View {
-        RailView(model: model).environment(\.railInk, model.desk.ink)
+        RailView(model: model)
+            .environment(\.railInk, model.desk.ink)
+            .environment(\.colorScheme, model.desk.sidebarIsDark ? .dark : .light)
     }
 }

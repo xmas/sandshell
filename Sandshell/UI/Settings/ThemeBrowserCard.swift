@@ -7,6 +7,7 @@ struct ThemeBrowserCard: View {
     let isSelected: Bool
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var appearance = AppAppearance.shared
 
     var body: some View {
         let dark = colorScheme == .dark

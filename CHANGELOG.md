@@ -2,6 +2,9 @@
 
 A running log of what changed, newest first. Yes, we actually write these.
 
+## v0.2.75
+- **Dark sidebar in light mode, again.** Settings ▸ Appearance ▸ Sidebar ▸ Keep the sidebar dark in light mode. It went missing in 0.2.70, with the desk.
+
 ## v0.2.74
 - **Folders as tabs.** Folder windows can be tabs of one window, with macOS's own tab bar: drag one onto another, choose Window ▸ Merge All Windows, or click + in the tab bar to open another folder there. The tabs are beside the traffic lights, between the buttons for the sidebar and Folder Settings, and everything of a folder's is one page below them. ⌃⇥ and ⌃⇧⇥ go from tab to tab, and tabs come back as tabs when Sandshell opens again. Whether new windows open as tabs by themselves follows System Settings ▸ Desktop & Dock ▸ Prefer tabs. An agent's browser keeps working while its tab is behind another.
 - **A new whale on the app icon,** on the same blue, with the `>_` still beside it.

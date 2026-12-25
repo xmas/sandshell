@@ -49,6 +49,7 @@ final class ThemeController: ObservableObject {
     var persist: ((ThemePreferences) -> Void)?
 
     private var appearanceObserver: AnyCancellable?
+    private var sidebarObserver: AnyCancellable?
 
     init(prefs: ThemePreferences) {
         GhosttyTheme.reload()   // a new window picks up an edited Ghostty config
@@ -59,6 +60,9 @@ final class ThemeController: ObservableObject {
         appearanceObserver = AppAppearance.shared.$isDark
             .removeDuplicates()
             .sink { [weak self] dark in self?.resolve(mainDark: dark) }
+        // The palette stays; what's drawn from it (the desk, the sidebar) is asked for again.
+        sidebarObserver = AppAppearance.shared.$sidebarStaysDark.dropFirst().removeDuplicates()
+            .sink { [weak self] _ in self?.apply() }
     }
 
     /// Re-resolve after a local prefs change (colors, terminal mode, etc.). The

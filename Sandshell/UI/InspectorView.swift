@@ -170,6 +170,8 @@ private struct AppAppearancePane: View {
                 }
                 .onChange(of: density) { _, new in SidebarDensity.current = new }
                 .accessibilityIdentifier("settings-sidebar-rows")
+                Toggle("Keep the sidebar dark in light mode", isOn: $appearance.sidebarStaysDark)
+                    .accessibilityIdentifier("settings-sidebar-dark")
                 Toggle("Sort sessions by activity", isOn: $sortsByActivity)
                     .onChange(of: sortsByActivity) { _, on in SidebarSorting.byActivity = on }
                     .accessibilityIdentifier("settings-sidebar-sorts")

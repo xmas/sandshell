@@ -9,6 +9,7 @@ struct AppearancePreview: View {
     let sidebar: String
     let detail: Color
     let name: String
+    @ObservedObject private var appearance = AppAppearance.shared
 
     var body: some View {
         let desk = DeskColors.of(sidebarHex: sidebar, dark: dark)

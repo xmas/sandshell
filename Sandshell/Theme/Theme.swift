@@ -128,14 +128,12 @@ struct ThemeColors {
 /// Persisted appearance preferences (app-global). Key + accent are kept
 /// separately for light and dark per the user's requirement.
 struct ThemePreferences: Codable, Equatable {
-    // Default look ("Workspace"): light detail/terminal with a dark slate sidebar.
+    // Default look ("Workspace"): light detail/terminal.
     // (Light/Dark/System is global — see `AppAppearance` — and no longer here.)
     var lightKeyHex = "1d63ed"
     var lightAccentHex = "1d63ed"
     var darkKeyHex = "4f8bff"
     var darkAccentHex = "4f8bff"
-    /// Keep the sidebar dark even when the rest of the app is light (default on).
-    var sidebarAlwaysDark = true
     /// Per-scheme sidebar background + app (detail) background.
     var lightSidebarHex = "ffffff"
     var darkSidebarHex = "27334d"   // msdgcNavy deep
@@ -178,7 +176,6 @@ struct ThemePreferences: Codable, Equatable {
         lightAccentHex = try c.decodeIfPresent(String.self, forKey: .lightAccentHex) ?? "1d63ed"
         darkKeyHex = try c.decodeIfPresent(String.self, forKey: .darkKeyHex) ?? "4f8bff"
         darkAccentHex = try c.decodeIfPresent(String.self, forKey: .darkAccentHex) ?? "4f8bff"
-        sidebarAlwaysDark = try c.decodeIfPresent(Bool.self, forKey: .sidebarAlwaysDark) ?? true
         lightSidebarHex = try c.decodeIfPresent(String.self, forKey: .lightSidebarHex) ?? "ffffff"
         darkSidebarHex = try c.decodeIfPresent(String.self, forKey: .darkSidebarHex) ?? "222b3d"
         lightBackgroundHex = try c.decodeIfPresent(String.self, forKey: .lightBackgroundHex) ?? "ffffff"

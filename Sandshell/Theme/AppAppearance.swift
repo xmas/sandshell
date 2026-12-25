@@ -14,6 +14,7 @@ final class AppAppearance: ObservableObject {
     static let shared = AppAppearance()
 
     private static let key = "appAppearanceMode"
+    private static let sidebarKey = "SidebarStaysDark"
 
     /// The global Light/Dark/System setting. Setting it re-applies app-wide.
     @Published var mode: AppearanceMode {
@@ -22,6 +23,11 @@ final class AppAppearance: ObservableObject {
             UserDefaults.standard.set(mode.rawValue, forKey: Self.key)
             apply()
         }
+    }
+
+    /// Dark sidebars in light mode too (Settings ▸ Appearance ▸ Sidebar).
+    @Committed var sidebarStaysDark = UserDefaults.standard.bool(forKey: AppAppearance.sidebarKey) {
+        didSet { UserDefaults.standard.set(sidebarStaysDark, forKey: Self.sidebarKey) }
     }
 
     /// Whether the app is rendering dark right now — the resolved truth everything

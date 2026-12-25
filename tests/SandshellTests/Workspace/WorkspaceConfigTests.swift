@@ -26,7 +26,6 @@ fileprivate func decodeWorkspaceConfig(with members: String) throws -> Workspace
 fileprivate func makeCustomizedWorkspaceConfig() -> WorkspaceConfig {
     var theme = ThemePreferences()
     theme.terminalThemeName = "Dracula"
-    theme.sidebarAlwaysDark = false
     theme.detailVibrancy = 1.5
     var config = WorkspaceConfig(
         policy: MountPolicy(selections: [

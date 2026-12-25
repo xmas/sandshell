@@ -929,8 +929,8 @@ final class SidebarListController: NSViewController {
 
     private func applyTheme() {
         let desk = controller.desk, p = palette
-        // Its controls draw for the desk's own darkness.
-        view.appearance = NSAppearance(named: desk.isDark ? .darkAqua : .aqua)
+        // Its controls draw for its own darkness: it can be dark in a light window.
+        view.appearance = NSAppearance(named: desk.sidebarIsDark ? .darkAqua : .aqua)
         view.layer?.backgroundColor = nil   // the desk is behind it
         searchField.style(p)
         emptyStateLabel.textColor = p.muted

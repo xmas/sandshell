@@ -426,7 +426,7 @@ final class PaneStripView: NSView {
     }
 
     private func restyleName() {
-        nameCrumb.label.textColor = user != nil ? desk?.ink ?? colors.stripName : stepsBack ? colors.stripCrumb : colors.stripName
+        nameCrumb.label.textColor = user != nil ? desk?.barInk ?? colors.stripName : stepsBack ? colors.stripCrumb : colors.stripName
     }
 
     private func restyleMark() {
@@ -461,7 +461,7 @@ final class PaneStripView: NSView {
         userDot.color = .sessionWorking
         userLabel.textColor = desk?.workInk ?? colors.stripCrumb
         layer?.fade("backgroundColor", to: (desk?.workBar ?? colors.stripFill).cgColor, animated: animated)
-        let ink = desk?.workInk ?? colors.stripCrumb, hover = desk?.ink.withAlphaComponent(0.1) ?? colors.stripHover
+        let ink = desk?.workInk ?? colors.stripCrumb, hover = desk?.barInk.withAlphaComponent(0.1) ?? colors.stripHover
         for b in [moreButton, layoutButton, closeButton, ownWindowButton, sidebarButton] {
             b.contentTintColor = ink
             b.hoverColor = hover
