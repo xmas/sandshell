@@ -44,7 +44,9 @@ struct DeskColors: Equatable {
     /// The sidebar's and the rail's: the window's, or dark in a light one (`ThemeController.sidebarStaysDark`).
     private(set) var sidebarIsDark: Bool
     private(set) var rail, side: NSColor
-    let end: NSColor
+    private(set) var end: NSColor
+    /// In full screen: it's black by the desk's far edge, however wide the desk is.
+    private(set) var fadesToBlack = false
     /// Text on the rail and the sidebar.
     private(set) var ink, dim, faint: NSColor
     /// The picked row, a row that's open on the desk, the search field.
@@ -61,8 +63,19 @@ struct DeskColors: Equatable {
 
     static let endAt: CGFloat = 834
 
-    /// The tabs' row and the frame around their page: the window's, so no folder's color.
-    static func tabRow(dark: Bool) -> NSColor { .hex(dark ? "171717" : "DEDEE1") }
+    /// The tabs' row and the frame around their page: the window's, so no
+    /// folder's color. In full screen it's the display's own black.
+    static func tabRow(dark: Bool, fullScreen: Bool = false) -> NSColor { .hex(!dark ? "DEDEE1" : fullScreen ? "000000" : "171717") }
+
+    /// As in full screen: a dark window's desk fades all the way to black, so on
+    /// an OLED display there's no telling where it ends. (A light one's as it is.)
+    var inFullScreen: DeskColors {
+        guard isDark else { return self }
+        var desk = self
+        desk.end = .hex("000000")
+        desk.fadesToBlack = true
+        return desk
+    }
 
     init(sidebarHex: String, dark: Bool) {
         let (h, picked, lightness) = NSColor.hex(sidebarHex).hslComponents

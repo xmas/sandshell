@@ -63,14 +63,23 @@ final class DeskGround {
         layer.addSublayer(fade)
     }
 
+    /// How far the color takes to fade out over a desk this wide: the same
+    /// everywhere, but in full screen it's black by the gap at the desk's edge.
+    nonisolated static func fadeWidth(desk: CGFloat, toBlack: Bool) -> CGFloat {
+        toBlack ? min(DeskColors.endAt, max(1, desk - DeskView.gap)) : DeskColors.endAt
+    }
+    private var place = (bounds: NSRect.zero, start: CGFloat(0))
+
     /// It fills `bounds`; the color starts to fade at `start` (the sidebar's edge).
     func layout(in bounds: NSRect, from start: CGFloat) {
+        place = (bounds, start)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // (Its own coordinates are the view's, wherever it starts: the cards' are.)
         if layer.frame != bounds { layer.frame = bounds }
         if layer.bounds.origin != bounds.origin { layer.bounds.origin = bounds.origin }
-        let frame = NSRect(x: start, y: bounds.minY, width: DeskColors.endAt, height: bounds.height)
+        let width = Self.fadeWidth(desk: bounds.maxX - start, toBlack: colors?.fadesToBlack == true)
+        let frame = NSRect(x: start, y: bounds.minY, width: width, height: bounds.height)
         if fade.frame != frame { fade.frame = frame }
         side.frame = NSRect(x: 0, y: bounds.minY, width: start, height: bounds.height)
         CATransaction.commit()
@@ -136,6 +145,7 @@ final class DeskGround {
             light.shadowOpacity = card.inUse ? colors.glowOpacity : 0
         }
         CATransaction.commit()
+        layout(in: place.bounds, from: place.start)
     }
 
     /// How strong the light behind a card is (0: none), for tests.
@@ -145,7 +155,7 @@ final class DeskGround {
 /// A desk of its own, for panes that aren't in a window's split (`DeskSplitView`).
 final class DeskView: NSView {
     /// Around the cards and between them.
-    static let gap: CGFloat = 12
+    nonisolated static let gap: CGFloat = 12
     static let cardRadius: CGFloat = 11
     /// How far into the cards on each side a gap can be grabbed to resize.
     static let grabMargin: CGFloat = 4
@@ -231,6 +241,11 @@ final class DeskWindowContent: NSViewController {
 
     let split: DeskSplitController
     private(set) var tabs = Tabs.none
+    /// In full screen, or on the way there (until it starts back).
+    private(set) var isFullScreen = false
+    var onFullScreenChange: (() -> Void)?
+    /// While it's going there (true) or back.
+    private var goingFullScreen: Bool?
     /// The tabs came or went, or moved to a row of their own.
     var onTabsChange: ((Tabs) -> Void)?
     /// How far down the page starts: below the tabs' row (0: no tabs).
@@ -270,12 +285,21 @@ final class DeskWindowContent: NSViewController {
             MainActor.assumeIsolated { self?.followTabs() }
         }
         (window as? TrafficLightInsetWindow)?.onTabBarMove = { [weak self] in self?.followTabs() }
-        let changes = [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.didExitFullScreenNotification, false)].map { name, full in
-            NotificationCenter.default.publisher(for: name, object: window).map { _ in full as Bool? }
-        } + [NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window).map { _ in nil }]
-        fullScreen = Publishers.MergeMany(changes).sink { [weak self, weak window] full in
+        fullScreen = Publishers.MergeMany([
+            NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+            NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification,
+        ].map { NotificationCenter.default.publisher(for: $0, object: window) }).sink { [weak self, weak window] note in
             MainActor.assumeIsolated {
-                if let full { (window as? TrafficLightInsetWindow)?.placeTabs(inFullScreen: full) }
+                switch note.name {
+                case NSWindow.willEnterFullScreenNotification: self?.goingFullScreen = true
+                case NSWindow.willExitFullScreenNotification: self?.goingFullScreen = false
+                default: self?.goingFullScreen = nil
+                }
+                switch note.name {
+                case NSWindow.willEnterFullScreenNotification: (window as? TrafficLightInsetWindow)?.placeTabs(inFullScreen: true)
+                case NSWindow.didExitFullScreenNotification: (window as? TrafficLightInsetWindow)?.placeTabs(inFullScreen: false)
+                default: break
+                }
                 self?.followTabs()
             }
         }
@@ -289,7 +313,11 @@ final class DeskWindowContent: NSViewController {
     private func followTabs() {
         guard let window = view.window else { return }
         (window as? TrafficLightInsetWindow)?.layoutTabs()
-        let isFullScreen = window.styleMask.contains(.fullScreen)
+        let isFullScreen = window.styleMask.contains(.fullScreen), looksFullScreen = goingFullScreen ?? isFullScreen
+        if looksFullScreen != self.isFullScreen {
+            self.isFullScreen = looksFullScreen
+            onFullScreenChange?()
+        }
         let bars = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom && !$0.isHidden }
         let tabs: Tabs = window.tabGroup?.isTabBarVisible != true ? .none : isFullScreen ? .fullScreen : .besideTrafficLights
         let top = Self.pageTop(tabs, covered: view.bounds.height - window.contentLayoutRect.maxY,

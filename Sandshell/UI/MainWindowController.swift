@@ -121,6 +121,7 @@ final class MainWindowController: NSWindowController {
         // bar (each names what it shows), so the native title stays hidden.
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none   // (full screen draws one under the tabs)
         // Per-root frame autosave so each folder's window remembers its own size.
         // Duplicate windows on the same root use a suffixed name so they don't
         // fight over one stored frame (and instead cascade — see below).
@@ -193,7 +194,8 @@ final class MainWindowController: NSWindowController {
         // The chat you're in is the tab's tooltip; the window is named for its folder alone.
         detail.onChromeChange = { [weak self] chrome in
             guard let self else { return }
-            self.window?.tab.toolTip = chrome?.title
+            self.chatTitle = chrome?.title
+            self.showTabToolTip()
             self.sidebar?.refreshSections()
         }
         // Files dropped anywhere nothing else takes them: the current session's.
@@ -286,7 +288,9 @@ final class MainWindowController: NSWindowController {
             self?.detail?.isUnderTabRow = hasRow
             self?.detail?.tabBarShown = tabs != .none
         }
+        content.onFullScreenChange = { [weak self] in self?.dressDesk() }
         self.content = content
+        followTabMark(controller)
         window.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
         window.onToggleSettings = { [weak self] in self?.toggleFolderSettings() }
         content.fill(window)
@@ -387,9 +391,13 @@ final class MainWindowController: NSWindowController {
     /// bar's band, the dividers, and around Files.
     private func dressDesk() {
         guard let desk = workspace?.desk else { return }
+        let isFullScreen = content?.isFullScreen == true
         if window?.backgroundColor != desk.side { window?.backgroundColor = desk.side }
-        splitView?.ground.colors = desk
-        content?.rowColor = DeskColors.tabRow(dark: desk.isDark)
+        splitView?.ground.colors = isFullScreen ? desk.inFullScreen : desk
+        let row = DeskColors.tabRow(dark: desk.isDark, fullScreen: isFullScreen)
+        content?.rowColor = row
+        (window as? TrafficLightInsetWindow)?.tabRowColor = row
+        showTabMark()
         filesPane?.setDesk(desk)
         folderSettings?.setDesk(desk)
         placeFiles()
@@ -405,6 +413,53 @@ final class MainWindowController: NSWindowController {
         guard let splitView else { return }
         let card = isFilesShown ? filesPane?.card : nil
         splitView.ground.show(card.map { [.init(id: ObjectIdentifier($0), frame: splitView.convert($0.bounds, from: $0))] } ?? [], of: .files)
+    }
+
+    // MARK: - The tab's mark
+
+    private var tabMark = FolderTabMark()
+    private var shownTabMark: (mark: SidebarMark?, dark: Bool) = (nil, false)
+    private var tabMarkObserver: AnyCancellable?
+    private var tabMarkQueued = false
+    private var chatTitle: String?
+
+    /// The folder's agents on its tab, for when it's behind another.
+    private func followTabMark(_ controller: WorkspaceController) {
+        let front = NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeMainNotification))
+        tabMarkObserver = controller.$runtimes.map { _ in () }
+            .merge(with: controller.$browsers.map { _ in () })
+            .merge(with: NetworkRequests.shared.$pending.map { _ in () })
+            .merge(with: front.map { _ in () })
+            .sink { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.tabMarkQueued else { return }
+                    self.tabMarkQueued = true
+                    Task { @MainActor [weak self] in
+                        self?.tabMarkQueued = false
+                        self?.showTabMark()
+                    }
+                }
+            }
+    }
+
+    private func showTabMark() {
+        guard let window, let controller = workspace else { return }
+        let states = Dictionary(controller.orderedSessions.map { ($0.id, SessionRowStatus.state(of: controller.runtime($0.id))) },
+                                uniquingKeysWith: { a, _ in a })
+        let asksYou = controller.browsers.values.contains { $0.contains(where: \.isAsking) }
+            || !NetworkRequests.shared.pending(in: controller.containerName(for: controller.sandboxAgent)).isEmpty
+        let mark = tabMark.update(states, asksYou: asksYou, isBehind: window.isBehindAnotherTab)
+        let dark = controller.desk.isDark
+        guard mark != shownTabMark.mark || dark != shownTabMark.dark else { return }
+        shownTabMark = (mark, dark)
+        window.tab.accessoryView = mark.map { TabMarkView($0, dark: dark) }
+        showTabToolTip()
+    }
+
+    /// The chat you're in, and what the mark says.
+    private func showTabToolTip() {
+        window?.tab.toolTip = [chatTitle, shownTabMark.mark?.words].compactMap { $0 }.joined(separator: " — ")
     }
 
     // MARK: - Old toolbars + debug construction tape
@@ -1022,6 +1077,11 @@ final class TrafficLightInsetWindow: NSWindow {
     /// macOS's tab bar while the window has one (it adds it as a title bar
     /// accessory, again each time the window joins other tabs).
     private weak var tabBar: NSTitlebarAccessoryViewController?
+    /// The tabs are taller in full screen, once they're there.
+    private var tabsResize: AnyCancellable?
+    /// Behind the tabs in a row of their own, where macOS has a grey (beside the
+    /// traffic lights it's the content's row that shows).
+    var tabRowColor: NSColor? { didSet { if tabRowColor != oldValue { layoutTabs() } } }
     /// The tabs' row: its middle, from the window's top (the lights, the tabs
     /// and the buttons at its ends), and the room the tabs leave for each end.
     static let tabRowCenter: CGFloat = 19
@@ -1060,8 +1120,15 @@ final class TrafficLightInsetWindow: NSWindow {
         if child.layoutAttribute == .bottom || child === tabBar {
             tabBar = child
             child.layoutAttribute = tabsHaveOwnRow || styleMask.contains(.fullScreen) ? .bottom : .right
+            sizeTabs(child)   // (AppKit makes room for it as wide as it is when added)
         }
         super.addTitlebarAccessoryViewController(child)
+        if child === tabBar, let tabs = child.view.subviews.first {
+            tabs.postsFrameChangedNotifications = true
+            tabsResize = NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: tabs).sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.layoutTabs() }
+            }
+        }
         layoutTabs()
         if child === tabBar { tabBarMoved() }
     }
@@ -1090,17 +1157,37 @@ final class TrafficLightInsetWindow: NSWindow {
     }
 
     /// The tabs take the row's width after the lights, centered on them. (Theirs
-    /// is a view that leaves room below itself, for a row of its own.)
+    /// is a view that leaves room below itself, for a row of its own.) In a row
+    /// of their own, all of it, as high as they are: macOS makes them taller
+    /// there, and would leave the row as it was beside the lights.
     func layoutTabs() {
         guard let tabBar, tabBar.parent != nil || titlebarAccessoryViewControllers.contains(tabBar) else { return }
+        sizeTabs(tabBar)
+    }
+
+    private func sizeTabs(_ tabBar: NSTitlebarAccessoryViewController) {
         let view = tabBar.view, isBeside = tabBar.layoutAttribute == .right
-        if isBeside {
-            let width = max(100, frame.width - Self.tabsLeading - Self.tabsTrailing)
-            if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: view.frame.height)) }
+        let tabs = view.subviews.first
+        let size = isBeside
+            ? NSSize(width: max(100, frame.width - Self.tabsLeading - Self.tabsTrailing), height: DeskWindowContent.titleBarHeight)
+            : NSSize(width: frame.width, height: tabs.flatMap { tabs in Self.height(of: tabs).map { tabs.frame.minY + $0 } } ?? view.frame.height)
+        if view.frame.size != size {
+            // (Each sized by itself: tabs stretched with the row would ask for a higher one.)
+            view.autoresizesSubviews = false
+            view.setFrameSize(size)
+            view.autoresizesSubviews = true
+            if let tabs { tabs.setFrameSize(NSSize(width: size.width, height: Self.height(of: tabs) ?? tabs.frame.height)) }
         }
+        view.wantsLayer = true
+        view.layer?.backgroundColor = isBeside ? nil : tabRowColor?.cgColor
         let lower = Self.tabRowCenter - DeskWindowContent.titleBarHeight / 2
-        let gap = isBeside ? view.subviews.first.map { $0.frame.midY - view.frame.height / 2 + lower } ?? 0 : 0
+        let gap = isBeside ? tabs.map { $0.frame.midY - view.frame.height / 2 + lower } ?? 0 : 0
         if view.bounds.origin.y != gap { view.setBoundsOrigin(NSPoint(x: 0, y: gap)) }
+    }
+
+    /// The height the tabs ask for.
+    private static func height(of tabs: NSView) -> CGFloat? {
+        tabs.constraints.first { $0.isActive && $0.firstItem === tabs && $0.firstAttribute == .height && $0.secondItem == nil }?.constant
     }
 
     private func layoutTrafficLights() {

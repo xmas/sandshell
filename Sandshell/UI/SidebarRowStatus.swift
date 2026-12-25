@@ -227,6 +227,16 @@ enum SidebarMark: Equatable, Sendable {
         }
     }
 
+    /// Said of a whole folder (its tab).
+    var words: String {
+        switch self {
+        case .new: "Finished"
+        case .working: "Working"
+        case .needsYou: "Needs you"
+        case .stopped: "Stopped"
+        }
+    }
+
     /// Whether something that changed at `changed` is news: it's after you were
     /// last there (never: since the window opened, `since`).
     static func isNew(changed: Date?, seen: Date?, since: Date) -> Bool {
@@ -238,6 +248,60 @@ enum SidebarMark: Equatable, Sendable {
         if let own = status.mark(appInUse: false) { return own }
         return [.needsYou, .working, .new].first(where: apps.contains)
     }
+}
+
+/// A folder's mark on its window's tab: what's most pressing of its chats. One
+/// waits for you, one is working, or one stopped or finished with you elsewhere
+/// (in another tab, for the chat this tab is on).
+struct FolderTabMark {
+    private var busy: Set<UUID> = []
+    /// How the busy ones ended while the tab was behind another.
+    private var ended: [UUID: SidebarMark] = [:]
+
+    /// The mark for the chats' `states` now. `asksYou`: something else of the
+    /// folder's waits for you (its browser, its sandbox's network).
+    mutating func update(_ states: [UUID: SessionRowStatus.State], asksYou: Bool, isBehind: Bool) -> SidebarMark? {
+        let now = Set(states.filter { [.needsYou, .working].contains($0.value) }.keys)
+        if isBehind {
+            for id in busy.subtracting(now) {
+                switch states[id] {
+                case .stopped: ended[id] = .stopped
+                case .finishedSeen, .finishedUnread: ended[id] = .new
+                default: break   // closed
+                }
+            }
+            ended = ended.filter { states[$0.key] != nil && !now.contains($0.key) }
+        } else {
+            ended = [:]   // you're looking at it
+        }
+        busy = now
+        if asksYou || states.values.contains(.needsYou) { return .needsYou }
+        if states.values.contains(.working) { return .working }
+        if ended.values.contains(.stopped) { return .stopped }
+        return ended.isEmpty && !states.values.contains(.finishedUnread) ? nil : .new
+    }
+}
+
+/// `FolderTabMark` beside the folder's name in the tab: the sidebar's dot, or its spinner.
+final class TabMarkView: NSView {
+    private let dot = StatusDotView(), spinner = StatusSpinnerView()
+    private static let side: CGFloat = 10
+
+    init(_ mark: SidebarMark, dark: Bool) {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.side, height: Self.side))
+        let shown: NSView = mark == .working ? spinner : dot
+        let color = SidebarPalette.color(for: mark.tone, dark: dark)
+        (dot.color, spinner.color) = (color, color)
+        shown.frame = bounds
+        shown.autoresizingMask = [.width, .height]
+        addSubview(shown)
+        NSLayoutConstraint.activate([widthAnchor.constraint(equalToConstant: Self.side),
+                                     heightAnchor.constraint(equalToConstant: Self.side)])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel(mark.words)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
 /// What a waiting agent is waiting for, in the row's words: "permission to
@@ -406,7 +470,9 @@ struct SidebarPalette {
     /// The fixed status colours (chosen to differ in lightness too), a
     /// little darker on a light sidebar so they read on it.
     func color(for tone: SessionRowStatus.Tone) -> NSColor {
-        guard tone != .muted else { return muted }
+        tone == .muted ? muted : Self.color(for: tone, dark: isDark)
+    }
+    static func color(for tone: SessionRowStatus.Tone, dark: Bool) -> NSColor {
         let base: NSColor = switch tone {
         case .needsYou: Self.needsYou
         case .working: .sessionWorking
@@ -414,7 +480,7 @@ struct SidebarPalette {
         case .live: Self.live
         case .error, .muted: Self.error
         }
-        return isDark ? base : base.mixed(with: .black, 0.25)
+        return dark ? base : base.mixed(with: .black, 0.25)
     }
 
     func color(for tone: SessionRowStatus.TimeTone) -> NSColor {

@@ -675,6 +675,24 @@ struct DeskColorsTests {
         #expect(shares == shares.sorted(by: >), "less and less of it")
     }
 
+    @Test("In full screen a dark desk is pure black by its edge; a light one's as it is",
+          arguments: [("2B3550", true), ("E0442B", true), ("2B3550", false)])
+    func fullScreen(_ hex: String, dark: Bool) {
+        let d = DeskColors(sidebarHex: hex, dark: dark), full = d.inFullScreen
+        #expect(full.side == d.side && full.color(at: 0) == d.side)
+        #expect(full.fadesToBlack == dark && (full == d) == !dark)
+        let end = full.color(at: 2000).usingColorSpace(.sRGB)
+        #expect((end.map { max($0.redComponent, $0.greenComponent, $0.blueComponent) } == 0) == dark)
+        #expect(DeskColors.tabRow(dark: dark, fullScreen: true) == (dark ? .hex("000000") : DeskColors.tabRow(dark: false)))
+    }
+
+    @Test("The fade is as wide everywhere, but black before a narrow screen's edge", arguments: [
+        (1400, false, 834), (500, false, 834), (1400, true, 834), (500, true, 488), (0, true, 1),
+    ] as [(CGFloat, Bool, CGFloat)])
+    func fadeWidth(desk: CGFloat, toBlack: Bool, expected: CGFloat) {
+        #expect(DeskGround.fadeWidth(desk: desk, toBlack: toBlack) == expected)
+    }
+
     @Test(arguments: ["2B3550", "C96F52", "808080"])
     func hslComesBackTheSame(_ hex: String) {
         let color = NSColor.hex(hex), (h, s, l) = color.hslComponents

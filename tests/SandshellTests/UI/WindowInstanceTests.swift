@@ -130,6 +130,48 @@ struct ScreenCornersTests {
     }
 }
 
+/// The mark on a folder's tab, from its chats (`FolderTabMark`).
+struct FolderTabMarkTests {
+    private let one = UUID(), two = UUID()
+
+    @Test("The most pressing of its chats", arguments: [
+        ([], nil), ([.idle, .ready], nil), ([.finishedSeen, .stopped], nil),
+        ([.finishedUnread, .idle], .new), ([.working, .finishedUnread], .working), ([.working, .needsYou], .needsYou),
+    ] as [([SessionRowStatus.State], SidebarMark?)], [true, false])
+    func pressing(_ now: (states: [SessionRowStatus.State], mark: SidebarMark?), isBehind: Bool) {
+        var tab = FolderTabMark()
+        let states = Dictionary(uniqueKeysWithValues: now.states.map { (UUID(), $0) })
+        #expect(tab.update(states, asksYou: false, isBehind: isBehind) == now.mark)
+        #expect(tab.update(states, asksYou: true, isBehind: isBehind) == .needsYou, "its browser or sandbox asks")
+    }
+
+    @Test("What ends while you're in another tab is marked until you're back", arguments: [
+        (.finishedSeen, .new), (.stopped, .stopped), (.idle, nil),
+    ] as [(SessionRowStatus.State, SidebarMark?)])
+    func endedBehind(_ end: SessionRowStatus.State, mark: SidebarMark?) {
+        var tab = FolderTabMark()
+        #expect(tab.update([one: .working], asksYou: false, isBehind: true) == .working)
+        for _ in 0..<2 { #expect(tab.update([one: end], asksYou: false, isBehind: true) == mark) }
+        #expect(tab.update([one: end], asksYou: false, isBehind: false) == nil, "seen")
+        #expect(tab.update([one: end], asksYou: false, isBehind: true) == nil, "and it isn't news again")
+    }
+
+    @Test func whatEndsInFrontIsNoNews() {
+        var tab = FolderTabMark()
+        #expect(tab.update([one: .working], asksYou: false, isBehind: false) == .working)
+        #expect(tab.update([one: .finishedSeen], asksYou: false, isBehind: false) == nil)
+    }
+
+    @Test func workingAgainOrClosedItsEndIsForgotten() {
+        var tab = FolderTabMark()
+        _ = tab.update([one: .working, two: .needsYou], asksYou: false, isBehind: true)
+        #expect(tab.update([one: .stopped, two: .finishedSeen], asksYou: false, isBehind: true) == .stopped)
+        #expect(tab.update([one: .working, two: .finishedSeen], asksYou: false, isBehind: true) == .working)
+        #expect(tab.update([one: .finishedSeen, two: .finishedSeen], asksYou: false, isBehind: true) == .new)
+        #expect(tab.update([:], asksYou: false, isBehind: true) == nil)
+    }
+}
+
 /// A folder window's content below macOS's tab bar (`DeskWindowContent`), and
 /// what's saved of windows that are tabs together (`OpenWindows.inTabOrder`),
 /// with real tabbed windows nobody sees.
@@ -241,14 +283,63 @@ struct WindowTabTests {
         #expect(try await settles { a.contentLayoutRect.maxY < 600 - DeskWindowContent.titleBarHeight - 1 })
         a.layoutIfNeeded()
         #expect(page.convert(page.bounds, to: nil).maxY <= a.contentLayoutRect.maxY)
+        // The tabs are whole there, and the row's as wide as the window.
+        let bar = try #require(tabs(in: a.contentView?.superview)), row = try #require(a.titlebarAccessoryViewControllers.first {
+            $0.layoutAttribute == .bottom
+        }).view
+        #expect(try await settles { row.bounds.contains(bar.convert(bar.bounds, to: row)) },
+                "tabs at \(bar.convert(bar.bounds, to: row)) in \(row.bounds)")
+        #expect(abs(bar.convert(bar.bounds, to: nil).width - a.frame.width) <= 16, "\(bar.convert(bar.bounds, to: nil)) in \(a.frame.width)")
+        // Really in full screen, macOS makes them taller: the row grows, and is ours to the edge.
+        let height = try #require(bar.constraints.first { $0.firstAttribute == .height && $0.secondItem == nil })
+        let usual = height.constant
+        a.tabRowColor = DeskColors.tabRow(dark: true, fullScreen: true)
+        height.constant = 28
+        #expect(try await settles {
+            a.layoutIfNeeded()
+            return bar.frame.height == 28 && row.bounds.contains(bar.frame)
+        }, "tabs at \(bar.frame) in \(row.bounds)")
+        #expect(row.frame.height == 36 && row.frame.width == a.frame.width && row.layer?.backgroundColor == a.tabRowColor?.cgColor)
+        #expect(try await settles { a.contentLayoutRect.maxY == 600 - DeskWindowContent.titleBarHeight - 36 }, "\(a.contentLayoutRect)")
+        height.constant = usual
         a.placeTabs(inFullScreen: false)
         #expect(try await settles { content.pageTop == 38 }, "\(content.pageTop)")
+        let lights = try #require(a.standardWindowButton(.zoomButton))
+        #expect(try await settles {
+            a.layoutIfNeeded()
+            let back = bar.convert(bar.bounds, to: nil), sidebar = a.sidebarButton.button
+            return abs(back.midY - lights.convert(lights.bounds, to: nil).midY) <= 1
+                && back.minX >= sidebar.convert(sidebar.bounds, to: nil).maxX && back.maxX <= a.settingsButton.button.convert(.zero, to: nil).x
+        }, "back beside the lights: \(bar.convert(bar.bounds, to: nil)), after \(a.sidebarButton.button.convert(a.sidebarButton.button.bounds, to: nil))")
+        #expect(row.layer?.backgroundColor == nil && row.frame.height == DeskWindowContent.titleBarHeight)
 
         b.moveTabToNewWindow(nil)
         #expect(try await settles { content.tabs == .none })
         a.layoutIfNeeded()
         #expect(page.frame == content.view.bounds && page.layer?.cornerRadius == 0, "and back")
         #expect(!a.titlebarAccessoryViewControllers.contains { $0 is TabRowButton })
+    }
+
+    /// A tab's mark is macOS's to place: in the tab, beside its name, whichever window's in front.
+    @Test func aTabHasItsFoldersMark() async throws {
+        let a = window("Alpha").window, b = window("Beta").window
+        defer { a.close(); b.close() }
+        a.orderBack(nil)
+        a.addTabbedWindow(b, ordered: .above)
+        try #require(await settles { a.tabGroup?.isTabBarVisible == true })
+        for mark in [SidebarMark.working, .needsYou] {
+            let view = TabMarkView(mark, dark: true)
+            b.tab.accessoryView = view
+            for front in [a, b] {
+                a.tabGroup?.selectedWindow = front
+                #expect(try await settles {
+                    front.layoutIfNeeded()
+                    return tabs(in: front.contentView?.superview).map { view.isDescendant(of: $0) } == true
+                })
+                #expect(view.frame.size == NSSize(width: 10, height: 10) && view.accessibilityLabel() == mark.words)
+            }
+        }
+        b.tab.accessoryView = nil
     }
 
     @Test func tabsAreSavedInTheirOrderWithTheOneInFront() async throws {
