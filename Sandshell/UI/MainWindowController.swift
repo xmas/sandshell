@@ -265,11 +265,20 @@ final class MainWindowController: NSWindowController {
             }
 
         let content = DeskWindowContent(split)
-        content.onTabBarChange = { [weak self, weak window] height in
-            // The traffic lights are in a row of their own above the tabs.
-            window?.trafficLightCenterFromTop = height > 0 ? DeskWindowContent.titleBarHeight / 2 : TrafficLightInsetWindow.lightsCenter
-            self?.detail?.tabBarShown = height > 0
+        content.onTabsChange = { [weak self, weak window] tabs in
+            // The row with the traffic lights and the tabs has the two buttons
+            // the sidebar's top has without it.
+            let hasRow = tabs == .besideTrafficLights
+            window?.trafficLightCenterFromTop = hasRow ? TrafficLightInsetWindow.tabRowCenter : TrafficLightInsetWindow.lightsCenter
+            window?.hasTabRow = hasRow
+            self?.sidebar?.isUnderTabRow = hasRow
+            self?.rail?.model.isUnderTabRow = hasRow
+            self?.detail?.isUnderTabRow = hasRow
+            self?.detail?.tabBarShown = tabs != .none
         }
+        self.content = content
+        window.onToggleSidebar = { [weak self] in self?.toggleSidebar() }
+        window.onToggleSettings = { [weak self] in self?.toggleFolderSettings() }
         content.fill(window)
         // No toolbar: the cards' bars are the title bar, the sandbox's state is
         // in its account's heading; and, in DEBUG, a construction-tape banner.
@@ -277,13 +286,18 @@ final class MainWindowController: NSWindowController {
         filesCollapseObserver = filesItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.filesVisibilityChanged() }
         }
-        folderSettingsObserver = trayItem.observe(\.isCollapsed, options: [.new]) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.sidebar?.inspectorShown = self?.isFolderSettingsShown ?? false }
+        folderSettingsObserver = trayItem.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                let shown = self?.isFolderSettingsShown ?? false
+                self?.sidebar?.inspectorShown = shown
+                (self?.window as? TrafficLightInsetWindow)?.settingsButton.show(shown ? "Hide Folder Settings" : "Show Folder Settings", keys: "⇧⌘,", isOn: shown)
+            }
         }
         sidebarCollapseObserver = sidebarItem.observe(\.isCollapsed, options: [.initial, .new]) { [weak self] _, change in
             let collapsed = change.newValue ?? false
             MainActor.assumeIsolated {
                 self?.detail?.sidebarHidden = collapsed
+                (self?.window as? TrafficLightInsetWindow)?.sidebarButton.show(collapsed ? "Show Sidebar" : "Hide Sidebar", keys: "⌃⌘S")
                 self?.updateRail(sidebarHidden: collapsed)
             }
         }
@@ -347,6 +361,7 @@ final class MainWindowController: NSWindowController {
     static let tabbingIdentifier: NSWindow.TabbingIdentifier = "SandshellFolder"
     /// The window's split: sidebar, desk, Files, Folder Settings.
     private(set) var split: DeskSplitController?
+    private weak var content: DeskWindowContent?
     private weak var splitView: DeskSplitView?
     /// The narrowest the desk gets: a card, and the desk around it.
     private static let deskMinimum: CGFloat = 420 + 2 * DeskView.gap
@@ -363,6 +378,7 @@ final class MainWindowController: NSWindowController {
         guard let desk = workspace?.desk else { return }
         if window?.backgroundColor != desk.side { window?.backgroundColor = desk.side }
         splitView?.ground.colors = desk
+        content?.rowColor = DeskColors.tabRow(dark: desk.isDark)
         filesPane?.setDesk(desk)
         folderSettings?.setDesk(desk)
         placeFiles()
@@ -986,6 +1002,93 @@ final class TrafficLightInsetWindow: NSWindow {
     override func layoutIfNeeded() {
         super.layoutIfNeeded()
         layoutTrafficLights()
+        layoutTabs()
+    }
+
+    // MARK: The tabs, on the traffic lights' row
+
+    /// macOS's tab bar while the window has one (it adds it as a title bar
+    /// accessory, again each time the window joins other tabs).
+    private weak var tabBar: NSTitlebarAccessoryViewController?
+    /// The tabs' row: its middle, from the window's top (the lights, the tabs
+    /// and the buttons at its ends), and the room the tabs leave for each end.
+    static let tabRowCenter: CGFloat = 19
+    private static let tabsLeading: CGFloat = 112, tabsTrailing: CGFloat = 40
+
+    /// The buttons at the row's ends: the sidebar's beside the traffic lights,
+    /// Folder Settings' after the tabs, on the side it opens on. The row is the
+    /// window's, so they're for whichever folder's tab is in front.
+    private(set) lazy var sidebarButton = TabRowButton("sidebar.left", id: "tab-row-sidebar") { [weak self] in self?.onToggleSidebar?() }
+    private(set) lazy var settingsButton = TabRowButton("sidebar.right", id: "tab-row-folder-settings") { [weak self] in self?.onToggleSettings?() }
+    var onToggleSidebar: (() -> Void)?
+    var onToggleSettings: (() -> Void)?
+
+    /// The buttons are there only with the tabs beside the traffic lights
+    /// (otherwise they're at the sidebar's top).
+    var hasTabRow = false {
+        didSet {
+            guard hasTabRow != oldValue else { return }
+            for button in [sidebarButton, settingsButton] {
+                if hasTabRow {
+                    button.layoutAttribute = button === sidebarButton ? .left : .right
+                    // (Before the tab bar: the first on the right is at the edge.)
+                    insertTitlebarAccessoryViewController(button, at: 0)
+                } else if let index = titlebarAccessoryViewControllers.firstIndex(where: { $0 === button }) {
+                    removeTitlebarAccessoryViewController(at: index)
+                }
+            }
+            layoutTabs()
+        }
+    }
+
+    /// It would go in a row of its own under the title bar; on the title bar's
+    /// trailing side it's in the traffic lights' row. In full screen, where
+    /// that row is put away, it's macOS's own row.
+    override func addTitlebarAccessoryViewController(_ child: NSTitlebarAccessoryViewController) {
+        if child.layoutAttribute == .bottom || child === tabBar {
+            tabBar = child
+            child.layoutAttribute = tabsHaveOwnRow || styleMask.contains(.fullScreen) ? .bottom : .right
+        }
+        super.addTitlebarAccessoryViewController(child)
+        layoutTabs()
+        if child === tabBar { tabBarMoved() }
+    }
+
+    override func removeTitlebarAccessoryViewController(at index: Int) {
+        let isTabBar = titlebarAccessoryViewControllers.indices.contains(index) && titlebarAccessoryViewControllers[index] === tabBar
+        super.removeTitlebarAccessoryViewController(at: index)
+        if isTabBar { tabBarMoved() }
+    }
+
+    /// The tab bar came or went. (Beside the traffic lights it takes no height,
+    /// so nothing else of the window's says so.)
+    var onTabBarMove: (() -> Void)?
+    /// Once AppKit is done with it.
+    private func tabBarMoved() { Task { @MainActor [weak self] in self?.onTabBarMove?() } }
+
+    private var tabsHaveOwnRow = false
+    /// Going into full screen, or back out of it. (AppKit looks at where an
+    /// accessory goes only as it's added.)
+    func placeTabs(inFullScreen: Bool) {
+        tabsHaveOwnRow = inFullScreen
+        guard let tabBar, tabBar.layoutAttribute != (inFullScreen ? .bottom : .right),
+              let index = titlebarAccessoryViewControllers.firstIndex(where: { $0 === tabBar }) else { return }
+        removeTitlebarAccessoryViewController(at: index)
+        addTitlebarAccessoryViewController(tabBar)
+    }
+
+    /// The tabs take the row's width after the lights, centered on them. (Theirs
+    /// is a view that leaves room below itself, for a row of its own.)
+    func layoutTabs() {
+        guard let tabBar, tabBar.parent != nil || titlebarAccessoryViewControllers.contains(tabBar) else { return }
+        let view = tabBar.view, isBeside = tabBar.layoutAttribute == .right
+        if isBeside {
+            let width = max(100, frame.width - Self.tabsLeading - Self.tabsTrailing)
+            if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: view.frame.height)) }
+        }
+        let lower = Self.tabRowCenter - DeskWindowContent.titleBarHeight / 2
+        let gap = isBeside ? view.subviews.first.map { $0.frame.midY - view.frame.height / 2 + lower } ?? 0 : 0
+        if view.bounds.origin.y != gap { view.setBoundsOrigin(NSPoint(x: 0, y: gap)) }
     }
 
     private func layoutTrafficLights() {
@@ -1001,6 +1104,44 @@ final class TrafficLightInsetWindow: NSWindow {
             let y = max(0, (midY - button.frame.height / 2).rounded())
             if button.frame.origin.y != y { button.setFrameOrigin(NSPoint(x: button.frame.origin.x, y: y)) }
         }
+    }
+}
+
+/// A button at an end of the tabs' row: a title bar accessory, as macOS's tab
+/// bar beside it is.
+final class TabRowButton: NSTitlebarAccessoryViewController {
+    let button: SidebarIconButton
+    private let action: () -> Void
+
+    init(_ symbol: String, id: String, _ action: @escaping () -> Void) {
+        button = SidebarIconButton(symbolName: symbol, configuration: .role(.body), accessibilityDescription: "")
+        self.action = action
+        super.init(nibName: nil, bundle: nil)
+        button.setAccessibilityIdentifier(id)
+        button.target = self
+        button.action = #selector(clicked)
+        button.contentTintColor = .secondaryLabelColor
+        button.hoverBackgroundColor = .quaternaryLabelColor
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let side: CGFloat = 26, height = DeskWindowContent.titleBarHeight
+        view = NSView(frame: NSRect(x: 0, y: 0, width: side + 8, height: height))
+        // (From the top, which is the window's: the row goes on below the title bar.)
+        button.frame = NSRect(x: 4, y: height - TrafficLightInsetWindow.tabRowCenter - side / 2, width: side, height: side)
+        button.autoresizingMask = .minYMargin
+        view.addSubview(button)
+    }
+
+    @objc private func clicked() { action() }
+
+    /// What a click does now; `isOn`: what it shows is there.
+    func show(_ label: String, keys: String, isOn: Bool = false) {
+        button.toolTip = "\(label) (\(keys))"
+        button.setAccessibilityLabel(label)
+        button.contentTintColor = isOn ? .labelColor : .secondaryLabelColor
+        button.restingBackgroundColor = isOn ? .quaternaryLabelColor : .clear
     }
 }
 

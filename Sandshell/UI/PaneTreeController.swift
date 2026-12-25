@@ -77,6 +77,8 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
     var sidebarHidden = false { didSet { if sidebarHidden != oldValue { updateWindowCorners() } } }
     /// The slim rail shows in its place (`RailHostController`).
     var railShown = false { didSet { if railShown != oldValue { updateWindowCorners() } } }
+    /// The sidebar's toggle is in the tabs' row: no strip carries it.
+    var isUnderTabRow = false { didSet { if isUnderTabRow != oldValue { updateWindowCorners() } } }
     /// The window has macOS's tab bar: the traffic lights are above it, not on a card.
     var tabBarShown = false { didSet { if tabBarShown != oldValue { updateWindowCorners() } } }
     /// Files shows: the top-right strip's toggle is pressed.
@@ -608,7 +610,7 @@ final class PaneTreeController: NSViewController, NSSplitViewDelegate {
         }
         let leading = corner(root, trailing: false), trailing = corner(root, trailing: true)
         for p in panes {
-            p.setWindowCorners(leading: p === leading && sidebarHidden, besideRail: railShown || tabBarShown, trailing: p === trailing && sidebarHidden, filesShown: filesShown)
+            p.setWindowCorners(leading: p === leading && sidebarHidden && !isUnderTabRow, besideRail: railShown || tabBarShown, trailing: p === trailing && sidebarHidden, filesShown: filesShown)
         }
     }
 

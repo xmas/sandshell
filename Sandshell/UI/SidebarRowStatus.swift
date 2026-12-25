@@ -622,6 +622,8 @@ final class RailModel: ObservableObject {
     @Published fileprivate(set) var rail = SidebarRail()
     @Published fileprivate(set) var profile: RootProfile
     @Published fileprivate(set) var desk: DeskColors
+    /// The traffic lights are in the tabs' row, not over the rail.
+    @Published var isUnderTabRow = false
 
     /// The rail shows: it follows the workspace, and its times tick.
     var isActive = false {
@@ -818,7 +820,7 @@ struct RailView: View {
     private var sessions: some View {
         VStack(spacing: 0) {
             // The traffic lights' band.
-            Color.clear.frame(height: 42)
+            Color.clear.frame(height: model.isUnderTabRow ? 10 : 42)
             Button { model.card.hide(); model.onShowSidebar?() } label: {
                 VStack(spacing: 4) {
                     Image(systemName: model.profile.icon)

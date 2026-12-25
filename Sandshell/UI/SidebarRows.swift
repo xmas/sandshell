@@ -1551,6 +1551,8 @@ final class SidebarIconButton: NSControl {
         layer?.backgroundColor = restingBackgroundColor.cgColor
     }
     override func mouseDown(with event: NSEvent) { sendAction(action, to: target) }
+    /// In a title bar too, a press is the button's.
+    override var mouseDownCanMoveWindow: Bool { false }
     override func accessibilityPerformPress() -> Bool { sendAction(action, to: target) }
 }
 

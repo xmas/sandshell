@@ -584,6 +584,28 @@ struct SidebarHeaderControlsTests {
         let menu = sidebar.debugWorkspaceMenu()
         #expect(menu.items.count > 1 && menu.items[1].title == "Folder Settings…" && menu.items[1].action != nil)
     }
+
+    /// With tabs the two toggles are in the tabs' row, and the folder's name
+    /// moves up into their place.
+    @Test func underTheTabsTheSidebarStartsWithItsFolder() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "sidebar-tabs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = WorkspaceController(workspace: Workspace(rootURL: root, containerName: "sidebar-tabs"),
+                                             store: try WorkspaceStore.shared(root: root))
+        let sidebar = SidebarListController(controller: controller)
+        sidebar.isUnderTabRow = true   // (before its view is there, as when a window opens as a tab)
+        sidebar.view.frame = NSRect(x: 0, y: 0, width: 260, height: 600)
+        sidebar.view.layoutSubtreeIfNeeded()
+        func top() -> CGFloat {
+            sidebar.view.layoutSubtreeIfNeeded()
+            let frame = sidebar.debugFolderHeader.frame
+            return sidebar.view.isFlipped ? frame.minY : sidebar.view.bounds.height - frame.maxY
+        }
+        #expect(sidebar.debugInspectorToggle.isHidden && top() == 12)
+        sidebar.isUnderTabRow = false
+        #expect(!sidebar.debugInspectorToggle.isHidden && top() == 42)
+    }
 }
 
 /// The accounts' tiles (`AccountRail`).

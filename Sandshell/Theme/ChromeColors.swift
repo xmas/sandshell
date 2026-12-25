@@ -57,6 +57,9 @@ struct DeskColors: Equatable {
 
     static let endAt: CGFloat = 834
 
+    /// The tabs' row and the frame around their page: the window's, so no folder's color.
+    static func tabRow(dark: Bool) -> NSColor { .hex(dark ? "171717" : "DEDEE1") }
+
     init(sidebarHex: String, dark: Bool) {
         let (h, picked, lightness) = NSColor.hex(sidebarHex).hslComponents
         // The pick's own color (a grey stays grey), as light as text on it allows.

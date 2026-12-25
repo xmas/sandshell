@@ -651,6 +651,18 @@ final class SidebarListController: NSViewController {
     private let inspectorToggle = SidebarIconButton(
         symbolName: "sidebar.right", configuration: .role(.body), accessibilityDescription: "Show Folder Settings")
     var onToggleInspector: (() -> Void)?
+    /// The two toggles are in the tabs' row above the sidebar, which starts with
+    /// its folder then.
+    var isUnderTabRow = false { didSet { if isUnderTabRow != oldValue { placeHeader() } } }
+    private var headerTop: NSLayoutConstraint?
+    private func placeHeader() {
+        guard isViewLoaded else { return }
+        sidebarToggle.isHidden = isUnderTabRow
+        inspectorToggle.isHidden = isUnderTabRow
+        headerTop?.constant = isUnderTabRow ? 12 : 42
+        rail.topInset = isUnderTabRow ? 10 : 46
+        railHost.rootView = rail
+    }
     var inspectorShown = false { didSet { if inspectorShown != oldValue { styleInspectorToggle() } } }
 
     /// Overlay shown in place of the (empty) list: the container's build
@@ -856,6 +868,8 @@ final class SidebarListController: NSViewController {
         }
         let railWidth = railHost.widthAnchor.constraint(equalToConstant: AccountRail.width)
         self.railWidth = railWidth
+        let headerTop = folderHeader.topAnchor.constraint(equalTo: container.topAnchor, constant: 42)
+        self.headerTop = headerTop
         NSLayoutConstraint.activate([
             railHost.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             railHost.topAnchor.constraint(equalTo: container.topAnchor),
@@ -872,7 +886,7 @@ final class SidebarListController: NSViewController {
             inspectorToggle.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             inspectorToggle.widthAnchor.constraint(equalToConstant: 26),
             inspectorToggle.heightAnchor.constraint(equalToConstant: 26),
-            folderHeader.topAnchor.constraint(equalTo: container.topAnchor, constant: 42),
+            headerTop,
             folderHeader.leadingAnchor.constraint(equalTo: railHost.trailingAnchor, constant: SidebarMetrics.rowInset),
             folderHeader.trailingAnchor.constraint(lessThanOrEqualTo: newSessionButton.leadingAnchor, constant: -6),
             accountHeader.topAnchor.constraint(equalTo: folderHeader.bottomAnchor, constant: 2),
@@ -907,6 +921,7 @@ final class SidebarListController: NSViewController {
             emptyStateLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 170),
         ])
         self.view = container
+        placeHeader()
     }
 
     /// The sidebar's colors: the desk's (`DeskColors`).
@@ -999,6 +1014,7 @@ final class SidebarListController: NSViewController {
     #if DEBUG
     /// Tests: the inspector's toggle, and the folder's menu.
     var debugInspectorToggle: SidebarIconButton { inspectorToggle }
+    var debugFolderHeader: NSView { folderHeader }
     func debugWorkspaceMenu() -> NSMenu { workspaceMenu() }
     #endif
     @objc private func addAccountClicked() { window?.addSection() }

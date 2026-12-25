@@ -192,13 +192,10 @@ final class DeskSplitView: NSSplitView {
     let ground = DeskGround()
     /// After each layout pass: the cards moved with it.
     var onLayout: (() -> Void)?
-    /// How far the ground goes on above it: behind the window's tab bar.
-    var groundAbove: CGFloat = 0 { didSet { if groundAbove != oldValue { needsLayout = true } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        clipsToBounds = false
         layer?.addSublayer(ground.layer)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -208,23 +205,37 @@ final class DeskSplitView: NSSplitView {
 
     override func layout() {
         super.layout()
-        let covered = NSRect(x: bounds.minX, y: isFlipped ? bounds.minY - groundAbove : bounds.minY,
-                             width: bounds.width, height: bounds.height + groundAbove)
-        ground.layout(in: covered, from: arrangedSubviews.first.map { isSubviewCollapsed($0) ? 0 : max(0, $0.frame.maxX) } ?? 0)
+        ground.layout(in: bounds, from: arrangedSubviews.first.map { isSubviewCollapsed($0) ? 0 : max(0, $0.frame.maxX) } ?? 0)
         onLayout?()
     }
 }
 
-/// A folder window's content: its split, below macOS's tab bar while the
-/// window is one of several tabs. The tab bar goes under the title bar, just
-/// where the cards' own title bars are, so everything moves down by its height
-/// (the desk's ground goes on behind it) and back when it goes.
+/// A folder window's content: its split. Without tabs it's the whole window,
+/// its cards' title bars being the title bar. With macOS's tab bar, all of a
+/// folder's (accounts, sidebar, desk) is one rounded page below the tabs, set in
+/// a plain frame: the row with the tabs is the window's, the page the tab's.
 final class DeskWindowContent: NSViewController {
+    enum Tabs {
+        case none
+        /// In the traffic lights' row.
+        case besideTrafficLights
+        /// Full screen: in macOS's own row, at the screen's edge.
+        case fullScreen
+    }
+
+    /// The frame around the page, and the page's corners.
+    static let pageInset: CGFloat = 6
+    static let pageRadius: CGFloat = 9
+
     let split: DeskSplitController
-    /// The tab bar's height came or went.
-    var onTabBarChange: ((CGFloat) -> Void)?
-    private(set) var tabBarHeight: CGFloat = 0
-    private var top: NSLayoutConstraint?
+    private(set) var tabs = Tabs.none
+    /// The tabs came or went, or moved to a row of their own.
+    var onTabsChange: ((Tabs) -> Void)?
+    /// How far down the page starts: below the tabs' row (0: no tabs).
+    private(set) var pageTop: CGFloat = 0
+    /// The frame's color.
+    var rowColor: NSColor? { didSet { if rowColor != oldValue { view.layer?.backgroundColor = rowColor?.cgColor } } }
+    private var edges: (top: NSLayoutConstraint, others: [NSLayoutConstraint])?
     private var layoutRect: NSKeyValueObservation?
     private var fullScreen: AnyCancellable?
 
@@ -236,55 +247,73 @@ final class DeskWindowContent: NSViewController {
 
     override func loadView() {
         view = NSView()
+        view.wantsLayer = true
         addChild(split)
-        split.view.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(split.view)
-        let top = split.view.topAnchor.constraint(equalTo: view.topAnchor)
-        self.top = top
-        NSLayoutConstraint.activate([
-            top,
-            split.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            split.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            split.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        let page = split.view
+        page.wantsLayer = true
+        page.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(page)
+        let top = page.topAnchor.constraint(equalTo: view.topAnchor)
+        let others = [page.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                      view.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+                      view.bottomAnchor.constraint(equalTo: page.bottomAnchor)]
+        edges = (top, others)
+        NSLayoutConstraint.activate([top] + others)
     }
 
     /// Be `window`'s content, and follow its tab bar as it comes and goes.
     func fill(_ window: NSWindow) {
         window.contentViewController = self
         layoutRect = window.observe(\.contentLayoutRect) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.updateTabBar() }
+            MainActor.assumeIsolated { self?.followTabs() }
         }
-        fullScreen = NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window)
-            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification, object: window))
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.updateTabBar() } }
+        (window as? TrafficLightInsetWindow)?.onTabBarMove = { [weak self] in self?.followTabs() }
+        let changes = [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.didExitFullScreenNotification, false)].map { name, full in
+            NotificationCenter.default.publisher(for: name, object: window).map { _ in full as Bool? }
+        } + [NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window).map { _ in nil }]
+        fullScreen = Publishers.MergeMany(changes).sink { [weak self, weak window] full in
+            MainActor.assumeIsolated {
+                if let full { (window as? TrafficLightInsetWindow)?.placeTabs(inFullScreen: full) }
+                self?.followTabs()
+            }
+        }
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        updateTabBar()
+        followTabs()
     }
 
-    private func updateTabBar() {
+    private func followTabs() {
         guard let window = view.window else { return }
+        (window as? TrafficLightInsetWindow)?.layoutTabs()
+        let isFullScreen = window.styleMask.contains(.fullScreen)
         let bars = window.titlebarAccessoryViewControllers.filter { $0.layoutAttribute == .bottom && !$0.isHidden }
-        let height = Self.tabBarHeight(
-            bar: window.tabGroup?.isTabBarVisible == true ? bars.map(\.view.frame.height).reduce(0, +) : 0,
-            covered: view.bounds.height - window.contentLayoutRect.maxY,
-            titleBar: Self.titleBarHeight, isFullScreen: window.styleMask.contains(.fullScreen))
-        guard height != tabBarHeight else { return }
-        tabBarHeight = height
-        top?.constant = height
-        (split.splitView as? DeskSplitView)?.groundAbove = height
-        onTabBarChange?(height)
+        let tabs: Tabs = window.tabGroup?.isTabBarVisible != true ? .none : isFullScreen ? .fullScreen : .besideTrafficLights
+        let top = Self.pageTop(tabs, covered: view.bounds.height - window.contentLayoutRect.maxY,
+                               bar: bars.map(\.view.frame.height).reduce(0, +))
+        guard top != pageTop || tabs != self.tabs else { return }
+        pageTop = top
+        edges?.top.constant = top
+        guard tabs != self.tabs else { return }
+        self.tabs = tabs
+        // (In full screen the screen's edge is the frame.)
+        edges?.others.forEach { $0.constant = tabs == .besideTrafficLights ? Self.pageInset : 0 }
+        split.view.clipsToBounds = tabs != .none
+        split.view.layer?.cornerRadius = tabs == .none ? 0 : Self.pageRadius
+        onTabsChange?(tabs)
     }
 
-    /// How much of the window's top the tab bar takes from the cards: its
-    /// height, as far as it's really over them. In a window the title bar is
-    /// above it, which the cards are made to be under; in full screen that's
-    /// put away until the pointer is at the top.
-    nonisolated static func tabBarHeight(bar: CGFloat, covered: CGFloat, titleBar: CGFloat, isFullScreen: Bool) -> CGFloat {
-        max(0, min(bar, covered - (isFullScreen ? 0 : titleBar)))
+    /// With tabs, below everything the title bar and they cover (however AppKit
+    /// lays them out: nothing of a folder's is ever behind them), and the frame.
+    /// In full screen the title bar comes and goes with the pointer: only the
+    /// tabs' own `bar` counts.
+    nonisolated static func pageTop(_ tabs: Tabs, covered: CGFloat, bar: CGFloat) -> CGFloat {
+        switch tabs {
+        case .none: 0
+        case .besideTrafficLights: max(0, covered) + pageInset
+        case .fullScreen: max(0, min(bar, covered))
+        }
     }
 
     /// A plain title bar's height on this macOS.
@@ -420,6 +449,8 @@ struct AccountRail: View {
     var tiles: [Tile] = []
     var shown: AgentPlace?
     var colors: DeskColors
+    /// Room for the traffic lights over it (less where they're in the tabs' row).
+    var topInset: CGFloat = 46
     var onPick: (AgentPlace) -> Void = { _ in }
     var onAdd: () -> Void = {}
     var menu: (AgentPlace) -> NSMenu? = { _ in nil }
@@ -453,8 +484,7 @@ struct AccountRail: View {
             .accessibilityIdentifier("sidebar-add-account")
             .padding(.vertical, 14)
         }
-        // Under the traffic lights.
-        .padding(.top, 46)
+        .padding(.top, topInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: colors.rail))
         .ignoresSafeArea()

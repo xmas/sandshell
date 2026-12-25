@@ -159,43 +159,85 @@ struct WindowTabTests {
         return done()
     }
 
-    @Test("The cards make room for the tab bar only, never the title bar", arguments: [
-        (0, 32, false, 0),     // no tabs
-        (36, 68, false, 36),   // tabs under the title bar
-        (0, 32, true, 0),      // full screen, the title bar out: nothing moves
-        (36, 36, true, 36),    // full screen, tabs at the top
-        (36, 68, true, 36),    // and the title bar out over them
-        (36, 0, true, 0),      // the tab bar put away
-        (36, 10, false, 0),
-    ] as [(CGFloat, CGFloat, Bool, CGFloat)])
-    func height(bar: CGFloat, covered: CGFloat, isFullScreen: Bool, expected: CGFloat) {
-        #expect(DeskWindowContent.tabBarHeight(bar: bar, covered: covered, titleBar: 32, isFullScreen: isFullScreen) == expected)
+    @Test("With tabs, the page starts below all that's covered", arguments: [
+        (.none, 32, 0, 0),                    // no tabs: to the top, as ever
+        (.besideTrafficLights, 32, 0, 38),    // tabs in the traffic lights' row, and the frame
+        (.besideTrafficLights, 68, 36, 74),   // in a row of their own under it
+        (.fullScreen, 36, 36, 36),            // full screen, tabs at the top
+        (.fullScreen, 68, 36, 36),            // and the title bar out over them
+        (.fullScreen, 0, 36, 0),              // the tabs put away
+    ] as [(DeskWindowContent.Tabs, CGFloat, CGFloat, CGFloat)])
+    func top(tabs: DeskWindowContent.Tabs, covered: CGFloat, bar: CGFloat, expected: CGFloat) {
+        #expect(DeskWindowContent.pageTop(tabs, covered: covered, bar: bar) == expected)
     }
 
-    @Test func theDeskMovesBelowTheTabBarAndBack() async throws {
-        let (a, content) = window("A"), (b, _) = window("B")
+    /// The tabs' own view, wherever AppKit has it in the title bar.
+    private func tabs(in view: NSView?) -> NSView? {
+        guard let view else { return nil }
+        if NSStringFromClass(type(of: view)) == "NSTabBar" { return view }
+        return view.subviews.lazy.compactMap { tabs(in: $0) }.first
+    }
+
+    @Test func tabsAreInTheTrafficLightsRowBetweenTheButtonsWithOnePageBelow() async throws {
+        let (a, content) = window("Alpha"), (b, _) = window("Beta")
         defer { a.close(); b.close() }
+        var clicks: [String] = []
+        a.onToggleSidebar = { clicks.append("sidebar") }
+        a.onToggleSettings = { clicks.append("settings") }
+        a.trafficLightCenterFromTop = TrafficLightInsetWindow.lightsCenter
+        content.onTabsChange = { [weak a] tabs in
+            let hasRow = tabs == .besideTrafficLights
+            a?.trafficLightCenterFromTop = hasRow ? TrafficLightInsetWindow.tabRowCenter : TrafficLightInsetWindow.lightsCenter
+            a?.hasTabRow = hasRow
+        }
         a.orderBack(nil)
         a.layoutIfNeeded()
-        let desk = content.split.view
-        #expect(desk.frame == content.view.bounds, "alone, it fills the window")
+        let page = content.split.view
+        #expect(page.frame == content.view.bounds, "alone, it fills the window")
+        #expect(a.titlebarAccessoryViewControllers.isEmpty)
 
         a.addTabbedWindow(b, ordered: .above)
         a.tabGroup?.selectedWindow = a
-        try #require(await settles { content.tabBarHeight > 0 })
+        try #require(await settles { content.tabs == .besideTrafficLights })
+        for width in [900.0, 1300, 700] {
+            a.setContentSize(NSSize(width: width, height: 600))
+            a.layoutIfNeeded()
+            func place(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+            let bar = place(try #require(tabs(in: a.contentView?.superview))), zoom = place(try #require(a.standardWindowButton(.zoomButton)))
+            let sidebar = place(a.sidebarButton.button), settings = place(a.settingsButton.button), below = place(page)
+            for (name, it) in [("lights", zoom), ("sidebar", sidebar), ("settings", settings)] {
+                #expect(abs(bar.midY - it.midY) <= 1, "\(name) at \(it), tabs at \(bar)")
+            }
+            #expect(zoom.maxX < sidebar.minX && sidebar.maxX <= bar.minX, "\(zoom), \(sidebar), \(bar)")
+            #expect(bar.maxX <= settings.minX && settings.maxX <= width && settings.maxX > width - 16, "\(bar), \(settings) in \(width)")
+            #expect(bar.minY >= below.maxY && sidebar.minY >= below.maxY && bar.maxY <= a.frame.height, "tabs at \(bar), page to \(below.maxY)")
+            #expect(below == NSRect(x: 6, y: 6, width: width - 12, height: 600 - 6 - 38))
+        }
+        #expect(page.layer?.cornerRadius == DeskWindowContent.pageRadius && page.clipsToBounds)
+
+        // Where they show is where they're clicked.
+        let frameView = try #require(a.contentView?.superview)
+        for button in [a.sidebarButton.button, a.settingsButton.button] {
+            let middle = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: frameView.superview)
+            let hit = try #require(frameView.hitTest(middle))
+            #expect(hit === button || hit.isDescendant(of: button), "\(hit)")
+            #expect(button.accessibilityPerformPress())
+        }
+        #expect(clicks == ["sidebar", "settings"])
+
+        // As going into full screen does, and back: macOS's own row, still nothing behind it.
+        a.placeTabs(inFullScreen: true)
+        #expect(try await settles { a.contentLayoutRect.maxY < 600 - DeskWindowContent.titleBarHeight - 1 })
         a.layoutIfNeeded()
-        let top = content.view.bounds.height - desk.frame.maxY
-        #expect(top == content.tabBarHeight)
-        #expect(top + DeskWindowContent.titleBarHeight == a.frame.height - a.contentLayoutRect.maxY, "just clear of the tabs")
-        // The ground goes on up to the window's top.
-        let ground = try #require(content.split.splitView as? DeskSplitView).ground.layer
-        #expect(ground.frame.height == content.view.bounds.height)
-        #expect(content.split.splitView.isFlipped ? ground.frame.minY == -top : ground.frame.maxY == content.view.bounds.height)
+        #expect(page.convert(page.bounds, to: nil).maxY <= a.contentLayoutRect.maxY)
+        a.placeTabs(inFullScreen: false)
+        #expect(try await settles { content.pageTop == 38 }, "\(content.pageTop)")
 
         b.moveTabToNewWindow(nil)
-        #expect(try await settles { content.tabBarHeight == 0 })
+        #expect(try await settles { content.tabs == .none })
         a.layoutIfNeeded()
-        #expect(desk.frame == content.view.bounds, "and back")
+        #expect(page.frame == content.view.bounds && page.layer?.cornerRadius == 0, "and back")
+        #expect(!a.titlebarAccessoryViewControllers.contains { $0 is TabRowButton })
     }
 
     @Test func tabsAreSavedInTheirOrderWithTheOneInFront() async throws {
