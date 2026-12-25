@@ -76,6 +76,18 @@ final class MainWindowController: NSWindowController {
         return freeInstanceIndex(used: used)
     }
 
+    /// The window's title, in Mission Control and the Window menu (its own
+    /// title bar shows none): the app and the folder. A folder's second
+    /// window has its number.
+    nonisolated static func windowTitle(_ root: URL, instanceIndex: Int) -> String {
+        "Sandshell - " + tabTitle(root, instanceIndex: instanceIndex)
+    }
+
+    /// Its tab's: the folder.
+    nonisolated static func tabTitle(_ root: URL, instanceIndex: Int) -> String {
+        root.lastPathComponent + (instanceIndex == 0 ? "" : " \(instanceIndex + 1)")
+    }
+
     /// What a window's frame, split, Files and layout are saved under: its
     /// folder's path, each further window's apart.
     nonisolated static func windowName(_ path: String, instanceIndex: Int) -> String {
@@ -121,7 +133,9 @@ final class MainWindowController: NSWindowController {
         window.delegate = self
 
         workspace = controller
-        window.title = root.lastPathComponent
+        // Short: Mission Control sets full screen windows' titles side by side.
+        window.title = Self.windowTitle(root, instanceIndex: instanceIndex)
+        window.tab.title = Self.tabTitle(root, instanceIndex: instanceIndex)
         controller.undoManager = window.undoManager
 
         let split = DeskSplitController()
@@ -176,14 +190,10 @@ final class MainWindowController: NSWindowController {
             self.filesPane?.header.deskPosition = self.filesPosition
             self.sidebar?.refreshApps()
         }
-        // The focused pane's session names the window (its strip shows it).
+        // The chat you're in is the tab's tooltip; the window is named for its folder alone.
         detail.onChromeChange = { [weak self] chrome in
             guard let self else { return }
-            // The window title feeds the Window menu (and Mission Control), where
-            // several folders' windows sit side by side — so it always carries
-            // the folder name. The native title bar is hidden.
-            let folder = self.root.lastPathComponent
-            self.window?.title = chrome.map { "\(folder) — \($0.title)" } ?? folder
+            self.window?.tab.toolTip = chrome?.title
             self.sidebar?.refreshSections()
         }
         // Files dropped anywhere nothing else takes them: the current session's.
@@ -971,7 +981,7 @@ final class MainWindowController: NSWindowController {
         } ?? []
         return WindowScriptStatus(
             root: root.path,
-            title: window?.title ?? "",
+            title: Self.tabTitle(root, instanceIndex: instanceIndex),
             isKey: window?.isKeyWindow ?? false,
             selection: selection,
             sessions: sessions,

@@ -4,6 +4,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 
 ## v0.2.76
 - **Sandboxes on a new Mac start.** sbx only takes kits from Docker's own addresses until you add others, so on most Macs Sandshell's ready-made kits were refused without a word and built there instead, and the beads kit's build needed a host sbx blocks (“Something wicked happened resolving 'deb.debian.org'”). Sandshell now asks before it makes a sandbox: “Download Sandshell’s kits ready-made?” Allow adds only `ghcr.io/xmas/` to the kit sources sbx allows. If you'd rather not, the kits are still built on your Mac, and beads and berg no longer need that host.
+- **Shorter window titles.** A folder's window is “Sandshell - Folder” in Mission Control and the Window menu, without the chat's name, so full screen windows' titles no longer run into each other. Its tab has the folder's name; hover it for the chat.
 - **The new whale on the Welcome,** as on the app icon.
 
 ## v0.2.75

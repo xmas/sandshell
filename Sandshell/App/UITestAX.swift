@@ -7,8 +7,8 @@ import AppKit
 /// screen is locked or the display asleep (an overnight run); this does.
 ///
 /// `ax <verb>\t<window title>\t<target>` — the window is the one whose title is
-/// `<window title>` (or starts with it plus " — "); its sheets are searched
-/// first, innermost first. Verbs:
+/// `<window title>`, or the folder window of that name; its sheets are
+/// searched first, innermost first. Verbs:
 ///   press-id / press-label  press the element → `ok`, `missing` or `refused`
 ///   exists-id               `yes` / `no`
 ///   ids                     every identifier, one per line
@@ -21,7 +21,7 @@ enum UITestAX {
         guard parts.count >= 2 else { return "error: expected ax <verb> TAB <window> [TAB <target>]" }
         let verb = parts[0], title = parts[1], target = parts.count > 2 ? parts[2] : ""
         guard let window = NSApp.windows.first(where: {
-            $0.sheetParent == nil && ($0.title == title || $0.title.hasPrefix(title + " — "))
+            $0.sheetParent == nil && ($0.title == title || $0.title == "Sandshell - " + title)
         }) else {
             return "error: no window titled \(title) (windows: \(NSApp.windows.map(\.title).filter { !$0.isEmpty }))"
         }

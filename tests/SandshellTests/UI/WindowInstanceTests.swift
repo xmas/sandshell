@@ -46,6 +46,17 @@ struct WindowInstanceIndexTests {
     }
 }
 
+struct WindowTitleTests {
+    @Test("A window is named for the app and its folder alone, its tab for the folder", arguments: [
+        (0, "Sandshell - gathr", "gathr"), (1, "Sandshell - gathr 2", "gathr 2"),
+    ])
+    func titles(instance: Int, window: String, tab: String) {
+        let root = URL(filePath: "/Users/me/Code/gathr", directoryHint: .isDirectory)
+        #expect(MainWindowController.windowTitle(root, instanceIndex: instance) == window)
+        #expect(MainWindowController.tabTitle(root, instanceIndex: instance) == tab)
+    }
+}
+
 struct PaneLayoutKeyTests {
     private let root = URL(fileURLWithPath: "/srv/project")
 
