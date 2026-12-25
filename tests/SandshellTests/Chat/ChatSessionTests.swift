@@ -298,6 +298,7 @@ struct ChatWebTranscriptTests {
         window.isReleasedWhenClosed = false
         web.frame = window.contentView!.bounds
         window.contentView!.addSubview(web)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         let end = Date().addingTimeInterval(10)
         while !web.isReady, Date() < end { try await Task.sleep(for: .milliseconds(50)) }

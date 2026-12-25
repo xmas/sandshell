@@ -130,6 +130,7 @@ struct EditorRecolorTests {
         scroll.documentView = tv
         scroll.hasVerticalScroller = true
         window.contentView!.addSubview(scroll)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
         /// A display cycle: TextKit 2 lays out the viewport and re-estimates there.

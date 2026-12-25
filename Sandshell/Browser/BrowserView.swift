@@ -281,6 +281,7 @@ struct WebContainer: NSViewRepresentable {
             page.web.autoresizingMask = []
             page.web.frame = bounds
             addSubview(page.web)
+            page.cameOnscreen()
         }
         /// (By hand: made at no size, a resizing mask has nothing to go by.)
         override func setFrameSize(_ newSize: NSSize) {

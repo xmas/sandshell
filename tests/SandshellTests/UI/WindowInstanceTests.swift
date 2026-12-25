@@ -276,12 +276,14 @@ struct WindowTabTests {
         a.tabGroup?.selectedWindow = b
         try #require(a.isBehindAnotherTab)
         #expect(try await page.eval("2 + 2") == "4")
-        #expect(page.isOffscreen)
+        #expect(page.isOffscreen && page.offscreenWindow.isVisible)
+        #expect(page.offscreenWindow.collectionBehavior.contains(.transient), "Mission Control leaves it out")
 
         a.tabGroup?.selectedWindow = a
         // (AppKit says so when its tab comes to the front; these windows never become key.)
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: a)
         #expect(page.web.superview === pane && page.web.frame == pane.bounds)
+        #expect(!page.offscreenWindow.isVisible, "no empty window is left")
     }
 
     /// Once each, with tabbed windows up: were macOS to add its own, they'd be there twice.

@@ -617,6 +617,7 @@ struct RemoteFolderColorTests {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView!.addSubview(web)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         defer { window.orderOut(nil); window.close() }
         func value(_ script: String) async -> String { (try? await web.evaluateJavaScript(script)) as? String ?? "" }

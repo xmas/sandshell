@@ -379,6 +379,7 @@ struct WorkingOnTests {
         window.isReleasedWhenClosed = false
         web.frame = window.contentView!.bounds
         window.contentView!.addSubview(web)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         defer { window.orderOut(nil); window.close() }
         func waitFor(_ script: String, _ value: String) async throws -> Bool {

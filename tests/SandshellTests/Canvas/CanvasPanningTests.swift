@@ -19,6 +19,7 @@ struct CanvasPanningTests {
         let canvas = CanvasView(frame: window.contentView!.bounds)
         canvas.autoresizingMask = [.width, .height]
         window.contentView!.addSubview(canvas)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()   // offscreen; a scroll view only scrolls in a window that's in
         canvas.show(folder)
         canvas.layoutSubtreeIfNeeded()
@@ -177,6 +178,7 @@ struct CanvasNoteTests {
         window.isReleasedWhenClosed = false
         let canvas = CanvasView(frame: window.contentView!.bounds)
         window.contentView!.addSubview(canvas)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         canvas.show(folder)
         canvas.layoutSubtreeIfNeeded()
@@ -355,6 +357,7 @@ struct CanvasSteppingTests {
         let canvas = CanvasView(frame: window.contentView!.bounds)
         canvas.autoresizingMask = [.width, .height]
         window.contentView!.addSubview(canvas)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         canvas.show(folder)
         canvas.layoutSubtreeIfNeeded()
@@ -461,6 +464,7 @@ struct CanvasPagesTests {
         let canvas = CanvasView(frame: window.contentView!.bounds)
         canvas.autoresizingMask = [.width, .height]
         window.contentView!.addSubview(canvas)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         canvas.show(folder)
         canvas.layoutSubtreeIfNeeded()
@@ -627,6 +631,7 @@ struct CanvasLoadingTests {
         let canvas = CanvasView(frame: window.contentView!.bounds)
         canvas.autoresizingMask = [.width, .height]
         window.contentView!.addSubview(canvas)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         defer { canvas.show(nil); window.orderOut(nil); window.close() }
         canvas.show(folder)
@@ -672,6 +677,7 @@ struct CanvasLoadingTests {
         let canvas = CanvasView(frame: window.contentView!.bounds)
         canvas.autoresizingMask = [.width, .height]
         window.contentView!.addSubview(canvas)
+        window.collectionBehavior = .transient   // not in Mission Control
         window.orderFrontRegardless()
         defer { canvas.show(nil); window.orderOut(nil); window.close() }
         canvas.show(folder)

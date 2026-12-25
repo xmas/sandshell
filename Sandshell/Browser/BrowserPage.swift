@@ -174,7 +174,8 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
         window.isExcludedFromWindowsMenu = true
         window.ignoresMouseEvents = true
         window.animationBehavior = .none
-        window.collectionBehavior = [.stationary, .ignoresCycle, .fullScreenNone]
+        // Transient: Mission Control leaves it out (it brings in windows from off screen).
+        window.collectionBehavior = [.transient, .ignoresCycle, .fullScreenNone]
         return window
     }
 
@@ -189,6 +190,12 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
         content.addSubview(web)
         offscreen.orderBack(nil)
     }
+
+    /// A pane has it: nothing is left in the window off screen, so it goes.
+    func cameOnscreen() { if web.window !== offscreen { offscreen.orderOut(nil) } }
+
+    /// For tests: the window off screen.
+    var offscreenWindow: NSWindow { offscreen }
 
     /// For an agent's command: in a window, and not pinched larger, so a point
     /// of its picture is that point of the page.
