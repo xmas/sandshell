@@ -279,7 +279,7 @@ struct WindowTabTests {
         #expect(clicks == ["sidebar", "settings"])
 
         // As going into full screen does, and back: macOS's own row, still nothing behind it.
-        a.placeTabs(inFullScreen: true)
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: a)
         #expect(try await settles { a.contentLayoutRect.maxY < 600 - DeskWindowContent.titleBarHeight - 1 })
         a.layoutIfNeeded()
         #expect(page.convert(page.bounds, to: nil).maxY <= a.contentLayoutRect.maxY)
@@ -302,7 +302,9 @@ struct WindowTabTests {
         #expect(row.frame.height == 36 && row.frame.width == a.frame.width && row.layer?.backgroundColor == a.tabRowColor?.cgColor)
         #expect(try await settles { a.contentLayoutRect.maxY == 600 - DeskWindowContent.titleBarHeight - 36 }, "\(a.contentLayoutRect)")
         height.constant = usual
-        a.placeTabs(inFullScreen: false)
+        for name in [NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.post(name: name, object: a)
+        }
         #expect(try await settles { content.pageTop == 38 }, "\(content.pageTop)")
         let lights = try #require(a.standardWindowButton(.zoomButton))
         #expect(try await settles {
@@ -318,6 +320,49 @@ struct WindowTabTests {
         a.layoutIfNeeded()
         #expect(page.frame == content.view.bounds && page.layer?.cornerRadius == 0, "and back")
         #expect(!a.titlebarAccessoryViewControllers.contains { $0 is TabRowButton })
+    }
+
+    /// Out of full screen the window is smaller, and the tabs with it: in their
+    /// place after the lights, never off the window's left edge or in a row of
+    /// their own, whichever tab was in front and whenever each is told.
+    @Test("Leaving full screen puts every tab's tabs back beside the lights", arguments: [false, true], [false, true])
+    func leavingFullScreen(shrinksFirst: Bool, switchesTab: Bool) async throws {
+        let made = [window("Alpha"), window("Beta")], (a, b) = (made[0].window, made[1].window)
+        defer { a.close(); b.close() }
+        func tell(_ name: Notification.Name, _ windows: [NSWindow]) {
+            windows.forEach { NotificationCenter.default.post(name: name, object: $0) }
+        }
+        for (window, content) in made {
+            content.onTabsChange = { [weak window] in window?.hasTabRow = $0 == .besideTrafficLights }
+        }
+        a.orderBack(nil)
+        a.addTabbedWindow(b, ordered: .above)
+        a.tabGroup?.selectedWindow = a
+        try #require(await settles { made[0].content.tabs == .besideTrafficLights })
+        let small = a.frame
+        tell(NSWindow.willEnterFullScreenNotification, [a])
+        a.setFrame(NSRect(x: 0, y: 0, width: 1500, height: 900), display: true)
+        #expect(try await settles { tabs(in: a.contentView?.superview).map { $0.convert($0.bounds, to: nil).width == 1500 } == true })
+        // (Not `didEnter`, which would find it isn't really there; the tab it's left by is told no more.)
+        if switchesTab {
+            tell(NSWindow.didEnterFullScreenNotification, [a])
+            a.tabGroup?.selectedWindow = b
+        }
+        let front = switchesTab ? b : a
+        tell(NSWindow.willExitFullScreenNotification, [front])
+        if shrinksFirst { front.setFrame(small, display: true) }
+        tell(NSWindow.didExitFullScreenNotification, [front])
+        if !shrinksFirst { front.setFrame(small, display: true) }
+        for shown in [front, switchesTab ? a : b] {
+            a.tabGroup?.selectedWindow = shown
+            #expect(try await settles {
+                shown.layoutIfNeeded()
+                guard let bar = tabs(in: shown.contentView?.superview) else { return false }
+                let place = bar.convert(bar.bounds, to: nil), sidebar = shown.sidebarButton.button, settings = shown.settingsButton.button
+                return shown.frame.width == small.width && place.minX >= sidebar.convert(sidebar.bounds, to: nil).maxX
+                    && place.maxX <= settings.convert(settings.bounds, to: nil).minX && place.minY >= small.height - 38
+            }, "\(shown.title): \(tabs(in: shown.contentView?.superview).map { $0.convert($0.bounds, to: nil) } ?? .zero) in \(shown.frame.width)")
+        }
     }
 
     /// A tab's mark is macOS's to place: in the tab, beside its name, whichever window's in front.

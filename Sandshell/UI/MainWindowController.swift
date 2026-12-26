@@ -1156,6 +1156,18 @@ final class TrafficLightInsetWindow: NSWindow {
         addTitlebarAccessoryViewController(tabBar)
     }
 
+    /// Where they go once it's in full screen or out of it. A tab behind the one
+    /// in front isn't told when they leave it together: it would keep its row.
+    func keepTabs(inFullScreen: Bool) {
+        tabsHaveOwnRow = inFullScreen
+        guard let tabBar, tabBar.layoutAttribute != (inFullScreen ? .bottom : .right) else { return }
+        // (Not in the middle of the layout that asks.)
+        Task { @MainActor [weak self] in
+            guard let self, self.tabsHaveOwnRow == inFullScreen else { return }
+            self.placeTabs(inFullScreen: inFullScreen)
+        }
+    }
+
     /// The tabs take the row's width after the lights, centered on them. (Theirs
     /// is a view that leaves room below itself, for a row of its own.) In a row
     /// of their own, all of it, as high as they are: macOS makes them taller

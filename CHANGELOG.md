@@ -5,7 +5,7 @@ A running log of what changed, newest first. Yes, we actually write these.
 ## v0.2.77
 - **Tabs show what a folder's agents are doing.** Beside the folder's name: a spinner while one is working, an amber dot when one needs you, red when one stopped and blue when one finished while you were in another tab, until you go there. Hover the tab for the words.
 - **Full screen fades to black.** In a dark window the desk now fades all the way to black, and the row behind the tabs is black too, so on an OLED display it runs into the edge of the screen.
-- **Tabs are whole in full screen.** Their tops were cut off and they stopped short of the right edge.
+- **Tabs are whole in full screen, and back in their place after it.** Their tops were cut off and they stopped short of the right edge; out of full screen again, they ran under the traffic lights and over the sidebar's button.
 - **Each folder has its own light or dark.** Light, Dark or System, how much its sidebar's rows say, and Keep the sidebar dark in light mode are now in Folder Settings ▸ General, for that folder alone; its canvases, panels and other windows go with it. A folder looks as it did until you pick, and Apply to All there gives every open folder the same. Settings ▸ Appearance keeps light or dark for Sandshell's own windows.
 - **Copy on Remote Control's page.** Replies, your messages and code blocks have Copy on your other devices too: point at one with a mouse; on a phone it's on each code block and under each reply.
 

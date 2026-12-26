@@ -312,8 +312,10 @@ final class DeskWindowContent: NSViewController {
 
     private func followTabs() {
         guard let window = view.window else { return }
+        let isFullScreen = window.styleMask.contains(.fullScreen)
+        if goingFullScreen == nil { (window as? TrafficLightInsetWindow)?.keepTabs(inFullScreen: isFullScreen) }
         (window as? TrafficLightInsetWindow)?.layoutTabs()
-        let isFullScreen = window.styleMask.contains(.fullScreen), looksFullScreen = goingFullScreen ?? isFullScreen
+        let looksFullScreen = goingFullScreen ?? isFullScreen
         if looksFullScreen != self.isFullScreen {
             self.isFullScreen = looksFullScreen
             onFullScreenChange?()
