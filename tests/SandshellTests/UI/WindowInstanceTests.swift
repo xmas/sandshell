@@ -216,9 +216,9 @@ struct WindowTabTests {
         (.none, 32, 0, 0),                    // no tabs: to the top, as ever
         (.besideTrafficLights, 32, 0, 38),    // tabs in the traffic lights' row, and the frame
         (.besideTrafficLights, 68, 36, 74),   // in a row of their own under it
-        (.fullScreen, 36, 36, 36),            // full screen, tabs at the top
-        (.fullScreen, 68, 36, 36),            // and the title bar out over them
-        (.fullScreen, 0, 36, 0),              // the tabs put away
+        (.fullScreen, 32, 32, 36),            // full screen, tabs at the top, and a gap
+        (.fullScreen, 64, 32, 36),            // and the title bar out over them
+        (.fullScreen, 0, 32, 0),              // the tabs put away
     ] as [(DeskWindowContent.Tabs, CGFloat, CGFloat, CGFloat)])
     func top(tabs: DeskWindowContent.Tabs, covered: CGFloat, bar: CGFloat, expected: CGFloat) {
         #expect(DeskWindowContent.pageTop(tabs, covered: covered, bar: bar) == expected)
@@ -290,18 +290,25 @@ struct WindowTabTests {
         #expect(try await settles { row.bounds.contains(bar.convert(bar.bounds, to: row)) },
                 "tabs at \(bar.convert(bar.bounds, to: row)) in \(row.bounds)")
         #expect(abs(bar.convert(bar.bounds, to: nil).width - a.frame.width) <= 16, "\(bar.convert(bar.bounds, to: nil)) in \(a.frame.width)")
-        // Really in full screen, macOS makes them taller: the row grows, and is ours to the edge.
+        // Really in full screen, macOS makes them taller a moment later, but
+        // not the row: they're whole at either height, and black to the edge.
         let height = try #require(bar.constraints.first { $0.firstAttribute == .height && $0.secondItem == nil })
         let usual = height.constant
         a.tabRowColor = DeskColors.tabRow(dark: true, fullScreen: true)
-        height.constant = 28
-        #expect(try await settles {
+        // Above them, and below to the page: a gap under the row (here, with a title bar over it, a frame).
+        func place() -> (height: CGFloat, above: CGFloat, below: CGFloat) {
             a.layoutIfNeeded()
-            return bar.frame.height == 28 && row.bounds.contains(bar.frame)
-        }, "tabs at \(bar.frame) in \(row.bounds)")
-        #expect(row.frame.height == 36 && row.frame.width == a.frame.width && row.layer?.backgroundColor == a.tabRowColor?.cgColor)
-        #expect(try await settles { a.contentLayoutRect.maxY == 600 - DeskWindowContent.titleBarHeight - 36 }, "\(a.contentLayoutRect)")
+            let tabs = bar.convert(bar.bounds, to: nil), whole = row.convert(row.bounds, to: nil)
+            return (tabs.height, whole.maxY - tabs.maxY, tabs.minY - whole.minY + DeskWindowContent.fullScreenGap)
+        }
+        #expect(try await settles { place().above == place().below && place().above >= DeskWindowContent.fullScreenGap }, "\(place())")
+        height.constant = 28
+        let isWhole = try await settles { place() == (28, 4, 4) }
+        #expect(isWhole, "\(place())")
+        #expect(row.frame.size == NSSize(width: a.frame.width, height: DeskWindowContent.titleBarHeight))
+        #expect(row.layer?.backgroundColor == a.tabRowColor?.cgColor)
         height.constant = usual
+        #expect(try #require(TrafficLightInsetWindow.titleBarBackground(behind: row)).clipsToBounds, "no hairline below it")
         for name in [NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
             NotificationCenter.default.post(name: name, object: a)
         }

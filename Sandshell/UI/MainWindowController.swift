@@ -1169,9 +1169,10 @@ final class TrafficLightInsetWindow: NSWindow {
     }
 
     /// The tabs take the row's width after the lights, centered on them. (Theirs
-    /// is a view that leaves room below itself, for a row of its own.) In a row
-    /// of their own, all of it, as high as they are: macOS makes them taller
-    /// there, and would leave the row as it was beside the lights.
+    /// is a view that leaves room below itself, for a row of its own.) In full
+    /// screen, all of a row that macOS keeps as high as a title bar, though it
+    /// makes the tabs taller once they're there: centered between the screen's
+    /// edge and the page, they're whole at either height.
     func layoutTabs() {
         guard let tabBar, tabBar.parent != nil || titlebarAccessoryViewControllers.contains(tabBar) else { return }
         sizeTabs(tabBar)
@@ -1180,11 +1181,10 @@ final class TrafficLightInsetWindow: NSWindow {
     private func sizeTabs(_ tabBar: NSTitlebarAccessoryViewController) {
         let view = tabBar.view, isBeside = tabBar.layoutAttribute == .right
         let tabs = view.subviews.first
-        let size = isBeside
-            ? NSSize(width: max(100, frame.width - Self.tabsLeading - Self.tabsTrailing), height: DeskWindowContent.titleBarHeight)
-            : NSSize(width: frame.width, height: tabs.flatMap { tabs in Self.height(of: tabs).map { tabs.frame.minY + $0 } } ?? view.frame.height)
+        let size = NSSize(width: isBeside ? max(100, frame.width - Self.tabsLeading - Self.tabsTrailing) : frame.width,
+                          height: DeskWindowContent.titleBarHeight)
         if view.frame.size != size {
-            // (Each sized by itself: tabs stretched with the row would ask for a higher one.)
+            // (Each sized by itself: the tabs would stretch with the row.)
             view.autoresizesSubviews = false
             view.setFrameSize(size)
             view.autoresizesSubviews = true
@@ -1192,9 +1192,19 @@ final class TrafficLightInsetWindow: NSWindow {
         }
         view.wantsLayer = true
         view.layer?.backgroundColor = isBeside ? nil : tabRowColor?.cgColor
-        let lower = Self.tabRowCenter - DeskWindowContent.titleBarHeight / 2
-        let gap = isBeside ? tabs.map { $0.frame.midY - view.frame.height / 2 + lower } ?? 0 : 0
+        if !isBeside { Self.titleBarBackground(behind: view)?.clipsToBounds = true }
+        let lower = isBeside ? Self.tabRowCenter - DeskWindowContent.titleBarHeight / 2 : DeskWindowContent.fullScreenGap / 2
+        let gap = tabs.map { $0.frame.midY - size.height / 2 + lower } ?? 0
         if view.bounds.origin.y != gap { view.setBoundsOrigin(NSPoint(x: 0, y: gap)) }
+    }
+
+    /// macOS's background behind the title bar and the tabs' row. In full screen
+    /// it has a hairline just below itself, whatever the window's separator
+    /// style: clipped, it's gone.
+    static func titleBarBackground(behind view: NSView) -> NSView? {
+        sequence(first: view, next: \.superview).lazy.compactMap { part in
+            part.superview?.subviews.first { NSStringFromClass(type(of: $0)) == "NSTitlebarBackgroundView" }
+        }.first
     }
 
     /// The height the tabs ask for.

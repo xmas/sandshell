@@ -238,6 +238,8 @@ final class DeskWindowContent: NSViewController {
     /// The frame around the page, and the page's corners.
     static let pageInset: CGFloat = 6
     static let pageRadius: CGFloat = 9
+    /// Between the tabs' row and the page in full screen.
+    nonisolated static let fullScreenGap: CGFloat = 4
 
     let split: DeskSplitController
     private(set) var tabs = Tabs.none
@@ -344,7 +346,7 @@ final class DeskWindowContent: NSViewController {
         switch tabs {
         case .none: 0
         case .besideTrafficLights: max(0, covered) + pageInset
-        case .fullScreen: max(0, min(bar, covered))
+        case .fullScreen: min(bar, covered) > 0 ? min(bar, covered) + fullScreenGap : 0
         }
     }
 
