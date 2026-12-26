@@ -173,6 +173,9 @@ final class BrowserPage: NSObject, ObservableObject, Identifiable {
         window.isReleasedWhenClosed = false
         window.isExcludedFromWindowsMenu = true
         window.ignoresMouseEvents = true
+        // Nothing to see wherever it is: macOS can bring a window from off screen
+        // onto it (over a full screen one, say). A page goes on in it all the same.
+        window.alphaValue = 0
         window.animationBehavior = .none
         // Transient: Mission Control leaves it out (it brings in windows from off screen).
         window.collectionBehavior = [.transient, .ignoresCycle, .fullScreenNone]

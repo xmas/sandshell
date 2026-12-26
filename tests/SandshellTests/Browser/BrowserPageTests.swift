@@ -125,6 +125,18 @@ struct BrowserPageTests {
         #expect(page.web.pageZoom == 1, "an agent asked to see it at that size")
     }
 
+    /// Its window can't be seen or clicked even where macOS moves it onto the
+    /// screen, and the page in it still runs and is drawn for its agent.
+    @Test func offScreenItCantBeSeenButGoesOn() async throws {
+        let page = try await page("<body style='margin:0;background:#c00'><script>window.ran = 'yes'</script></body>")
+        defer { page.close() }
+        #expect(page.isOffscreen && page.offscreenWindow.alphaValue == 0 && page.offscreenWindow.ignoresMouseEvents)
+        #expect(try await page.eval("window.ran") == "yes")
+        let picture = try #require(NSBitmapImageRep(data: try await page.picture(full: false).data))
+        let color = try #require(picture.colorAt(x: 300, y: 300)?.usingColorSpace(.sRGB))
+        #expect(color.redComponent > 0.6 && color.greenComponent < 0.2, "drawn: \(color)")
+    }
+
     @Test func leavesSecretsToTheUser() async throws {
         let page = try await page("<input type=password aria-label=Password autofocus><script>document.querySelector('input').focus()</script>")
         defer { page.close() }
